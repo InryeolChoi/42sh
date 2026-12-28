@@ -226,6 +226,9 @@ static void test_lexer(void)
     one_word("a'b c'\"d;e\"f\\ g\\\\\\'");
     one_word("'a\\\nb'");
     one_word("\"a\\\"b'c\nd\"");
+    one_word("$(\\\n# )\necho ok)");
+    one_word("$(echo \\\n# )\necho ok)");
+    one_word("$(echo word\\\n#suffix)");
     one_word("'$('");
     one_word("\"'\"");
     one_word("${x:-a b}${?}$$$");
