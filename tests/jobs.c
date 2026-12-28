@@ -52,6 +52,7 @@ static int run_forever(void)
 {
     for (;;)
         pause();
+    return 0;
 }
 
 static int run_terminated(void)
