@@ -52,8 +52,13 @@ struct sh_var {
     struct sh_var *next;
 };
 
+struct sh_jobs;
+
 struct sh_state {
     struct sh_var *vars;
+    struct sh_jobs *jobs;
+    const char *command_line;
+    bool exec_in_place;
     int last_status;
     bool interactive;
     bool exit_requested;

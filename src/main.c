@@ -1,6 +1,9 @@
 #include "shell.h"
 #include "heredoc.h"
+#include "editor.h"
+#include "jobs.h"
 
+#include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,6 +22,16 @@ static enum sh_parse_result process(struct sh_state *state, const char *source,
             enum sh_parse_result collected = sh_collect_heredocs(docs, &tokens, input,
                                                                  state->interactive);
 
+            if (collected == SH_PARSE_INCOMPLETE && state->interactive
+                && sh_editor_take_interrupt()) {
+                sh_heredocs_destroy(docs);
+                sh_node_free(root);
+                sh_tokens_free(&tokens);
+                clearerr(input);
+                fputc('\n', stderr);
+                state->last_status = 130;
+                return SH_PARSE_OK;
+            }
             if (collected == SH_PARSE_INCOMPLETE) {
                 fputs("42sh: unexpected end of here-document\n", stderr);
                 *error = strlen(source);
@@ -30,8 +43,11 @@ static enum sh_parse_result process(struct sh_state *state, const char *source,
     }
     if (result == SH_PARSE_OK)
         result = sh_attach_heredocs(root, docs);
-    if (result == SH_PARSE_OK)
+    if (result == SH_PARSE_OK) {
+        state->command_line = source;
         sh_execute(state, root);
+        state->command_line = NULL;
+    }
     if (result != SH_PARSE_INCOMPLETE)
         sh_heredocs_destroy(docs);
     sh_node_free(root);
@@ -88,11 +104,19 @@ static void stream(struct sh_state *state, FILE *input)
     while (!state->exit_requested) {
         ssize_t len;
 
-        if (state->interactive) {
-            fputs(used ? "> " : "42sh$ ", stderr);
-            fflush(stderr);
+        sh_jobs_reap(state->jobs);
+        sh_jobs_notify(state->jobs, state->interactive ? stderr : NULL);
+        if (state->interactive)
+            len = sh_editor_getline(&line, &capacity, used != 0);
+        else
+            len = getline(&line, &capacity, input);
+        if (len == SH_EDITOR_INTERRUPTED) {
+            sh_heredocs_destroy(&docs);
+            clearerr(input);
+            used = 0;
+            state->last_status = 130;
+            continue;
         }
-        len = getline(&line, &capacity, input);
         if (len < 0)
             break;
         if (!append_input(&source, &used, line, (size_t)len)) {
@@ -121,6 +145,7 @@ static void stream(struct sh_state *state, FILE *input)
 int main(int argc, char **argv, char **envp)
 {
     struct sh_state state;
+    struct sh_jobs jobs;
     int status;
 
     if (argc == 2 && strcmp(argv[1], "--version") == 0) {
@@ -135,6 +160,18 @@ int main(int argc, char **argv, char **envp)
         fputs("42sh: cannot initialize variables\n", stderr);
         return 1;
     }
+    state.interactive = argc == 1 && isatty(STDIN_FILENO);
+    sh_jobs_init(&jobs, state.interactive ? STDIN_FILENO : -1);
+    state.jobs = &jobs;
+    if (state.interactive) {
+        struct sigaction interrupt = {.sa_handler = sh_editor_interrupt};
+        struct sigaction quit = {.sa_handler = SIG_IGN};
+
+        sigemptyset(&interrupt.sa_mask);
+        sigemptyset(&quit.sa_mask);
+        sigaction(SIGINT, &interrupt, NULL);
+        sigaction(SIGQUIT, &quit, NULL);
+    }
     if (argc == 3) {
         FILE *commands = fmemopen(argv[2], strlen(argv[2]), "r");
 
@@ -146,15 +183,17 @@ int main(int argc, char **argv, char **envp)
             state.last_status = 1;
         }
     } else {
-        state.interactive = isatty(STDIN_FILENO);
-        if (setvbuf(stdin, NULL, _IONBF, 0) != 0) {
+        if (!state.interactive && setvbuf(stdin, NULL, _IONBF, 0) != 0) {
             fputs("42sh: could not configure stdin\n", stderr);
+            sh_jobs_destroy(&jobs);
             sh_state_destroy(&state);
             return 1;
         }
         stream(&state, stdin);
     }
     status = state.last_status;
+    sh_jobs_reap(&jobs);
+    sh_jobs_destroy(&jobs);
     sh_state_destroy(&state);
     return status;
 }
