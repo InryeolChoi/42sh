@@ -10,8 +10,7 @@ struct sh_redir_saved;
  * child. Returns 0, or 1 after a diagnostic on the current standard error.
  * The first failure stops the list; earlier redirections stay in effect.
  *
- * Heredoc text is written as given, so any expansion of the body must have
- * been done already. The delimiter word is ignored.
+ * A heredoc body is expanded only when its delimiter was unquoted.
  */
 int sh_redir_apply(const struct sh_state *state, const struct sh_redir *redirs);
 

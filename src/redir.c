@@ -1,4 +1,5 @@
 #include "redir.h"
+#include "heredoc.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -171,6 +172,22 @@ static int redir_write_all(int fd, const char *text)
     return 0;
 }
 
+static int redir_write_body(const struct sh_state *state, int writer,
+                            const struct sh_redir *redir)
+{
+    char *expanded;
+    int result;
+
+    if (!redir->heredoc_expand)
+        return redir_write_all(writer, redir->heredoc);
+    expanded = sh_expand_heredoc(state, redir->heredoc);
+    if (!expanded)
+        return EINVAL;
+    result = redir_write_all(writer, expanded);
+    free(expanded);
+    return result;
+}
+
 /* A file, unlike a pipe, holds any amount of text before anyone reads it. */
 static int redir_heredoc(const struct sh_state *state,
     const struct sh_redir *redir)
@@ -188,7 +205,7 @@ static int redir_heredoc(const struct sh_state *state,
         error = redir_temp_in("/tmp", &reader, &writer);
     if (error)
         return redir_error("here-document", strerror(error));
-    error = redir_write_all(writer, redir->heredoc);
+    error = redir_write_body(state, writer, redir);
     if (close(writer) < 0 && errno != EINTR && !error)
         error = errno;
     if (error) {

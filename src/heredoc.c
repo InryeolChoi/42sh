@@ -84,29 +84,48 @@ static enum sh_parse_result read_body(struct sh_redir *redir, FILE *source, bool
     }
     free(line);
     free(end);
-    if (result == SH_PARSE_OK)
+    if (result == SH_PARSE_OK) {
         redir->heredoc = body;
-    else
+        redir->heredoc_expand = strpbrk(redir->word, "'\"\\") == NULL;
+    } else
         free(body);
     return result;
 }
 
 enum sh_parse_result sh_read_heredocs(struct sh_node *node, FILE *source, bool interactive)
 {
-    enum sh_parse_result result;
-    struct sh_redir *redir;
+    struct sh_node **stack = NULL;
+    size_t count = 0;
+    size_t capacity = 0;
+    enum sh_parse_result result = SH_PARSE_OK;
 
-    if (!node)
-        return SH_PARSE_OK;
-    result = sh_read_heredocs(node->left, source, interactive);
-    if (result != SH_PARSE_OK)
-        return result;
-    for (redir = node->redirs; redir; redir = redir->next) {
-        if (redir->kind != SH_HEREDOC)
+    while ((node || count) && result == SH_PARSE_OK) {
+        if (node) {
+            if (count == capacity) {
+                size_t next = capacity ? capacity * 2 : 16;
+                struct sh_node **grown = NULL;
+
+                if (next > capacity && next <= SIZE_MAX / sizeof(*stack))
+                    grown = realloc(stack, next * sizeof(*stack));
+                if (!grown) {
+                    result = SH_PARSE_NOMEM;
+                    break;
+                }
+                stack = grown;
+                capacity = next;
+            }
+            stack[count++] = node;
+            node = node->left;
             continue;
-        result = read_body(redir, source, interactive);
-        if (result != SH_PARSE_OK)
-            return result;
+        }
+        node = stack[--count];
+        for (struct sh_redir *redir = node->redirs; redir && result == SH_PARSE_OK;
+             redir = redir->next) {
+            if (redir->kind == SH_HEREDOC)
+                result = read_body(redir, source, interactive);
+        }
+        node = node->right;
     }
-    return sh_read_heredocs(node->right, source, interactive);
+    free(stack);
+    return result;
 }

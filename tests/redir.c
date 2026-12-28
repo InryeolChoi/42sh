@@ -388,6 +388,8 @@ static bool run_case(const char *name, void (*test)(void))
         char *const empty[] = {NULL};
 
         alarm(20);
+        for (int fd = 3; fd < 40; fd++)
+            close(fd);
         if (chdir(directory) != 0 || !sh_state_init(&state, empty))
             _exit(1);
         test();
