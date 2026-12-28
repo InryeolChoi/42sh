@@ -29,6 +29,7 @@ struct sh_redir {
     int fd;
     char *word;
     char *heredoc;
+    bool heredoc_expand;
     struct sh_redir *next;
 };
 

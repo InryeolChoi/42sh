@@ -13,3 +13,13 @@ test "$("$shell" -c 'cd /; /bin/pwd')" = /
 test "$("$shell" -c 'ZZ42_TEST=present; set' | grep '^ZZ42_TEST=')" = "ZZ42_TEST='present'"
 test "$("$shell" -c 'HOME=/; HOME=/tmp cd; printf "%s:%s" "${HOME}" "${PWD}"')" = /:/private/tmp ||
     test "$("$shell" -c 'HOME=/; HOME=/tmp cd; printf "%s:%s" "${HOME}" "${PWD}"')" = /:/tmp
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT HUP INT TERM
+mkdir -p "$work/physical/deep" "$work/named"
+ln -s "$work/physical/deep" "$work/link"
+test "$("$shell" -c "cd -L '$work/link/..'; printf '%s' \"\${PWD}\"")" = "$work"
+test "$("$shell" -c "cd -P '$work/link/..'; printf '%s' \"\${PWD}\"")" = "$(cd "$work/physical" && pwd -P)"
+test "$("$shell" -c "CDPATH='$work' cd named")" = "$work/named"
+test "$("$shell" -c "echo first >'$work/out'; echo second")" = second
+test "$(cat "$work/out")" = first
+test "$("$shell" -c 'echo first >&- || echo recovered')" = recovered

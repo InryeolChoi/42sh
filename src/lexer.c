@@ -176,6 +176,8 @@ static enum sh_parse_result lex_take_word(struct lexer *lx)
         if (c == '\\') {
             if (lx->source[lx->pos + 1] == '\0')
                 return lex_fail(lx, lx->pos, SH_PARSE_INCOMPLETE);
+            if (mode == '(' && lx->source[lx->pos + 1] == '\n')
+                boundary = comment;
             result = lex_take(lx, 2);
         } else if (c == '`' || (c == '\'' && !(top && top->quoted))) {
             result = lex_take_flat(lx, c);

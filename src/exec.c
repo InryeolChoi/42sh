@@ -1,7 +1,10 @@
 #include "shell.h"
 #include "builtins.h"
+#include "pipeline.h"
+#include "redir.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +29,47 @@ static char *candidate(const char *directory, size_t len, const char *command)
     return path;
 }
 
+static int execute_path(const char *path, char **argv, char **envp)
+{
+    char sample[256];
+    ssize_t length;
+    int fd;
+    char **fallback;
+    size_t argc = 0;
+    int failure;
+
+    execve(path, argv, envp);
+    if (errno != ENOEXEC)
+        return errno;
+    fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return errno;
+    do {
+        length = read(fd, sample, sizeof(sample));
+    } while (length < 0 && errno == EINTR);
+    failure = errno;
+    close(fd);
+    if (length < 0)
+        return failure;
+    if (memchr(sample, '\0', (size_t)length))
+        return ENOEXEC;
+    while (argv[argc])
+        argc++;
+    if (argc > SIZE_MAX / sizeof(*fallback) - 2)
+        return ENOMEM;
+    fallback = calloc(argc + 2, sizeof(*fallback));
+    if (!fallback)
+        return ENOMEM;
+    fallback[0] = "/bin/sh";
+    fallback[1] = (char *)path;
+    for (size_t i = 1; i < argc; i++)
+        fallback[i + 1] = argv[i];
+    execve(fallback[0], fallback, envp);
+    failure = errno;
+    free(fallback);
+    return failure;
+}
+
 static int try_path(const struct sh_state *state, char **argv, char **envp)
 {
     const struct sh_var *variable = sh_var_find(state, "PATH");
@@ -34,10 +78,8 @@ static int try_path(const struct sh_state *state, char **argv, char **envp)
 
     if (!*argv[0])
         return ENOENT;
-    if (strchr(argv[0], '/')) {
-        execve(argv[0], argv, envp);
-        return errno;
-    }
+    if (strchr(argv[0], '/'))
+        return execute_path(argv[0], argv, envp);
     for (;;) {
         const char *colon = strchr(start, ':');
         char *path = candidate(start, colon ? (size_t)(colon - start) : strlen(start), argv[0]);
@@ -45,8 +87,7 @@ static int try_path(const struct sh_state *state, char **argv, char **envp)
 
         if (!path)
             return ENOMEM;
-        execve(path, argv, envp);
-        error = errno;
+        error = execute_path(path, argv, envp);
         free(path);
         if (error == EACCES)
             failure = error;
@@ -58,7 +99,8 @@ static int try_path(const struct sh_state *state, char **argv, char **envp)
     }
 }
 
-static int run_external(const struct sh_state *state, char **argv)
+static int run_external(const struct sh_state *state, const struct sh_state *redir_state,
+                        char **argv, const struct sh_redir *redirs)
 {
     char **env = sh_env_build(state);
     pid_t pid;
@@ -68,7 +110,11 @@ static int run_external(const struct sh_state *state, char **argv)
         return 1;
     pid = fork();
     if (pid == 0) {
-        int error = try_path(state, argv, env);
+        int error;
+
+        if (sh_redir_apply(redir_state, redirs) != 0)
+            _exit(1);
+        error = try_path(state, argv, env);
         dprintf(STDERR_FILENO, "42sh: %s: %s\n", argv[0], strerror(error));
         _exit(error == ENOENT || error == ENOTDIR ? 127 : 126);
     }
@@ -132,12 +178,21 @@ static bool apply_assignments(struct sh_state *state, const struct sh_node *node
     return true;
 }
 
-static int builtin(struct sh_state *state, char **argv)
+static int builtin(struct sh_state *state, const struct sh_state *redir_state,
+                   char **argv, const struct sh_redir *redirs)
 {
-    int status = sh_run_builtin(state, argv);
+    struct sh_redir_saved *saved = NULL;
+    int status;
 
+    if (fflush(NULL) == EOF || sh_redir_begin(redir_state, redirs, &saved) != 0)
+        return 1;
+    status = sh_run_builtin(state, argv);
     if (fflush(stdout) == EOF && status == 0)
         status = 1;
+    if (sh_redir_end(saved) != 0 && status == 0)
+        status = 1;
+    clearerr(stdout);
+    clearerr(stderr);
     return status;
 }
 
@@ -153,18 +208,21 @@ static int run_with_assignments(struct sh_state *state, const struct sh_node *no
     struct sh_state child;
     int status = 1;
 
-    if (first == 0)
-        return sh_is_builtin(argv[0]) ? builtin(state, argv) : run_external(state, argv);
+    if (first == 0) {
+        if (sh_is_builtin(argv[0]))
+            return builtin(state, state, argv, node->redirs);
+        return run_external(state, state, argv, node->redirs);
+    }
     if (special_builtin(argv[0])) {
         if (!apply_assignments(state, node, first, true))
             return 1;
-        return builtin(state, argv);
+        return builtin(state, state, argv, node->redirs);
     }
     if (!copy_state(&child, state))
         return 1;
     if (apply_assignments(&child, node, first, true)) {
         if (sh_is_builtin(argv[0])) {
-            status = builtin(&child, argv);
+            status = builtin(&child, state, argv, node->redirs);
             if (strcmp(argv[0], "cd") == 0 && status == 0) {
                 const struct sh_var *cwd = sh_var_find(&child, "PWD");
                 const struct sh_var *previous = sh_var_find(&child, "OLDPWD");
@@ -174,7 +232,7 @@ static int run_with_assignments(struct sh_state *state, const struct sh_node *no
                     status = 1;
             }
         } else {
-            status = run_external(&child, argv);
+            status = run_external(&child, state, argv, node->redirs);
         }
     }
     sh_state_destroy(&child);
@@ -187,10 +245,6 @@ static int command(struct sh_state *state, const struct sh_node *node)
     char **argv;
     int status = 1;
 
-    if (node->redirs) {
-        fprintf(stderr, "42sh: redirections are not implemented yet\n");
-        return 2;
-    }
     while (first < node->word_count) {
         char *name = assignment_name(node->words[first]);
         if (!name)
@@ -198,8 +252,14 @@ static int command(struct sh_state *state, const struct sh_node *node)
         free(name);
         first++;
     }
-    if (first == node->word_count)
-        return apply_assignments(state, node, first, false) ? 0 : 1;
+    if (first == node->word_count) {
+        struct sh_redir_saved *saved = NULL;
+
+        if (sh_redir_begin(state, node->redirs, &saved) != 0)
+            return 1;
+        status = apply_assignments(state, node, first, false) ? 0 : 1;
+        return sh_redir_end(saved) != 0 ? 1 : status;
+    }
     argv = calloc(node->word_count - first + 1, sizeof(*argv));
     if (!argv)
         return 1;
@@ -215,24 +275,62 @@ end:
     return status;
 }
 
+static bool control_node(const struct sh_node *node)
+{
+    return node->kind == SH_SEQUENCE || node->kind == SH_IF_AND || node->kind == SH_IF_OR;
+}
+
+static bool take_right(const struct sh_node *node, int status)
+{
+    return node->kind == SH_SEQUENCE || (node->kind == SH_IF_AND && status == 0)
+        || (node->kind == SH_IF_OR && status != 0);
+}
+
+static int execute_leaf(struct sh_state *state, const struct sh_node *node)
+{
+    if (node->kind == SH_COMMAND)
+        return command(state, node);
+    if (node->kind == SH_PIPELINE)
+        return sh_run_pipeline(state, node);
+    fputs("42sh: background jobs are not implemented yet\n", stderr);
+    return 2;
+}
+
 int sh_execute(struct sh_state *state, const struct sh_node *node)
 {
-    int status;
+    const struct sh_node **parents = NULL;
+    size_t used = 0;
+    size_t capacity = 0;
 
-    if (!node)
-        return state->last_status;
-    if (node->kind == SH_COMMAND) {
-        status = command(state, node);
-    } else if (node->kind == SH_SEQUENCE || node->kind == SH_IF_AND || node->kind == SH_IF_OR) {
-        status = sh_execute(state, node->left);
-        if (!state->exit_requested && (node->kind == SH_SEQUENCE
-            || (node->kind == SH_IF_AND && status == 0)
-            || (node->kind == SH_IF_OR && status != 0)))
-            status = sh_execute(state, node->right);
-    } else {
-        fputs("42sh: pipelines and background jobs are not implemented yet\n", stderr);
-        status = 2;
+    while (node && !state->exit_requested) {
+        if (control_node(node)) {
+            if (used == capacity) {
+                size_t next = capacity ? capacity * 2 : 16;
+                const struct sh_node **grown = NULL;
+
+                if (next > capacity && next <= SIZE_MAX / sizeof(*parents))
+                    grown = realloc(parents, next * sizeof(*parents));
+                if (!grown) {
+                    fputs("42sh: out of memory\n", stderr);
+                    state->last_status = 1;
+                    break;
+                }
+                parents = grown;
+                capacity = next;
+            }
+            parents[used++] = node;
+            node = node->left;
+            continue;
+        }
+        state->last_status = execute_leaf(state, node);
+        node = NULL;
+        while (used && !node) {
+            const struct sh_node *parent = parents[--used];
+
+            if (take_right(parent, state->last_status))
+                node = parent->right;
+        }
     }
-    state->last_status = status;
-    return status;
+    free(parents);
+    return state->last_status;
 }

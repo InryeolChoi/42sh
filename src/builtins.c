@@ -31,13 +31,12 @@ static int echo_builtin(char *const argv[])
         i++;
     }
     while (argv[i]) {
-        fputs(argv[i], stdout);
-        if (argv[++i])
-            putchar(' ');
+        if (dprintf(STDOUT_FILENO, "%s", argv[i]) < 0)
+            return 1;
+        if (argv[++i] && dprintf(STDOUT_FILENO, " ") < 0)
+            return 1;
     }
-    if (newline)
-        putchar('\n');
-    return ferror(stdout) ? 1 : 0;
+    return newline && dprintf(STDOUT_FILENO, "\n") < 0;
 }
 
 static int exit_builtin(struct sh_state *state, char *const argv[])
@@ -248,8 +247,8 @@ static int cd_builtin(struct sh_state *state, char *const argv[])
             status = 1;
         if (!sh_var_set(state, "PWD", new_path, true))
             status = 1;
-        if (print_path)
-            puts(new_path);
+        if (print_path && dprintf(STDOUT_FILENO, "%s\n", new_path) < 0)
+            status = 1;
     }
     free(old_path);
     free(new_path);
@@ -264,17 +263,20 @@ static int name_order(const void *left, const void *right)
     return strcmp((*a)->name, (*b)->name);
 }
 
-static void print_value(const char *value)
+static bool print_value(const char *value)
 {
-    putchar('\'');
+    if (dprintf(STDOUT_FILENO, "'") < 0)
+        return false;
     while (*value) {
-        if (*value == '\'')
-            fputs("'\\''", stdout);
-        else
-            putchar((unsigned char)*value);
+        if (*value == '\'') {
+            if (dprintf(STDOUT_FILENO, "'\\''") < 0)
+                return false;
+        } else if (dprintf(STDOUT_FILENO, "%c", (unsigned char)*value) < 0) {
+            return false;
+        }
         value++;
     }
-    putchar('\'');
+    return dprintf(STDOUT_FILENO, "'\n") >= 0;
 }
 
 static int list_variables(const struct sh_state *state, bool exported_only)
@@ -299,14 +301,14 @@ static int list_variables(const struct sh_state *state, bool exported_only)
     for (i = 0; i < count; i++) {
         if (exported_only && !sorted[i]->exported)
             continue;
-        if (exported_only)
-            fputs("export ", stdout);
-        printf("%s=", sorted[i]->name);
-        print_value(sorted[i]->value);
-        putchar('\n');
+        if (dprintf(STDOUT_FILENO, "%s%s=", exported_only ? "export " : "",
+                    sorted[i]->name) < 0 || !print_value(sorted[i]->value)) {
+            free(sorted);
+            return 1;
+        }
     }
     free(sorted);
-    return ferror(stdout) ? 1 : 0;
+    return 0;
 }
 
 static int export_builtin(struct sh_state *state, char *const argv[])
@@ -394,12 +396,14 @@ static int type_builtin(const struct sh_state *state, char *const argv[])
         return diagnostic("type", "missing operand");
     for (size_t i = first; argv[i]; i++) {
         if (sh_is_builtin(argv[i])) {
-            printf("%s is a shell builtin\n", argv[i]);
+            if (dprintf(STDOUT_FILENO, "%s is a shell builtin\n", argv[i]) < 0)
+                return 1;
         } else {
             char *path = locate(state, argv[i]);
-            if (path)
-                printf("%s is %s\n", argv[i], path);
-            else {
+            if (path) {
+                if (dprintf(STDOUT_FILENO, "%s is %s\n", argv[i], path) < 0)
+                    status = 1;
+            } else {
                 fprintf(stderr, "42sh: type: %s: not found\n", argv[i]);
                 status = 1;
             }

@@ -1,4 +1,5 @@
 #include "shell.h"
+#include "heredoc.h"
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -6,7 +7,7 @@
 #include <unistd.h>
 
 static enum sh_parse_result process(struct sh_state *state, const char *source,
-                                    size_t *error)
+                                    size_t *error, FILE *input)
 {
     struct sh_tokens tokens = {0};
     struct sh_node *root = NULL;
@@ -14,6 +15,14 @@ static enum sh_parse_result process(struct sh_state *state, const char *source,
 
     if (result == SH_PARSE_OK)
         result = sh_parse(&tokens, &root, error);
+    if (result == SH_PARSE_OK) {
+        result = sh_read_heredocs(root, input, state->interactive);
+        if (result == SH_PARSE_INCOMPLETE) {
+            fputs("42sh: unexpected end of here-document\n", stderr);
+            *error = strlen(source);
+            result = SH_PARSE_SYNTAX;
+        }
+    }
     if (result == SH_PARSE_OK)
         sh_execute(state, root);
     sh_node_free(root);
@@ -57,7 +66,7 @@ static bool append_input(char **source, size_t *used, const char *line, size_t l
     return true;
 }
 
-static void stream(struct sh_state *state)
+static void stream(struct sh_state *state, FILE *input)
 {
     char *line = NULL;
     size_t capacity = 0;
@@ -73,14 +82,14 @@ static void stream(struct sh_state *state)
             fputs(used ? "> " : "42sh$ ", stderr);
             fflush(stderr);
         }
-        len = getline(&line, &capacity, stdin);
+        len = getline(&line, &capacity, input);
         if (len < 0)
             break;
         if (!append_input(&source, &used, line, (size_t)len)) {
             result = SH_PARSE_NOMEM;
             break;
         }
-        result = process(state, source, &error);
+        result = process(state, source, &error, input);
         if (result != SH_PARSE_INCOMPLETE) {
             report(state, result, error);
             used = 0;
@@ -90,7 +99,7 @@ static void stream(struct sh_state *state)
     }
     if (used && result != SH_PARSE_OK)
         report(state, result, error);
-    if (ferror(stdin)) {
+    if (ferror(input)) {
         perror("42sh: stdin");
         state->last_status = 1;
     }
@@ -116,12 +125,23 @@ int main(int argc, char **argv, char **envp)
         return 1;
     }
     if (argc == 3) {
-        size_t error = 0;
-        enum sh_parse_result result = process(&state, argv[2], &error);
-        report(&state, result, error);
+        FILE *commands = fmemopen(argv[2], strlen(argv[2]), "r");
+
+        if (commands) {
+            stream(&state, commands);
+            fclose(commands);
+        } else if (*argv[2]) {
+            perror("42sh: command input");
+            state.last_status = 1;
+        }
     } else {
         state.interactive = isatty(STDIN_FILENO);
-        stream(&state);
+        if (setvbuf(stdin, NULL, _IONBF, 0) != 0) {
+            fputs("42sh: could not configure stdin\n", stderr);
+            sh_state_destroy(&state);
+            return 1;
+        }
+        stream(&state, stdin);
     }
     status = state.last_status;
     sh_state_destroy(&state);
