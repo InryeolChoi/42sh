@@ -71,4 +71,7 @@ void sh_var_unset(struct sh_state *state, const char *name);
 char **sh_env_build(const struct sh_state *state);
 void sh_env_free(char **envp);
 
+char *sh_expand_word(const struct sh_state *state, const char *raw);
+int sh_execute(struct sh_state *state, const struct sh_node *node);
+
 #endif
