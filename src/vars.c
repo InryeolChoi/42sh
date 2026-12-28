@@ -1,0 +1,195 @@
+#include "shell.h"
+
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+static bool name_start(unsigned char c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+}
+
+bool sh_name_valid(const char *name)
+{
+    size_t i;
+
+    if (!name || !name_start((unsigned char)name[0]))
+        return false;
+    for (i = 1; name[i] != '\0'; i++) {
+        if (!name_start((unsigned char)name[i]) && (name[i] < '0' || name[i] > '9'))
+            return false;
+    }
+    return true;
+}
+
+const struct sh_var *sh_var_find(const struct sh_state *state, const char *name)
+{
+    const struct sh_var *var;
+
+    for (var = state->vars; var; var = var->next) {
+        if (strcmp(var->name, name) == 0)
+            return var;
+    }
+    return NULL;
+}
+
+static struct sh_var **var_link(struct sh_state *state, const char *name)
+{
+    struct sh_var **link = &state->vars;
+
+    while (*link && strcmp((*link)->name, name) != 0)
+        link = &(*link)->next;
+    return link;
+}
+
+static void var_free(struct sh_var *var)
+{
+    free(var->name);
+    free(var->value);
+    free(var);
+}
+
+static bool var_add(struct sh_var **link, const char *name, char *value, bool exported)
+{
+    struct sh_var *var = calloc(1, sizeof(*var));
+
+    if (!var)
+        return false;
+    var->name = strdup(name);
+    if (!var->name) {
+        free(var);
+        return false;
+    }
+    var->value = value;
+    var->exported = exported;
+    *link = var;
+    return true;
+}
+
+bool sh_var_set(struct sh_state *state, const char *name, const char *value, bool exported)
+{
+    struct sh_var **link;
+    char *copy;
+
+    if (!sh_name_valid(name))
+        return false;
+    copy = strdup(value);
+    if (!copy)
+        return false;
+    link = var_link(state, name);
+    if (*link) {
+        free((*link)->value);
+        (*link)->value = copy;
+        (*link)->exported = (*link)->exported || exported;
+        return true;
+    }
+    if (var_add(link, name, copy, exported))
+        return true;
+    free(copy);
+    return false;
+}
+
+void sh_var_unset(struct sh_state *state, const char *name)
+{
+    struct sh_var **link = var_link(state, name);
+    struct sh_var *var = *link;
+
+    if (var) {
+        *link = var->next;
+        var_free(var);
+    }
+}
+
+bool sh_state_init(struct sh_state *state, char *const envp[])
+{
+    size_t i;
+
+    *state = (struct sh_state){0};
+    for (i = 0; envp && envp[i]; i++) {
+        const char *equals = strchr(envp[i], '=');
+        char *name;
+        bool ok;
+
+        if (!equals)
+            continue;
+        name = strndup(envp[i], (size_t)(equals - envp[i]));
+        if (!name)
+            goto failure;
+        ok = !sh_name_valid(name) || sh_var_set(state, name, equals + 1, true);
+        free(name);
+        if (!ok)
+            goto failure;
+    }
+    return true;
+
+failure:
+    sh_state_destroy(state);
+    return false;
+}
+
+void sh_state_destroy(struct sh_state *state)
+{
+    while (state->vars) {
+        struct sh_var *next = state->vars->next;
+        var_free(state->vars);
+        state->vars = next;
+    }
+    *state = (struct sh_state){0};
+}
+
+static char *env_entry(const struct sh_var *var)
+{
+    size_t name_length = strlen(var->name);
+    size_t value_length = strlen(var->value);
+    char *entry;
+
+    if (name_length > SIZE_MAX - value_length || name_length + value_length > SIZE_MAX - 2)
+        return NULL;
+    entry = malloc(name_length + value_length + 2);
+    if (!entry)
+        return NULL;
+    memcpy(entry, var->name, name_length);
+    entry[name_length] = '=';
+    memcpy(entry + name_length + 1, var->value, value_length + 1);
+    return entry;
+}
+
+char **sh_env_build(const struct sh_state *state)
+{
+    const struct sh_var *var;
+    size_t count = 0;
+    size_t i = 0;
+    char **env;
+
+    for (var = state->vars; var; var = var->next) {
+        if (var->exported)
+            count++;
+    }
+    if (count >= SIZE_MAX / sizeof(*env))
+        return NULL;
+    env = calloc(count + 1, sizeof(*env));
+    if (!env)
+        return NULL;
+    for (var = state->vars; var; var = var->next) {
+        if (!var->exported)
+            continue;
+        env[i] = env_entry(var);
+        if (!env[i]) {
+            sh_env_free(env);
+            return NULL;
+        }
+        i++;
+    }
+    return env;
+}
+
+void sh_env_free(char **envp)
+{
+    size_t i;
+
+    if (!envp)
+        return;
+    for (i = 0; envp[i]; i++)
+        free(envp[i]);
+    free(envp);
+}
