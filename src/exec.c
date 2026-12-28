@@ -1,4 +1,6 @@
 #include "shell.h"
+#include "pipeline.h"
+#include "redir.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -96,7 +98,8 @@ static int try_path(const struct sh_state *state, char **argv, char **envp)
     }
 }
 
-static int run_external(const struct sh_state *state, char **argv)
+static int run_external(const struct sh_state *state, const struct sh_state *redir_state,
+                        char **argv, const struct sh_redir *redirs)
 {
     char **env = sh_env_build(state);
     pid_t pid;
@@ -106,7 +109,11 @@ static int run_external(const struct sh_state *state, char **argv)
         return 1;
     pid = fork();
     if (pid == 0) {
-        int error = try_path(state, argv, env);
+        int error;
+
+        if (sh_redir_apply(redir_state, redirs) != 0)
+            _exit(1);
+        error = try_path(state, argv, env);
         dprintf(STDERR_FILENO, "42sh: %s: %s\n", argv[0], strerror(error));
         _exit(error == ENOENT || error == ENOTDIR ? 127 : 126);
     }
@@ -177,10 +184,6 @@ static int command(struct sh_state *state, const struct sh_node *node)
     char **argv;
     int status = 1;
 
-    if (node->redirs) {
-        fprintf(stderr, "42sh: redirections are not implemented yet\n");
-        return 2;
-    }
     while (first < node->word_count) {
         char *name = assignment_name(node->words[first]);
         if (!name)
@@ -188,8 +191,14 @@ static int command(struct sh_state *state, const struct sh_node *node)
         free(name);
         first++;
     }
-    if (first == node->word_count)
-        return apply_assignments(state, node, first, false) ? 0 : 1;
+    if (first == node->word_count) {
+        struct sh_redir_saved *saved = NULL;
+
+        if (sh_redir_begin(state, node->redirs, &saved) != 0)
+            return 1;
+        status = apply_assignments(state, node, first, false) ? 0 : 1;
+        return sh_redir_end(saved) != 0 ? 1 : status;
+    }
     argv = calloc(node->word_count - first + 1, sizeof(*argv));
     if (!argv)
         return 1;
@@ -199,10 +208,10 @@ static int command(struct sh_state *state, const struct sh_node *node)
             goto end;
     }
     if (first == 0) {
-        status = run_external(state, argv);
+        status = run_external(state, state, argv, node->redirs);
     } else if (copy_state(&child, state)) {
         if (apply_assignments(&child, node, first, true))
-            status = run_external(&child, argv);
+            status = run_external(&child, state, argv, node->redirs);
         sh_state_destroy(&child);
     }
 
@@ -226,7 +235,9 @@ static int execute_leaf(struct sh_state *state, const struct sh_node *node)
 {
     if (node->kind == SH_COMMAND)
         return command(state, node);
-    fputs("42sh: pipelines and background jobs are not implemented yet\n", stderr);
+    if (node->kind == SH_PIPELINE)
+        return sh_run_pipeline(state, node);
+    fputs("42sh: background jobs are not implemented yet\n", stderr);
     return 2;
 }
 

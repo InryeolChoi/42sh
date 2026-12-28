@@ -121,3 +121,29 @@ failure:
     free(output.data);
     return NULL;
 }
+
+char *sh_expand_heredoc(const struct sh_state *state, const char *source)
+{
+    struct buffer output = {0};
+
+    if (!append(&output, "", 0))
+        return NULL;
+    while (*source) {
+        if (*source == '\\' && source[1] && strchr("$`\\\n", source[1])) {
+            source++;
+            if (*source != '\n' && !append(&output, source, 1))
+                goto failure;
+            source++;
+        } else if (*source == '$') {
+            if (!expand_parameter(&output, state, &source))
+                goto failure;
+        } else if (!append(&output, source++, 1)) {
+            goto failure;
+        }
+    }
+    return output.data;
+
+failure:
+    free(output.data);
+    return NULL;
+}

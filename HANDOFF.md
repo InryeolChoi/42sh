@@ -1,5 +1,12 @@
 # Handoff
 
-The requirements are tracked in [the matrix](docs/REQUIREMENTS.md). Restore from current Issue/PR state and compare the checked-out branch and SHA before resuming work. The setup Issue introduces shared contracts and CI. Functional coverage starts with parser and variable-state work.
+Restore from the actual GitHub state and detached QA SHA. Read [PROGRESS.md](PROGRESS.md) and [the matrix](docs/REQUIREMENTS.md), then inspect worktree state before resuming. Use the Herdr pane inventory to resolve the current role and worktree; names and checkout state are the stable anchors.
 
-Use a detached worktree for QA. Preserve an incomplete feature branch with a local or pushed checkpoint commit before stopping dispatch. Lead owns integration and records the last verified PR SHA.
+| Issue | Work |
+| --- | --- |
+| #6 | Pipeline, redirection ordering, reversible FD state and heredoc collection are prepared. Confirm full QA/CI evidence before merge. Nested fd-save scopes with grouping need additional review in #11. |
+| #7 | Initial builtins checkpoint exists. Complete option semantics and retest parent state, redirections and command-local assignments. |
+| #8 | Implement process groups, foreground terminal handoff, stopped/background wait state and interactive editing against a PTY. Begin once #6 and #7 are integrated. |
+| #9–#17 | Use the native blocking graph. Track every row with [REQUIREMENTS.md](docs/REQUIREMENTS.md). |
+
+Keep independent QA in a detached checkout. Preserve incomplete branches and record their SHA instead of losing work in a pane restart. Use the private Herdr backup's handoff procedure only after verified exhaustion and a clean checkpoint.
