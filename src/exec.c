@@ -193,11 +193,11 @@ static bool copy_state(struct sh_state *copy, const struct sh_state *state)
 }
 
 static bool apply_assignments(struct sh_state *state, const struct sh_node *node,
-                              size_t count, bool exported)
+                              size_t count, bool exported, int *substatus)
 {
     for (size_t i = 0; i < count; i++) {
         char *name = assignment_name(node->words[i]);
-        char *value = sh_expand_word(state, strchr(node->words[i], '=') + 1);
+        char *value = sh_expand_assignment_word(state, strchr(node->words[i], '=') + 1, substatus);
         bool ok = name && value && sh_var_set(state, name, value, exported);
         free(name);
         free(value);
@@ -246,13 +246,13 @@ static int run_with_assignments(struct sh_state *state, const struct sh_node *no
         return run_external(state, state, argv, node->redirs);
     }
     if (special_builtin(argv[0])) {
-        if (!apply_assignments(state, node, first, true))
+        if (!apply_assignments(state, node, first, true, NULL))
             return 1;
         return builtin(state, state, argv, node->redirs);
     }
     if (!copy_state(&child, state))
         return 1;
-    if (apply_assignments(&child, node, first, true)) {
+    if (apply_assignments(&child, node, first, true, NULL)) {
         if (sh_is_builtin(argv[0])) {
             status = builtin(&child, state, argv, node->redirs);
             if (strcmp(argv[0], "cd") == 0 && status == 0) {
@@ -289,7 +289,9 @@ static int command(struct sh_state *state, const struct sh_node *node)
 
         if (sh_redir_begin(state, node->redirs, &saved) != 0)
             return 1;
-        status = apply_assignments(state, node, first, false) ? 0 : 1;
+        status = 0;
+        if (!apply_assignments(state, node, first, false, &status))
+            status = 1;
         return sh_redir_end(saved) != 0 ? 1 : status;
     }
     argv = calloc(node->word_count - first + 1, sizeof(*argv));
@@ -318,10 +320,66 @@ static bool take_right(const struct sh_node *node, int status)
         || (node->kind == SH_IF_OR && status != 0);
 }
 
+static int execute_group(struct sh_state *state, const struct sh_node *node)
+{
+    struct sh_redir_saved *saved = NULL;
+    int status;
+
+    if (fflush(NULL) == EOF || sh_redir_begin(state, node->redirs, &saved) != 0)
+        return 1;
+    status = sh_execute(state, node->left);
+    if (fflush(NULL) == EOF)
+        status = 1;
+    if (sh_redir_end(saved) != 0)
+        status = 1;
+    return status;
+}
+
+static int execute_subshell(struct sh_state *state, const struct sh_node *node)
+{
+    struct sh_jobs local;
+    struct sh_jobs *jobs = state->jobs;
+    struct sh_job *job;
+    int status = 1;
+    pid_t pid;
+
+    if (fflush(NULL) == EOF)
+        return 1;
+    if (!jobs) {
+        sh_jobs_init(&local, -1);
+        jobs = &local;
+    }
+    job = sh_job_new(jobs, state->command_line ? state->command_line : "subshell", 1);
+    if (job) {
+        pid = fork();
+        if (pid == 0) {
+            sh_jobs_child(jobs, job, true);
+            sh_jobs_destroy(jobs);
+            state->jobs = NULL;
+            state->interactive = false;
+            _exit(execute_group(state, node));
+        }
+        if (pid < 0) {
+            perror("42sh: fork");
+            sh_job_discard(jobs, job);
+        } else {
+            sh_job_add(job, pid);
+            status = sh_job_foreground(jobs, job, false);
+        }
+    }
+    if (!state->jobs)
+        sh_jobs_destroy(&local);
+    return status;
+}
+
 static int execute_leaf(struct sh_state *state, const struct sh_node *node)
 {
     if (node->kind == SH_COMMAND)
         return command(state, node);
+    if (node->kind == SH_GROUP)
+        return execute_group(state, node);
+    if (node->kind == SH_SUBSHELL)
+        return execute_subshell(state, node);
     if (node->kind == SH_PIPELINE)
         return sh_run_pipeline(state, node, true);
     if (node->kind == SH_ASYNC)

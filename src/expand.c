@@ -86,7 +86,22 @@ static bool expand_parameter(struct buffer *output, const struct sh_state *state
     return value(output, state, start, (size_t)(end - start));
 }
 
-char *sh_expand_word(const struct sh_state *state, const char *raw)
+static bool is_substitution(const char *text)
+{
+    return *text == '`' || (text[0] == '$' && text[1] == '(' && text[2] != '(');
+}
+
+static bool append_capture(struct buffer *output, const struct sh_state *state,
+                           const char **raw, int *status)
+{
+    char *capture = sh_capture_expansion(state, raw, status);
+    bool ok = capture && append(output, capture, strlen(capture));
+
+    free(capture);
+    return ok;
+}
+
+char *sh_expand_assignment_word(const struct sh_state *state, const char *raw, int *status)
 {
     struct buffer output = {0};
     char quote = '\0';
@@ -105,6 +120,9 @@ char *sh_expand_word(const struct sh_state *state, const char *raw)
             if (*raw != '\n' && !append(&output, raw, 1))
                 goto failure;
             raw++;
+        } else if (quote != '\'' && is_substitution(raw)) {
+            if (!append_capture(&output, state, &raw, status))
+                goto failure;
         } else if (quote != '\'' && *raw == '$') {
             if (!expand_parameter(&output, state, &raw))
                 goto failure;
@@ -122,6 +140,11 @@ failure:
     return NULL;
 }
 
+char *sh_expand_word(const struct sh_state *state, const char *raw)
+{
+    return sh_expand_assignment_word(state, raw, NULL);
+}
+
 char *sh_expand_heredoc(const struct sh_state *state, const char *source)
 {
     struct buffer output = {0};
@@ -134,6 +157,9 @@ char *sh_expand_heredoc(const struct sh_state *state, const char *source)
             if (*source != '\n' && !append(&output, source, 1))
                 goto failure;
             source++;
+        } else if (is_substitution(source)) {
+            if (!append_capture(&output, state, &source, NULL))
+                goto failure;
         } else if (*source == '$') {
             if (!expand_parameter(&output, state, &source))
                 goto failure;
