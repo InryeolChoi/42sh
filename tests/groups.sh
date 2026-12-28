@@ -22,3 +22,7 @@ $(printf heredoc)
 E
 ')" = heredoc
 test "$("$shell" -c 'echo "$(printf abc)suffix"')" = abcsuffix
+test "$("$shell" -c 'false; X=$(); echo "${?}"')" = 0
+test "$("$shell" -c 'false; X=$(# comment
+); echo "${?}"')" = 0
+test "$("$shell" -c 'false; X=$(echo "${?}"); echo "${X}"')" = 1

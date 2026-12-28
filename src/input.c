@@ -10,7 +10,7 @@
 #include <unistd.h>
 
 static enum sh_parse_result process(struct sh_state *state, const char *source,
-                                    size_t *error, FILE *input, struct sh_heredocs *docs)
+                                    size_t *error, FILE *input, struct sh_heredocs *docs, bool *handled)
 {
     struct sh_tokens tokens = {0};
     struct sh_node *root = NULL;
@@ -30,6 +30,7 @@ static enum sh_parse_result process(struct sh_state *state, const char *source,
                 clearerr(input);
                 fputc('\n', stderr);
                 state->last_status = 130;
+                *handled = true;
                 return SH_PARSE_OK;
             }
             if (collected == SH_PARSE_INCOMPLETE) {
@@ -43,7 +44,8 @@ static enum sh_parse_result process(struct sh_state *state, const char *source,
     }
     if (result == SH_PARSE_OK)
         result = sh_attach_heredocs(root, docs);
-    if (result == SH_PARSE_OK) {
+    if (result == SH_PARSE_OK && root) {
+        *handled = true;
         state->command_line = source;
         sh_execute(state, root);
         state->command_line = NULL;
@@ -91,7 +93,7 @@ static bool append_input(char **source, size_t *used, const char *line, size_t l
     return true;
 }
 
-void sh_eval_stream(struct sh_state *state, FILE *input)
+bool sh_eval_stream(struct sh_state *state, FILE *input)
 {
     char *line = NULL;
     size_t capacity = 0;
@@ -99,6 +101,7 @@ void sh_eval_stream(struct sh_state *state, FILE *input)
     size_t used = 0;
     size_t error = 0;
     struct sh_heredocs docs = {0};
+    bool handled = false;
     enum sh_parse_result result = SH_PARSE_OK;
 
     while (!state->exit_requested) {
@@ -117,6 +120,7 @@ void sh_eval_stream(struct sh_state *state, FILE *input)
             clearerr(input);
             used = 0;
             state->last_status = 130;
+            handled = true;
             continue;
         }
         if (len < 0)
@@ -125,38 +129,46 @@ void sh_eval_stream(struct sh_state *state, FILE *input)
             result = SH_PARSE_NOMEM;
             break;
         }
-        result = process(state, source, &error, input, &docs);
+        result = process(state, source, &error, input, &docs, &handled);
         if (result != SH_PARSE_INCOMPLETE) {
             report(state, result, error);
+            if (result != SH_PARSE_OK)
+                handled = true;
             used = 0;
             if (!state->interactive && result != SH_PARSE_OK)
                 break;
         }
     }
-    if (used && result != SH_PARSE_OK)
+    if (used && result != SH_PARSE_OK) {
         report(state, result, error);
+        handled = true;
+    }
     if (ferror(input)) {
         perror("42sh: stdin");
         state->last_status = 1;
+        handled = true;
     }
     sh_heredocs_destroy(&docs);
     free(source);
     free(line);
+    return handled;
 }
 
 
-void sh_eval_text(struct sh_state *state, const char *text)
+bool sh_eval_text(struct sh_state *state, const char *text)
 {
     FILE *commands;
+    bool handled;
 
     if (!*text)
-        return;
+        return false;
     commands = fmemopen((void *)text, strlen(text), "r");
     if (!commands) {
         perror("42sh: command input");
         state->last_status = 1;
-        return;
+        return true;
     }
-    sh_eval_stream(state, commands);
+    handled = sh_eval_stream(state, commands);
     fclose(commands);
+    return handled;
 }
