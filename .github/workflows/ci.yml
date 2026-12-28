@@ -13,11 +13,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - run: make test test-fds
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libreadline-dev
+      - if: runner.os == 'macOS'
+        run: brew list --versions readline || brew install readline
+      - run: make test test-fds test-pty
   sanitizers:
     runs-on: ubuntu-latest
     env:
       ASAN_OPTIONS: detect_leaks=1
     steps:
       - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libreadline-dev
       - run: make sanitize CC=clang

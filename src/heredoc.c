@@ -29,36 +29,67 @@ static char *delimiter(const char *raw)
     return text;
 }
 
-static bool extend(char **body, size_t *used, const char *line, size_t length)
+struct heredoc_buffer {
+    char *text;
+    size_t used;
+    size_t capacity;
+};
+
+static bool extend(struct heredoc_buffer *buffer, const char *line, size_t length)
 {
+    size_t wanted;
     char *data;
 
-    if (length >= SIZE_MAX - *used)
+    if (length >= SIZE_MAX - buffer->used)
         return false;
-    data = realloc(*body, *used + length + 1);
-    if (!data)
-        return false;
-    memcpy(data + *used, line, length);
-    *used += length;
-    data[*used] = '\0';
-    *body = data;
+    wanted = buffer->used + length + 1;
+    if (wanted > buffer->capacity) {
+        size_t capacity = wanted <= SIZE_MAX / 2 ? wanted * 2 : wanted;
+
+        data = realloc(buffer->text, capacity);
+        if (!data)
+            return false;
+        buffer->text = data;
+        buffer->capacity = capacity;
+    }
+    memcpy(buffer->text + buffer->used, line, length);
+    buffer->used += length;
+    buffer->text[buffer->used] = '\0';
     return true;
 }
 
-static enum sh_parse_result read_body(struct sh_redir *redir, FILE *source, bool interactive)
+static bool continued(const char *line, size_t length)
 {
-    char *end = delimiter(redir->word);
+    size_t slashes = 0;
+
+    if (!length || line[--length] != '\n')
+        return false;
+    while (length && line[length - 1] == '\\') {
+        slashes++;
+        length--;
+    }
+    return slashes % 2 != 0;
+}
+
+static enum sh_parse_result read_body(struct sh_pending_heredoc *doc, const char *word,
+                                      FILE *source, bool interactive)
+{
+    char *end = delimiter(word);
+    size_t end_length;
     char *line = NULL;
-    char *body = NULL;
     size_t capacity = 0;
-    size_t used = 0;
+    struct heredoc_buffer body = {0};
+    struct heredoc_buffer logical = {0};
     enum sh_parse_result result = SH_PARSE_INCOMPLETE;
 
     if (!end)
         return SH_PARSE_NOMEM;
+    doc->expand = strpbrk(word, "'\"\\") == NULL;
+    end_length = strlen(end);
     while (1) {
         ssize_t got;
-        size_t content;
+        size_t length;
+        bool join;
 
         if (interactive) {
             fputs("> ", stderr);
@@ -67,38 +98,78 @@ static enum sh_parse_result read_body(struct sh_redir *redir, FILE *source, bool
         got = getline(&line, &capacity, source);
         if (got < 0)
             break;
-        content = (size_t)got;
-        if (content && line[content - 1] == '\n')
-            content--;
-        if (strlen(end) == content && memcmp(line, end, content) == 0) {
-            if (!body && !extend(&body, &used, "", 0))
-                result = SH_PARSE_NOMEM;
-            else
-                result = SH_PARSE_OK;
-            break;
-        }
-        if (!extend(&body, &used, line, (size_t)got)) {
+        length = (size_t)got;
+        join = doc->expand && continued(line, length);
+        if (!extend(&logical, line, join ? length - 2 : length)) {
             result = SH_PARSE_NOMEM;
             break;
         }
+        if (join)
+            continue;
+        length = logical.used;
+        if (length && logical.text[length - 1] == '\n')
+            length--;
+        if (end_length == length && memcmp(logical.text, end, length) == 0) {
+            result = body.text || extend(&body, "", 0) ? SH_PARSE_OK : SH_PARSE_NOMEM;
+            break;
+        }
+        if (!extend(&body, logical.text, logical.used)) {
+            result = SH_PARSE_NOMEM;
+            break;
+        }
+        logical.used = 0;
     }
+    free(logical.text);
     free(line);
     free(end);
-    if (result == SH_PARSE_OK) {
-        redir->heredoc = body;
-        redir->heredoc_expand = strpbrk(redir->word, "'\"\\") == NULL;
-    } else
-        free(body);
+    if (result == SH_PARSE_OK)
+        doc->body = body.text;
+    else
+        free(body.text);
     return result;
 }
 
-enum sh_parse_result sh_read_heredocs(struct sh_node *node, FILE *source, bool interactive)
+enum sh_parse_result sh_collect_heredocs(struct sh_heredocs *docs,
+    const struct sh_tokens *tokens, FILE *source, bool interactive)
 {
+    size_t ordinal = 0;
+
+    for (size_t i = 0; i + 1 < tokens->count; i++) {
+        struct sh_pending_heredoc *doc;
+        enum sh_parse_result result;
+
+        if (tokens->items[i].kind != SH_HEREDOC || tokens->items[i + 1].kind != SH_WORD)
+            continue;
+        if (ordinal++ < docs->count)
+            continue;
+        doc = calloc(1, sizeof(*doc));
+        if (!doc)
+            return SH_PARSE_NOMEM;
+        result = read_body(doc, tokens->items[i + 1].text, source, interactive);
+        if (result != SH_PARSE_OK) {
+            free(doc);
+            return result;
+        }
+        if (docs->tail)
+            docs->tail->next = doc;
+        else
+            docs->head = doc;
+        docs->tail = doc;
+        docs->count++;
+    }
+    return SH_PARSE_OK;
+}
+
+enum sh_parse_result sh_attach_heredocs(struct sh_node *node, const struct sh_heredocs *docs)
+{
+    struct sh_pending_heredoc *doc = docs->head;
     struct sh_node **stack = NULL;
     size_t count = 0;
     size_t capacity = 0;
     enum sh_parse_result result = SH_PARSE_OK;
 
+    if (!doc)
+        return SH_PARSE_OK;
     while ((node || count) && result == SH_PARSE_OK) {
         if (node) {
             if (count == capacity) {
@@ -119,13 +190,32 @@ enum sh_parse_result sh_read_heredocs(struct sh_node *node, FILE *source, bool i
             continue;
         }
         node = stack[--count];
-        for (struct sh_redir *redir = node->redirs; redir && result == SH_PARSE_OK;
-             redir = redir->next) {
-            if (redir->kind == SH_HEREDOC)
-                result = read_body(redir, source, interactive);
+        for (struct sh_redir *redir = node->redirs; redir; redir = redir->next) {
+            if (redir->kind != SH_HEREDOC)
+                continue;
+            if (!doc) {
+                result = SH_PARSE_SYNTAX;
+                break;
+            }
+            redir->heredoc = doc->body;
+            redir->heredoc_expand = doc->expand;
+            doc->body = NULL;
+            doc = doc->next;
         }
         node = node->right;
     }
     free(stack);
-    return result;
+    return result == SH_PARSE_OK && doc ? SH_PARSE_SYNTAX : result;
+}
+
+void sh_heredocs_destroy(struct sh_heredocs *docs)
+{
+    while (docs->head) {
+        struct sh_pending_heredoc *doc = docs->head;
+
+        docs->head = doc->next;
+        free(doc->body);
+        free(doc);
+    }
+    *docs = (struct sh_heredocs){0};
 }
