@@ -1,5 +1,6 @@
 #include "shell.h"
 #include "builtins.h"
+#include "expansion.h"
 #include "pipeline.h"
 #include "redir.h"
 
@@ -166,15 +167,78 @@ static bool copy_state(struct sh_state *copy, const struct sh_state *state)
     return true;
 }
 
-static bool apply_assignments(struct sh_state *state, const struct sh_node *node,
-                              size_t count, bool exported)
+static bool assigns(const struct sh_node *node, size_t count, const char *name)
+{
+    size_t length = strlen(name);
+
+    for (size_t i = 0; i < count; i++) {
+        if (strncmp(node->words[i], name, length) == 0 && node->words[i][length] == '=')
+            return true;
+    }
+    return false;
+}
+
+/*
+ * Prefix assignments last only for the command, but what ${name:=word} assigned
+ * while expanding them belongs to the shell. The first count assignments have
+ * already been made in child, so their names are no evidence of a default.
+ */
+static bool keep_defaults(struct sh_state *shell, const struct sh_state *child,
+                          const struct sh_node *node, size_t count)
+{
+    for (const struct sh_var *var = child->vars; var; var = var->next) {
+        const struct sh_var *old = sh_var_find(shell, var->name);
+
+        if (!var->has_value || assigns(node, count, var->name)
+            || (old && old->has_value && strcmp(old->value, var->value) == 0))
+            continue;
+        if (!sh_var_set(shell, var->name, var->value, false))
+            return false;
+    }
+    return true;
+}
+
+/* If state is a copy made for one command, shell is the original. */
+static bool apply_assignments(struct sh_state *state, struct sh_state *shell,
+                              const struct sh_node *node, size_t count, bool exported)
 {
     for (size_t i = 0; i < count; i++) {
+        const char *raw = strchr(node->words[i], '=') + 1;
         char *name = assignment_name(node->words[i]);
-        char *value = sh_expand_word(state, strchr(node->words[i], '=') + 1);
-        bool ok = name && value && sh_var_set(state, name, value, exported);
+        char *value = sh_expand_assignment(state, raw);
+        bool ok = name && value;
+
+        /* Only a word with another equals sign can hold ${name:=word}. */
+        if (ok && shell && strchr(raw, '='))
+            ok = keep_defaults(shell, state, node, i);
+        ok = ok && sh_var_set(state, name, value, exported);
         free(name);
         free(value);
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
+/* A failed expansion ends a noninteractive shell. It was already reported. */
+static int expansion_failed(struct sh_state *state)
+{
+    if (!state->interactive)
+        state->exit_requested = true;
+    return 1;
+}
+
+static bool expand_words(struct sh_state *state, const struct sh_node *node,
+                         size_t first, struct sh_fields *fields)
+{
+    bool declaration = first < node->word_count && strcmp(node->words[first], "export") == 0;
+
+    for (size_t i = first; i < node->word_count; i++) {
+        char *name = declaration ? assignment_name(node->words[i]) : NULL;
+        bool ok = name ? sh_expand_declaration(state, node->words[i], fields)
+                       : sh_expand_fields(state, node->words[i], fields);
+
+        free(name);
         if (!ok)
             return false;
     }
@@ -220,13 +284,15 @@ static int run_with_assignments(struct sh_state *state, const struct sh_node *no
         return run_external(state, state, argv, node->redirs);
     }
     if (special_builtin(argv[0])) {
-        if (!apply_assignments(state, node, first, true))
-            return 1;
+        if (!apply_assignments(state, NULL, node, first, true))
+            return expansion_failed(state);
         return builtin(state, state, argv, node->redirs);
     }
     if (!copy_state(&child, state))
         return 1;
-    if (apply_assignments(&child, node, first, true)) {
+    if (!apply_assignments(&child, state, node, first, true)) {
+        status = expansion_failed(state);
+    } else {
         if (sh_is_builtin(argv[0])) {
             status = builtin(&child, state, argv, node->redirs);
             if (strcmp(argv[0], "cd") == 0 && status == 0) {
@@ -245,11 +311,25 @@ static int run_with_assignments(struct sh_state *state, const struct sh_node *no
     return status;
 }
 
+/* No command name: the assignments stay, and redirections are only tried. */
+static int run_without_command(struct sh_state *state, const struct sh_node *node,
+                               size_t count)
+{
+    struct sh_redir_saved *saved = NULL;
+    int status = 0;
+
+    if (sh_redir_begin(state, node->redirs, &saved) != 0)
+        return 1;
+    if (!apply_assignments(state, NULL, node, count, false))
+        status = expansion_failed(state);
+    return sh_redir_end(saved) != 0 ? 1 : status;
+}
+
 static int command(struct sh_state *state, const struct sh_node *node)
 {
     size_t first = 0;
-    char **argv;
-    int status = 1;
+    struct sh_fields fields = {0};
+    int status;
 
     while (first < node->word_count) {
         char *name = assignment_name(node->words[first]);
@@ -258,26 +338,13 @@ static int command(struct sh_state *state, const struct sh_node *node)
         free(name);
         first++;
     }
-    if (first == node->word_count) {
-        struct sh_redir_saved *saved = NULL;
-
-        if (sh_redir_begin(state, node->redirs, &saved) != 0)
-            return 1;
-        status = apply_assignments(state, node, first, false) ? 0 : 1;
-        return sh_redir_end(saved) != 0 ? 1 : status;
-    }
-    argv = calloc(node->word_count - first + 1, sizeof(*argv));
-    if (!argv)
-        return 1;
-    for (size_t i = first; i < node->word_count; i++) {
-        argv[i - first] = sh_expand_word(state, node->words[i]);
-        if (!argv[i - first])
-            goto end;
-    }
-    status = run_with_assignments(state, node, argv, first);
-
-end:
-    sh_env_free(argv);
+    if (!expand_words(state, node, first, &fields))
+        status = expansion_failed(state);
+    else if (fields.count == 0)
+        status = run_without_command(state, node, first);
+    else
+        status = run_with_assignments(state, node, fields.items, first);
+    sh_fields_destroy(&fields);
     return status;
 }
 
