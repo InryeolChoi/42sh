@@ -73,7 +73,7 @@ static void check(bool ok, const char *what, const char *source)
 }
 
 static const char *const token_names[] = {
-    "", "NL", ";", "&", "&&", "||", "|", "<", ">", ">>", "<<", "<&", ">&", "END"
+    "", "NL", ";", "&", "&&", "||", "|", "<", ">", ">>", "<<", "<&", ">&", "END", "(", ")"
 };
 
 static char dump[4096];
@@ -94,7 +94,7 @@ static void put(const char *format, ...)
 
 static void put_node(const struct sh_node *node)
 {
-    static const char *const names[] = {"", "seq", "async", "and", "or", "pipe"};
+    static const char *const names[] = {"", "seq", "async", "and", "or", "pipe", "sub", "group"};
 
     if (node->kind != SH_COMMAND) {
         put("(%s ", names[node->kind]);
@@ -226,6 +226,10 @@ static void test_lexer(void)
     one_word("a'b c'\"d;e\"f\\ g\\\\\\'");
     one_word("'a\\\nb'");
     one_word("\"a\\\"b'c\nd\"");
+    lexes("(a)", "(@0-1 a@1-2 )@2-3 END@3-3");
+    parses("(a)", "(sub {[a]})");
+    parses("{ a; }", "(group {[a]})");
+    parses("(a; (b))", "(sub (seq {[a]} (sub {[b]})))");
     one_word("$(\\\n# )\necho ok)");
     one_word("$(echo \\\n# )\necho ok)");
     one_word("$(echo word\\\n#suffix)");
@@ -294,7 +298,7 @@ static void test_failures(void)
         {";", 0}, {"&", 0}, {"|a", 0}, {"&& a", 0}, {"a;;b", 2}, {"a&;b", 2},
         {"a\n;b", 2}, {"a||;b", 3}, {"a|&b", 2}, {"a&&&b", 3}, {"a|||b", 3},
         {"a|\n;", 3}, {">", 1}, {"a >", 3}, {"a >\nb", 3}, {"a > | b", 4},
-        {"a <>b", 3}, {"a >|b", 3}, {"a 2>3>b", 4}, {"a <<", 4}, {"(a)", 0},
+        {"a <>b", 3}, {"a >|b", 3}, {"a 2>3>b", 4}, {"a <<", 4},
         {"a )", 2}, {"a(", 1}, {"b;c>x;&", 6},
     };
     static const struct {

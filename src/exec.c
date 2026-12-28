@@ -292,12 +292,59 @@ static bool take_right(const struct sh_node *node, int status)
         || (node->kind == SH_IF_OR && status != 0);
 }
 
+static int execute_group(struct sh_state *state, const struct sh_node *node)
+{
+    struct sh_redir_saved *saved = NULL;
+    int status;
+
+    if (fflush(NULL) == EOF || sh_redir_begin(state, node->redirs, &saved) != 0)
+        return 1;
+    status = sh_execute(state, node->left);
+    if (fflush(NULL) == EOF)
+        status = 1;
+    if (sh_redir_end(saved) != 0)
+        status = 1;
+    return status;
+}
+
+static int execute_subshell(struct sh_state *state, const struct sh_node *node)
+{
+    int status;
+    pid_t child;
+
+    if (fflush(NULL) == EOF)
+        return 1;
+    child = fork();
+    if (child == 0) {
+        int result = execute_group(state, node);
+
+        if (fflush(NULL) == EOF && !result)
+            result = 1;
+        _exit(result);
+    }
+    if (child < 0) {
+        perror("42sh: fork");
+        return 1;
+    }
+    while (waitpid(child, &status, 0) < 0) {
+        if (errno != EINTR)
+            return 1;
+    }
+    if (WIFSIGNALED(status))
+        return 128 + WTERMSIG(status);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+
 static int execute_leaf(struct sh_state *state, const struct sh_node *node)
 {
     if (node->kind == SH_COMMAND)
         return command(state, node);
     if (node->kind == SH_PIPELINE)
         return sh_run_pipeline(state, node);
+    if (node->kind == SH_GROUP)
+        return execute_group(state, node);
+    if (node->kind == SH_SUBSHELL)
+        return execute_subshell(state, node);
     fputs("42sh: background jobs are not implemented yet\n", stderr);
     return 2;
 }

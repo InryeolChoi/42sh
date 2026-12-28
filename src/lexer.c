@@ -237,11 +237,12 @@ static enum sh_parse_result lex_operator(struct lexer *lx)
         {'<', '<', SH_HEREDOC}, {'<', '&', SH_DUP_IN}, {'<', '\0', SH_IN},
         {'>', '>', SH_APPEND}, {'>', '&', SH_DUP_OUT}, {'>', '\0', SH_OUT},
         {';', '\0', SH_SEMI}, {'\n', '\0', SH_NEWLINE},
+        {'(', '\0', SH_OPEN}, {')', '\0', SH_CLOSE},
     };
     size_t begin = lx->pos;
     char first = lx->source[lx->pos++];
 
-    if (first != ';' && first != '\n') {
+    if (first != ';' && first != '\n' && first != '(' && first != ')') {
         enum sh_parse_result result = lex_skip_continuations(lx);
 
         if (result != SH_PARSE_OK)
@@ -257,7 +258,6 @@ static enum sh_parse_result lex_operator(struct lexer *lx)
             return lex_emit(lx, operators[i].kind, begin);
         }
     }
-    /* Grouping has no token kind yet, so parentheses are rejected. */
     return lex_fail(lx, begin, SH_PARSE_SYNTAX);
 }
 

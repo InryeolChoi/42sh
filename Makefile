@@ -37,6 +37,7 @@ test: $(NAME) $(BUILD_DIR)/test-vars $(BUILD_DIR)/test-syntax $(BUILD_DIR)/test-
 	$(BUILD_DIR)/test-redir
 	sh tests/redirections.sh ./$(NAME)
 	sh tests/builtins.sh ./$(NAME)
+	sh tests/groups.sh ./$(NAME)
 
 test-fds: $(NAME)
 	python3 tests/fd_pressure.py ./$(NAME)
