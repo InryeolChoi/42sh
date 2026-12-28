@@ -16,3 +16,9 @@ compare 'false; printf "%s\n" "$?"'
 compare 'missing_command_for_42sh_tests'
 test "$("$shell" -c 'false; printf "%s\n" "${?}"')" = 1
 test "$(printf 'printf "%s\\n" line\n' '%s' | "$shell")" = line
+test "$(printf '/bin/cat\n42sh-stdin-payload\n' | "$shell")" = 42sh-stdin-payload
+printf 'printf "script fallback"\n' >"$work/fixture"
+chmod +x "$work/fixture"
+test "$("$shell" -c "PATH=$work:/bin:/usr/bin fixture")" = 'script fallback'
+awk 'BEGIN { for (i = 0; i < 160000; i++) printf "A=x;"; print "printf long-list" }' >"$work/long"
+test "$("$shell" < "$work/long")" = long-list

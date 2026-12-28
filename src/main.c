@@ -121,6 +121,11 @@ int main(int argc, char **argv, char **envp)
         report(&state, result, error);
     } else {
         state.interactive = isatty(STDIN_FILENO);
+        if (setvbuf(stdin, NULL, _IONBF, 0) != 0) {
+            fputs("42sh: could not configure stdin\n", stderr);
+            sh_state_destroy(&state);
+            return 1;
+        }
         stream(&state);
     }
     status = state.last_status;
