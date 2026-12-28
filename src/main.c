@@ -1,6 +1,8 @@
 #include "shell.h"
 #include "heredoc.h"
+#include "editor.h"
 
+#include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -88,11 +90,17 @@ static void stream(struct sh_state *state, FILE *input)
     while (!state->exit_requested) {
         ssize_t len;
 
-        if (state->interactive) {
-            fputs(used ? "> " : "42sh$ ", stderr);
-            fflush(stderr);
+        if (state->interactive)
+            len = sh_editor_getline(&line, &capacity, used != 0);
+        else
+            len = getline(&line, &capacity, input);
+        if (len == SH_EDITOR_INTERRUPTED) {
+            sh_heredocs_destroy(&docs);
+            clearerr(input);
+            used = 0;
+            state->last_status = 130;
+            continue;
         }
-        len = getline(&line, &capacity, input);
         if (len < 0)
             break;
         if (!append_input(&source, &used, line, (size_t)len)) {
@@ -135,6 +143,15 @@ int main(int argc, char **argv, char **envp)
         fputs("42sh: cannot initialize variables\n", stderr);
         return 1;
     }
+    if (argc == 1 && isatty(STDIN_FILENO)) {
+        struct sigaction interrupt = {.sa_handler = sh_editor_interrupt};
+        struct sigaction quit = {.sa_handler = SIG_IGN};
+
+        sigemptyset(&interrupt.sa_mask);
+        sigemptyset(&quit.sa_mask);
+        sigaction(SIGINT, &interrupt, NULL);
+        sigaction(SIGQUIT, &quit, NULL);
+    }
     if (argc == 3) {
         FILE *commands = fmemopen(argv[2], strlen(argv[2]), "r");
 
@@ -147,7 +164,7 @@ int main(int argc, char **argv, char **envp)
         }
     } else {
         state.interactive = isatty(STDIN_FILENO);
-        if (setvbuf(stdin, NULL, _IONBF, 0) != 0) {
+        if (!state.interactive && setvbuf(stdin, NULL, _IONBF, 0) != 0) {
             fputs("42sh: could not configure stdin\n", stderr);
             sh_state_destroy(&state);
             return 1;
