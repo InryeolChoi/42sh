@@ -73,7 +73,7 @@ static int execute_path(const char *path, char **argv, char **envp)
 static int try_path(const struct sh_state *state, char **argv, char **envp)
 {
     const struct sh_var *variable = sh_var_find(state, "PATH");
-    const char *start = variable ? variable->value : "/usr/bin:/bin";
+    const char *start = variable && variable->has_value ? variable->value : "/usr/bin:/bin";
     int failure = ENOENT;
 
     if (!*argv[0])
@@ -155,7 +155,10 @@ static bool copy_state(struct sh_state *copy, const struct sh_state *state)
 
     *copy = (struct sh_state){.last_status = state->last_status};
     for (var = state->vars; var; var = var->next) {
-        if (!sh_var_set(copy, var->name, var->value, var->exported)) {
+        bool ok = var->has_value ? sh_var_set(copy, var->name, var->value, var->exported)
+                                 : sh_var_export(copy, var->name);
+
+        if (!ok) {
             sh_state_destroy(copy);
             return false;
         }
@@ -178,14 +181,23 @@ static bool apply_assignments(struct sh_state *state, const struct sh_node *node
     return true;
 }
 
+static bool special_builtin(const char *name)
+{
+    return strcmp(name, "exit") == 0 || strcmp(name, "export") == 0
+        || strcmp(name, "set") == 0 || strcmp(name, "unset") == 0;
+}
+
 static int builtin(struct sh_state *state, const struct sh_state *redir_state,
                    char **argv, const struct sh_redir *redirs)
 {
     struct sh_redir_saved *saved = NULL;
     int status;
 
-    if (fflush(NULL) == EOF || sh_redir_begin(redir_state, redirs, &saved) != 0)
+    if (fflush(NULL) == EOF || sh_redir_begin(redir_state, redirs, &saved) != 0) {
+        if (!state->interactive && special_builtin(argv[0]))
+            state->exit_requested = true;
         return 1;
+    }
     status = sh_run_builtin(state, argv);
     if (fflush(stdout) == EOF && status == 0)
         status = 1;
@@ -194,12 +206,6 @@ static int builtin(struct sh_state *state, const struct sh_state *redir_state,
     clearerr(stdout);
     clearerr(stderr);
     return status;
-}
-
-static bool special_builtin(const char *name)
-{
-    return strcmp(name, "exit") == 0 || strcmp(name, "export") == 0
-        || strcmp(name, "set") == 0 || strcmp(name, "unset") == 0;
 }
 
 static int run_with_assignments(struct sh_state *state, const struct sh_node *node,

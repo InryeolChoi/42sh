@@ -23,3 +23,12 @@ test "$("$shell" -c "CDPATH='$work' cd named")" = "$work/named"
 test "$("$shell" -c "echo first >'$work/out'; echo second")" = second
 test "$(cat "$work/out")" = first
 test "$("$shell" -c 'echo first >&- || echo recovered')" = recovered
+test "$("$shell" -c 'export Z_42_UNSET_FIXTURE; export -p' | grep '^export Z_42_UNSET_FIXTURE')" = 'export Z_42_UNSET_FIXTURE'
+"$shell" -c "export Z_42_UNSET_FIXTURE; /usr/bin/env" >"$work/env"
+if grep '^Z_42_UNSET_FIXTURE=' "$work/env"; then
+    exit 1
+fi
+status=0
+"$shell" -c "exit 7 >'$work/missing/out'; echo BAD" >"$work/exit" 2>"$work/error" || status=$?
+test "$status" = 1
+test ! -s "$work/exit"

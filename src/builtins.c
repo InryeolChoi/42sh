@@ -11,7 +11,7 @@ static const char *lookup(const struct sh_state *state, const char *name)
 {
     const struct sh_var *var = sh_var_find(state, name);
 
-    return var ? var->value : NULL;
+    return var && var->has_value ? var->value : NULL;
 }
 
 static int diagnostic(const char *name, const char *message)
@@ -299,10 +299,16 @@ static int list_variables(const struct sh_state *state, bool exported_only)
         sorted[i++] = var;
     qsort(sorted, count, sizeof(*sorted), name_order);
     for (i = 0; i < count; i++) {
-        if (exported_only && !sorted[i]->exported)
+        bool ok;
+
+        if ((exported_only && !sorted[i]->exported) || (!exported_only && !sorted[i]->has_value))
             continue;
-        if (dprintf(STDOUT_FILENO, "%s%s=", exported_only ? "export " : "",
-                    sorted[i]->name) < 0 || !print_value(sorted[i]->value)) {
+        if (sorted[i]->has_value)
+            ok = dprintf(STDOUT_FILENO, "%s%s=", exported_only ? "export " : "",
+                         sorted[i]->name) >= 0 && print_value(sorted[i]->value);
+        else
+            ok = dprintf(STDOUT_FILENO, "export %s\n", sorted[i]->name) >= 0;
+        if (!ok) {
             free(sorted);
             return 1;
         }
@@ -323,9 +329,10 @@ static int export_builtin(struct sh_state *state, char *const argv[])
     for (size_t i = first; argv[i]; i++) {
         const char *equals = strchr(argv[i], '=');
         char *name = equals ? strndup(argv[i], (size_t)(equals - argv[i])) : strdup(argv[i]);
-        const char *value = name && !equals ? lookup(state, name) : NULL;
+        bool ok = name && (equals ? sh_var_set(state, name, equals + 1, true)
+                                  : sh_var_export(state, name));
 
-        if (!name || !sh_var_set(state, name, equals ? equals + 1 : (value ? value : ""), true))
+        if (!ok)
             status = diagnostic("export", name && !sh_name_valid(name) ? "invalid name" : "out of memory");
         free(name);
     }
