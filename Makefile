@@ -1,7 +1,7 @@
 NAME = 42sh
 CPPFLAGS += -Iinclude -D_POSIX_C_SOURCE=200809L
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror -Wpedantic -O2
-SOURCES = src/main.c src/vars.c
+SOURCES = src/main.c src/vars.c src/lexer.c src/parser.c
 OBJECTS = $(patsubst src/%.c,build/%.o,$(SOURCES))
 
 .PHONY: all clean fclean re test sanitize
@@ -17,11 +17,15 @@ build/%.o: src/%.c
 
 -include $(OBJECTS:.o=.d)
 
+build/test-syntax: tests/syntax.c src/lexer.c src/parser.c include/shell.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/syntax.c
+
 build/test-vars: tests/vars.c build/vars.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/vars.c build/vars.o
 
-test: $(NAME) build/test-vars
+test: $(NAME) build/test-vars build/test-syntax
 	./build/test-vars
+	./build/test-syntax
 	sh tests/smoke.sh ./$(NAME)
 
 sanitize:
