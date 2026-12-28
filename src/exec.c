@@ -1,4 +1,5 @@
 #include "shell.h"
+#include "builtins.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -131,9 +132,57 @@ static bool apply_assignments(struct sh_state *state, const struct sh_node *node
     return true;
 }
 
-static int command(struct sh_state *state, const struct sh_node *node)
+static int builtin(struct sh_state *state, char **argv)
+{
+    int status = sh_run_builtin(state, argv);
+
+    if (fflush(stdout) == EOF && status == 0)
+        status = 1;
+    return status;
+}
+
+static bool special_builtin(const char *name)
+{
+    return strcmp(name, "exit") == 0 || strcmp(name, "export") == 0
+        || strcmp(name, "set") == 0 || strcmp(name, "unset") == 0;
+}
+
+static int run_with_assignments(struct sh_state *state, const struct sh_node *node,
+                                char **argv, size_t first)
 {
     struct sh_state child;
+    int status = 1;
+
+    if (first == 0)
+        return sh_is_builtin(argv[0]) ? builtin(state, argv) : run_external(state, argv);
+    if (special_builtin(argv[0])) {
+        if (!apply_assignments(state, node, first, true))
+            return 1;
+        return builtin(state, argv);
+    }
+    if (!copy_state(&child, state))
+        return 1;
+    if (apply_assignments(&child, node, first, true)) {
+        if (sh_is_builtin(argv[0])) {
+            status = builtin(&child, argv);
+            if (strcmp(argv[0], "cd") == 0 && status == 0) {
+                const struct sh_var *cwd = sh_var_find(&child, "PWD");
+                const struct sh_var *previous = sh_var_find(&child, "OLDPWD");
+
+                if ((cwd && !sh_var_set(state, "PWD", cwd->value, true))
+                    || (previous && !sh_var_set(state, "OLDPWD", previous->value, true)))
+                    status = 1;
+            }
+        } else {
+            status = run_external(&child, argv);
+        }
+    }
+    sh_state_destroy(&child);
+    return status;
+}
+
+static int command(struct sh_state *state, const struct sh_node *node)
+{
     size_t first = 0;
     char **argv;
     int status = 1;
@@ -159,13 +208,7 @@ static int command(struct sh_state *state, const struct sh_node *node)
         if (!argv[i - first])
             goto end;
     }
-    if (first == 0) {
-        status = run_external(state, argv);
-    } else if (copy_state(&child, state)) {
-        if (apply_assignments(&child, node, first, true))
-            status = run_external(&child, argv);
-        sh_state_destroy(&child);
-    }
+    status = run_with_assignments(state, node, argv, first);
 
 end:
     sh_env_free(argv);
