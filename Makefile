@@ -10,7 +10,7 @@ endif
 endif
 LDLIBS += -lreadline
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror -Wpedantic -O2
-SOURCES = src/main.c src/vars.c src/lexer.c src/parser.c src/expand.c src/exec.c src/pipeline.c src/redir.c src/heredoc.c src/editor.c
+SOURCES = src/main.c src/vars.c src/lexer.c src/parser.c src/expand.c src/exec.c src/pipeline.c src/redir.c src/heredoc.c src/editor.c src/builtins.c src/jobs.c
 OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
 
 .PHONY: all clean fclean re test test-fds test-pty sanitize
@@ -36,7 +36,10 @@ $(BUILD_DIR)/test-vars: tests/vars.c $(BUILD_DIR)/vars.o
 $(BUILD_DIR)/test-redir: tests/redir.c $(filter-out $(BUILD_DIR)/main.o,$(OBJECTS))
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(READLINE_LDFLAGS) $(LDLIBS)
 
-test: $(NAME) $(BUILD_DIR)/test-vars $(BUILD_DIR)/test-syntax $(BUILD_DIR)/test-redir
+$(BUILD_DIR)/test-jobs: tests/jobs.c $(BUILD_DIR)/jobs.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $^
+
+test: $(NAME) $(BUILD_DIR)/test-vars $(BUILD_DIR)/test-syntax $(BUILD_DIR)/test-redir $(BUILD_DIR)/test-jobs
 	./$(BUILD_DIR)/test-vars
 	./$(BUILD_DIR)/test-syntax
 	sh tests/smoke.sh ./$(NAME)
@@ -44,12 +47,15 @@ test: $(NAME) $(BUILD_DIR)/test-vars $(BUILD_DIR)/test-syntax $(BUILD_DIR)/test-
 	sh tests/pipeline.sh ./$(NAME)
 	$(BUILD_DIR)/test-redir
 	sh tests/redirections.sh ./$(NAME)
+	sh tests/builtins.sh ./$(NAME)
+	$(BUILD_DIR)/test-jobs
 
 test-fds: $(NAME)
 	python3 tests/fd_pressure.py ./$(NAME)
 
 test-pty: $(NAME)
 	python3 tests/editor_pty.py ./$(NAME)
+	python3 tests/jobs_pty.py ./$(NAME)
 
 sanitize:
 	$(MAKE) BUILD_DIR=build/sanitize NAME=build/sanitize/42sh CFLAGS="-std=c11 -Wall -Wextra -Werror -Wpedantic -g -O1 -fsanitize=address,undefined" LDFLAGS="-fsanitize=address,undefined" test

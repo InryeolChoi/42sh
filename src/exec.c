@@ -1,5 +1,7 @@
 #include "shell.h"
+#include "builtins.h"
 #include "pipeline.h"
+#include "jobs.h"
 #include "redir.h"
 
 #include <errno.h>
@@ -72,7 +74,7 @@ static int execute_path(const char *path, char **argv, char **envp)
 static int try_path(const struct sh_state *state, char **argv, char **envp)
 {
     const struct sh_var *variable = sh_var_find(state, "PATH");
-    const char *start = variable ? variable->value : "/usr/bin:/bin";
+    const char *start = variable && variable->has_value ? variable->value : "/usr/bin:/bin";
     int failure = ENOENT;
 
     if (!*argv[0])
@@ -98,39 +100,58 @@ static int try_path(const struct sh_state *state, char **argv, char **envp)
     }
 }
 
+static int execute_external(const struct sh_state *state, const struct sh_state *redir_state,
+                            char **argv, char **env, const struct sh_redir *redirs)
+{
+    int error;
+
+    if (sh_redir_apply(redir_state, redirs) != 0)
+        return 1;
+    error = try_path(state, argv, env);
+    dprintf(STDERR_FILENO, "42sh: %s: %s\n", argv[0], strerror(error));
+    return error == ENOENT || error == ENOTDIR ? 127 : 126;
+}
+
 static int run_external(const struct sh_state *state, const struct sh_state *redir_state,
                         char **argv, const struct sh_redir *redirs)
 {
     char **env = sh_env_build(state);
+    struct sh_jobs local;
+    struct sh_jobs *jobs = state->jobs;
+    struct sh_job *job;
     pid_t pid;
-    int status;
+    int status = 1;
 
     if (!env)
         return 1;
-    pid = fork();
-    if (pid == 0) {
-        int error;
-
-        if (sh_redir_apply(redir_state, redirs) != 0)
-            _exit(1);
-        error = try_path(state, argv, env);
-        dprintf(STDERR_FILENO, "42sh: %s: %s\n", argv[0], strerror(error));
-        _exit(error == ENOENT || error == ENOTDIR ? 127 : 126);
+    if (state->exec_in_place) {
+        status = execute_external(state, redir_state, argv, env, redirs);
+        sh_env_free(env);
+        return status;
     }
-    sh_env_free(env);
-    if (pid < 0) {
-        perror("42sh: fork");
-        return 1;
+    if (!jobs) {
+        sh_jobs_init(&local, -1);
+        jobs = &local;
     }
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR) {
-            perror("42sh: waitpid");
-            return 1;
+    job = sh_job_new(jobs, state->command_line ? state->command_line : argv[0], 1);
+    if (job) {
+        pid = fork();
+        if (pid == 0) {
+            sh_jobs_child(jobs, job, true);
+            _exit(execute_external(state, redir_state, argv, env, redirs));
+        }
+        if (pid < 0) {
+            perror("42sh: fork");
+            sh_job_discard(jobs, job);
+        } else {
+            sh_job_add(job, pid);
+            status = sh_job_foreground(jobs, job, false);
         }
     }
-    if (WIFSIGNALED(status))
-        return 128 + WTERMSIG(status);
-    return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+    if (!state->jobs)
+        sh_jobs_destroy(&local);
+    sh_env_free(env);
+    return status;
 }
 
 static char *assignment_name(const char *word)
@@ -152,9 +173,18 @@ static bool copy_state(struct sh_state *copy, const struct sh_state *state)
 {
     const struct sh_var *var;
 
-    *copy = (struct sh_state){.last_status = state->last_status};
+    *copy = (struct sh_state){
+        .last_status = state->last_status,
+        .jobs = state->jobs,
+        .command_line = state->command_line,
+        .interactive = state->interactive,
+        .exec_in_place = state->exec_in_place
+    };
     for (var = state->vars; var; var = var->next) {
-        if (!sh_var_set(copy, var->name, var->value, var->exported)) {
+        bool ok = var->has_value ? sh_var_set(copy, var->name, var->value, var->exported)
+                                 : sh_var_export(copy, var->name);
+
+        if (!ok) {
             sh_state_destroy(copy);
             return false;
         }
@@ -177,9 +207,72 @@ static bool apply_assignments(struct sh_state *state, const struct sh_node *node
     return true;
 }
 
-static int command(struct sh_state *state, const struct sh_node *node)
+static bool special_builtin(const char *name)
+{
+    return strcmp(name, "exit") == 0 || strcmp(name, "export") == 0
+        || strcmp(name, "set") == 0 || strcmp(name, "unset") == 0;
+}
+
+static int builtin(struct sh_state *state, const struct sh_state *redir_state,
+                   char **argv, const struct sh_redir *redirs)
+{
+    struct sh_redir_saved *saved = NULL;
+    int status;
+
+    if (fflush(NULL) == EOF || sh_redir_begin(redir_state, redirs, &saved) != 0) {
+        if (!state->interactive && special_builtin(argv[0]))
+            state->exit_requested = true;
+        return 1;
+    }
+    status = sh_run_builtin(state, argv);
+    if (fflush(stdout) == EOF && status == 0)
+        status = 1;
+    if (sh_redir_end(saved) != 0 && status == 0)
+        status = 1;
+    clearerr(stdout);
+    clearerr(stderr);
+    return status;
+}
+
+static int run_with_assignments(struct sh_state *state, const struct sh_node *node,
+                                char **argv, size_t first)
 {
     struct sh_state child;
+    int status = 1;
+
+    if (first == 0) {
+        if (sh_is_builtin(argv[0]))
+            return builtin(state, state, argv, node->redirs);
+        return run_external(state, state, argv, node->redirs);
+    }
+    if (special_builtin(argv[0])) {
+        if (!apply_assignments(state, node, first, true))
+            return 1;
+        return builtin(state, state, argv, node->redirs);
+    }
+    if (!copy_state(&child, state))
+        return 1;
+    if (apply_assignments(&child, node, first, true)) {
+        if (sh_is_builtin(argv[0])) {
+            status = builtin(&child, state, argv, node->redirs);
+            if (strcmp(argv[0], "cd") == 0 && status == 0) {
+                const struct sh_var *cwd = sh_var_find(&child, "PWD");
+                const struct sh_var *previous = sh_var_find(&child, "OLDPWD");
+
+                if ((cwd && !sh_var_set(state, "PWD", cwd->value, true))
+                    || (previous && !sh_var_set(state, "OLDPWD", previous->value, true)))
+                    status = 1;
+            }
+        } else {
+            status = run_external(&child, state, argv, node->redirs);
+        }
+    }
+    sh_state_destroy(&child);
+    return status;
+}
+
+static int command(struct sh_state *state, const struct sh_node *node)
+{
     size_t first = 0;
     char **argv;
     int status = 1;
@@ -207,13 +300,7 @@ static int command(struct sh_state *state, const struct sh_node *node)
         if (!argv[i - first])
             goto end;
     }
-    if (first == 0) {
-        status = run_external(state, state, argv, node->redirs);
-    } else if (copy_state(&child, state)) {
-        if (apply_assignments(&child, node, first, true))
-            status = run_external(&child, state, argv, node->redirs);
-        sh_state_destroy(&child);
-    }
+    status = run_with_assignments(state, node, argv, first);
 
 end:
     sh_env_free(argv);
@@ -236,8 +323,10 @@ static int execute_leaf(struct sh_state *state, const struct sh_node *node)
     if (node->kind == SH_COMMAND)
         return command(state, node);
     if (node->kind == SH_PIPELINE)
-        return sh_run_pipeline(state, node);
-    fputs("42sh: background jobs are not implemented yet\n", stderr);
+        return sh_run_pipeline(state, node, true);
+    if (node->kind == SH_ASYNC)
+        return sh_run_pipeline(state, node->left, false);
+    fputs("42sh: unsupported AST node\n", stderr);
     return 2;
 }
 

@@ -62,6 +62,7 @@ static bool var_add(struct sh_var **link, const char *name, char *value, bool ex
     }
     var->value = value;
     var->exported = exported;
+    var->has_value = true;
     *link = var;
     return true;
 }
@@ -80,6 +81,7 @@ bool sh_var_set(struct sh_state *state, const char *name, const char *value, boo
     if (*link) {
         free((*link)->value);
         (*link)->value = copy;
+        (*link)->has_value = true;
         (*link)->exported = (*link)->exported || exported;
         return true;
     }
@@ -87,6 +89,23 @@ bool sh_var_set(struct sh_state *state, const char *name, const char *value, boo
         return true;
     free(copy);
     return false;
+}
+
+bool sh_var_export(struct sh_state *state, const char *name)
+{
+    struct sh_var **link;
+
+    if (!sh_name_valid(name))
+        return false;
+    link = var_link(state, name);
+    if (*link) {
+        (*link)->exported = true;
+        return true;
+    }
+    if (!sh_var_set(state, name, "", true))
+        return false;
+    (*link)->has_value = false;
+    return true;
 }
 
 void sh_var_unset(struct sh_state *state, const char *name)
@@ -162,7 +181,7 @@ char **sh_env_build(const struct sh_state *state)
     char **env;
 
     for (var = state->vars; var; var = var->next) {
-        if (var->exported)
+        if (var->exported && var->has_value)
             count++;
     }
     if (count >= SIZE_MAX / sizeof(*env))
@@ -171,7 +190,7 @@ char **sh_env_build(const struct sh_state *state)
     if (!env)
         return NULL;
     for (var = state->vars; var; var = var->next) {
-        if (!var->exported)
+        if (!var->exported || !var->has_value)
             continue;
         env[i] = env_entry(var);
         if (!env[i]) {

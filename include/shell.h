@@ -48,11 +48,17 @@ struct sh_var {
     char *name;
     char *value;
     bool exported;
+    bool has_value;
     struct sh_var *next;
 };
 
+struct sh_jobs;
+
 struct sh_state {
     struct sh_var *vars;
+    struct sh_jobs *jobs;
+    const char *command_line;
+    bool exec_in_place;
     int last_status;
     bool interactive;
     bool exit_requested;
@@ -68,6 +74,7 @@ void sh_state_destroy(struct sh_state *state);
 bool sh_name_valid(const char *name);
 const struct sh_var *sh_var_find(const struct sh_state *state, const char *name);
 bool sh_var_set(struct sh_state *state, const char *name, const char *value, bool exported);
+bool sh_var_export(struct sh_state *state, const char *name);
 void sh_var_unset(struct sh_state *state, const char *name);
 char **sh_env_build(const struct sh_state *state);
 void sh_env_free(char **envp);
