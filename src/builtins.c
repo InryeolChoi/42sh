@@ -1,0 +1,449 @@
+#include "builtins.h"
+
+#include <errno.h>
+#include <inttypes.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static const char *lookup(const struct sh_state *state, const char *name)
+{
+    const struct sh_var *var = sh_var_find(state, name);
+
+    return var && var->has_value ? var->value : NULL;
+}
+
+static int diagnostic(const char *name, const char *message)
+{
+    fprintf(stderr, "42sh: %s: %s\n", name, message);
+    return 1;
+}
+
+static int echo_builtin(char *const argv[])
+{
+    size_t i = 1;
+    bool newline = true;
+
+    while (argv[i] && argv[i][0] == '-' && argv[i][1] == 'n'
+        && argv[i][1 + strspn(argv[i] + 1, "n")] == '\0') {
+        newline = false;
+        i++;
+    }
+    while (argv[i]) {
+        if (dprintf(STDOUT_FILENO, "%s", argv[i]) < 0)
+            return 1;
+        if (argv[++i] && dprintf(STDOUT_FILENO, " ") < 0)
+            return 1;
+    }
+    return newline && dprintf(STDOUT_FILENO, "\n") < 0;
+}
+
+static int exit_builtin(struct sh_state *state, char *const argv[])
+{
+    char *end;
+    intmax_t value;
+
+    if (argv[1] && strcmp(argv[1], "--") == 0)
+        argv++;
+    if (!argv[1]) {
+        state->exit_requested = true;
+        return state->last_status;
+    }
+    errno = 0;
+    value = strtoimax(argv[1], &end, 10);
+    if (errno == ERANGE || end == argv[1] || *end != '\0') {
+        diagnostic("exit", "numeric argument required");
+        state->exit_requested = true;
+        return 2;
+    }
+    if (argv[2])
+        return diagnostic("exit", "too many arguments");
+    state->exit_requested = true;
+    return (int)(((uintmax_t)value) & UINTMAX_C(255));
+}
+
+static char *current_directory(void)
+{
+    size_t capacity = 256;
+
+    while (capacity <= SIZE_MAX / 2) {
+        char *path = malloc(capacity);
+        int failure;
+
+        if (!path)
+            return NULL;
+        if (getcwd(path, capacity))
+            return path;
+        failure = errno;
+        free(path);
+        if (failure != ERANGE) {
+            errno = failure;
+            return NULL;
+        }
+        capacity *= 2;
+    }
+    errno = ENOMEM;
+    return NULL;
+}
+
+static char *logical_current(const struct sh_state *state)
+{
+    const char *pwd = lookup(state, "PWD");
+    struct stat named;
+    struct stat actual;
+
+    if (pwd && *pwd == '/' && stat(pwd, &named) == 0 && stat(".", &actual) == 0
+        && named.st_dev == actual.st_dev && named.st_ino == actual.st_ino)
+        return strdup(pwd);
+    return current_directory();
+}
+
+static char *join_path(const char *prefix, size_t length, const char *suffix)
+{
+    size_t suffix_length = strlen(suffix);
+    char *full;
+
+    if (length == 0 || suffix[0] == '/')
+        return strdup(suffix);
+    if (length > SIZE_MAX - suffix_length || length + suffix_length > SIZE_MAX - 2) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    full = malloc(length + suffix_length + 2);
+    if (full) {
+        memcpy(full, prefix, length);
+        full[length] = '/';
+        memcpy(full + length + 1, suffix, suffix_length + 1);
+    }
+    return full;
+}
+
+static bool normalize(char *path)
+{
+    char *read = path + 1;
+    char *write = path + 1;
+
+    while (*read) {
+        size_t size;
+
+        if (*read == '/') {
+            read++;
+            continue;
+        }
+        size = strcspn(read, "/");
+        if (size == 2 && read[0] == '.' && read[1] == '.') {
+            struct stat info;
+            char saved = *write;
+
+            *write = '\0';
+            if (stat(path, &info) != 0)
+                return false;
+            if (!S_ISDIR(info.st_mode)) {
+                errno = ENOTDIR;
+                return false;
+            }
+            *write = saved;
+            while (write > path + 1 && write[-1] != '/')
+                write--;
+            if (write > path + 1)
+                write--;
+        } else if (!(size == 1 && *read == '.')) {
+            if (write > path + 1)
+                *write++ = '/';
+            memmove(write, read, size);
+            write += size;
+        }
+        read += size;
+    }
+    *write = '\0';
+    return true;
+}
+
+static char *cd_attempt(const char *old_path, const char *target, bool physical)
+{
+    char *resolved = physical || !old_path ? strdup(target)
+        : join_path(old_path, strlen(old_path), target);
+
+    if (!resolved)
+        return NULL;
+    if ((!physical && resolved[0] == '/' && !normalize(resolved)) || chdir(resolved) != 0) {
+        int error = errno;
+
+        free(resolved);
+        errno = error;
+        return NULL;
+    }
+    if (!physical && resolved[0] == '/')
+        return resolved;
+    free(resolved);
+    return current_directory();
+}
+
+static bool search_cdpath(const char *target)
+{
+    return target[0] != '/' && strcmp(target, ".") != 0 && strcmp(target, "..") != 0
+        && strncmp(target, "./", 2) != 0 && strncmp(target, "../", 3) != 0;
+}
+
+static char *change_directory(const struct sh_state *state, const char *old_path,
+                              const char *target, bool physical, bool *print_path)
+{
+    const char *search = lookup(state, "CDPATH");
+
+    while (search && search_cdpath(target)) {
+        const char *colon = strchr(search, ':');
+        size_t length = colon ? (size_t)(colon - search) : strlen(search);
+        char *candidate = join_path(search, length, target);
+        char *new_path;
+
+        if (!candidate)
+            return NULL;
+        new_path = cd_attempt(old_path, candidate, physical);
+        free(candidate);
+        if (new_path) {
+            *print_path = *print_path || length != 0;
+            return new_path;
+        }
+        search = colon ? colon + 1 : NULL;
+    }
+    return cd_attempt(old_path, target, physical);
+}
+
+static int cd_builtin(struct sh_state *state, char *const argv[])
+{
+    size_t i = 1;
+    const char *target;
+    bool print_path;
+    bool physical = false;
+    char *old_path;
+    char *new_path;
+    int status = 0;
+
+    while (argv[i] && argv[i][0] == '-' && argv[i][1]) {
+        if (strcmp(argv[i], "--") == 0) {
+            i++;
+            break;
+        }
+        for (size_t j = 1; argv[i][j]; j++) {
+            if (argv[i][j] != 'L' && argv[i][j] != 'P')
+                return diagnostic("cd", "invalid option");
+            physical = argv[i][j] == 'P';
+        }
+        i++;
+    }
+    if (argv[i] && argv[i + 1])
+        return diagnostic("cd", "too many arguments");
+    print_path = argv[i] && strcmp(argv[i], "-") == 0;
+    target = argv[i] && !print_path ? argv[i] : lookup(state, print_path ? "OLDPWD" : "HOME");
+    if (!target || !*target)
+        return diagnostic("cd", print_path ? "OLDPWD is not set" : "HOME is not set");
+    old_path = logical_current(state);
+    new_path = change_directory(state, old_path, target, physical, &print_path);
+    if (!new_path) {
+        status = diagnostic("cd", strerror(errno));
+    } else {
+        if (old_path && !sh_var_set(state, "OLDPWD", old_path, true))
+            status = 1;
+        if (!sh_var_set(state, "PWD", new_path, true))
+            status = 1;
+        if (print_path && dprintf(STDOUT_FILENO, "%s\n", new_path) < 0)
+            status = 1;
+    }
+    free(old_path);
+    free(new_path);
+    return status;
+}
+
+static int name_order(const void *left, const void *right)
+{
+    const struct sh_var *const *a = left;
+    const struct sh_var *const *b = right;
+
+    return strcmp((*a)->name, (*b)->name);
+}
+
+static bool print_value(const char *value)
+{
+    if (dprintf(STDOUT_FILENO, "'") < 0)
+        return false;
+    while (*value) {
+        if (*value == '\'') {
+            if (dprintf(STDOUT_FILENO, "'\\''") < 0)
+                return false;
+        } else if (dprintf(STDOUT_FILENO, "%c", (unsigned char)*value) < 0) {
+            return false;
+        }
+        value++;
+    }
+    return dprintf(STDOUT_FILENO, "'\n") >= 0;
+}
+
+static int list_variables(const struct sh_state *state, bool exported_only)
+{
+    size_t count = 0;
+    size_t i = 0;
+    const struct sh_var *var;
+    const struct sh_var **sorted;
+
+    for (var = state->vars; var; var = var->next)
+        count++;
+    if (!count)
+        return 0;
+    if (count > SIZE_MAX / sizeof(*sorted))
+        return 1;
+    sorted = malloc(count * sizeof(*sorted));
+    if (!sorted)
+        return 1;
+    for (var = state->vars; var; var = var->next)
+        sorted[i++] = var;
+    qsort(sorted, count, sizeof(*sorted), name_order);
+    for (i = 0; i < count; i++) {
+        bool ok;
+
+        if ((exported_only && !sorted[i]->exported) || (!exported_only && !sorted[i]->has_value))
+            continue;
+        if (sorted[i]->has_value)
+            ok = dprintf(STDOUT_FILENO, "%s%s=", exported_only ? "export " : "",
+                         sorted[i]->name) >= 0 && print_value(sorted[i]->value);
+        else
+            ok = dprintf(STDOUT_FILENO, "export %s\n", sorted[i]->name) >= 0;
+        if (!ok) {
+            free(sorted);
+            return 1;
+        }
+    }
+    free(sorted);
+    return 0;
+}
+
+static int export_builtin(struct sh_state *state, char *const argv[])
+{
+    size_t first = 1;
+    int status = 0;
+
+    if (!argv[1] || (strcmp(argv[1], "-p") == 0 && !argv[2]))
+        return list_variables(state, true);
+    if (strcmp(argv[1], "--") == 0)
+        first++;
+    for (size_t i = first; argv[i]; i++) {
+        const char *equals = strchr(argv[i], '=');
+        char *name = equals ? strndup(argv[i], (size_t)(equals - argv[i])) : strdup(argv[i]);
+        bool ok = name && (equals ? sh_var_set(state, name, equals + 1, true)
+                                  : sh_var_export(state, name));
+
+        if (!ok)
+            status = diagnostic("export", name && !sh_name_valid(name) ? "invalid name" : "out of memory");
+        free(name);
+    }
+    return status;
+}
+
+static int unset_builtin(struct sh_state *state, char *const argv[])
+{
+    size_t i = 1;
+    int status = 0;
+
+    if (argv[1] && strcmp(argv[1], "--") == 0)
+        i++;
+    for (; argv[i]; i++) {
+        if (sh_name_valid(argv[i]))
+            sh_var_unset(state, argv[i]);
+        else
+            status = diagnostic("unset", "invalid name");
+    }
+    return status;
+}
+
+static char *locate(const struct sh_state *state, const char *name)
+{
+    struct stat info;
+    const char *path = lookup(state, "PATH");
+
+    if (strchr(name, '/')) {
+        if (access(name, X_OK) == 0 && stat(name, &info) == 0 && S_ISREG(info.st_mode))
+            return strdup(name);
+        return NULL;
+    }
+    if (!path)
+        path = "/usr/bin:/bin";
+    for (;;) {
+        const char *separator = strchr(path, ':');
+        size_t length = separator ? (size_t)(separator - path) : strlen(path);
+        const char *directory = length ? path : ".";
+        size_t prefix = length ? length : 1;
+        size_t name_size = strlen(name);
+        char *full;
+
+        if (prefix > SIZE_MAX - name_size || prefix + name_size > SIZE_MAX - 2)
+            return NULL;
+        full = malloc(prefix + name_size + 2);
+        if (!full)
+            return NULL;
+        memcpy(full, directory, prefix);
+        full[prefix] = '/';
+        memcpy(full + prefix + 1, name, name_size + 1);
+        if (access(full, X_OK) == 0 && stat(full, &info) == 0 && S_ISREG(info.st_mode))
+            return full;
+        free(full);
+        if (!separator)
+            return NULL;
+        path = separator + 1;
+    }
+}
+
+static int type_builtin(const struct sh_state *state, char *const argv[])
+{
+    int status = 0;
+    size_t first = 1;
+
+    if (argv[1] && strcmp(argv[1], "--") == 0)
+        first++;
+    if (!argv[first])
+        return diagnostic("type", "missing operand");
+    for (size_t i = first; argv[i]; i++) {
+        if (sh_is_builtin(argv[i])) {
+            if (dprintf(STDOUT_FILENO, "%s is a shell builtin\n", argv[i]) < 0)
+                return 1;
+        } else {
+            char *path = locate(state, argv[i]);
+            if (path) {
+                if (dprintf(STDOUT_FILENO, "%s is %s\n", argv[i], path) < 0)
+                    status = 1;
+            } else {
+                fprintf(stderr, "42sh: type: %s: not found\n", argv[i]);
+                status = 1;
+            }
+            free(path);
+        }
+    }
+    return status;
+}
+
+bool sh_is_builtin(const char *name)
+{
+    static const char *const commands[] = {"cd", "echo", "exit", "export", "set", "type", "unset"};
+
+    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
+        if (strcmp(name, commands[i]) == 0)
+            return true;
+    }
+    return false;
+}
+
+int sh_run_builtin(struct sh_state *state, char *const argv[])
+{
+    if (strcmp(argv[0], "cd") == 0)
+        return cd_builtin(state, argv);
+    if (strcmp(argv[0], "echo") == 0)
+        return echo_builtin(argv);
+    if (strcmp(argv[0], "exit") == 0)
+        return exit_builtin(state, argv);
+    if (strcmp(argv[0], "export") == 0)
+        return export_builtin(state, argv);
+    if (strcmp(argv[0], "set") == 0)
+        return argv[1] ? diagnostic("set", "options are not available yet") : list_variables(state, false);
+    if (strcmp(argv[0], "type") == 0)
+        return type_builtin(state, argv);
+    return unset_builtin(state, argv);
+}
