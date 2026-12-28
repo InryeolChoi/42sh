@@ -10,7 +10,7 @@ endif
 endif
 LDLIBS += -lreadline
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror -Wpedantic -O2
-SOURCES = src/main.c src/vars.c src/lexer.c src/parser.c src/expand.c src/exec.c src/pipeline.c src/redir.c src/heredoc.c src/editor.c src/builtins.c src/jobs.c
+SOURCES = src/main.c src/vars.c src/lexer.c src/parser.c src/expand.c src/exec.c src/pipeline.c src/redir.c src/heredoc.c src/editor.c src/builtins.c src/jobs.c src/input.c src/substitute.c
 OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
 
 .PHONY: all clean fclean re test test-fds test-pty sanitize

@@ -82,4 +82,11 @@ void sh_env_free(char **envp);
 char *sh_expand_word(const struct sh_state *state, const char *raw);
 int sh_execute(struct sh_state *state, const struct sh_node *node);
 
+void sh_eval_stream(struct sh_state *state, FILE *input);
+void sh_eval_text(struct sh_state *state, const char *text);
+const char *sh_substitution_end(const char *source);
+char *sh_capture_expansion(const struct sh_state *state, const char **raw, int *status);
+char *sh_capture_subshell(const struct sh_state *state, const char *source, int *status);
+char *sh_expand_assignment_word(const struct sh_state *state, const char *raw, int *status);
+
 #endif

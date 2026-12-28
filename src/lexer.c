@@ -149,10 +149,10 @@ static bool lex_is_delimiter(char c)
     return c == '\0' || strchr(" \t\n;&|<>()", c) != NULL;
 }
 
-static enum sh_parse_result lex_take_word(struct lexer *lx)
+static enum sh_parse_result lex_take_word(struct lexer *lx, bool stop_at_close)
 {
     enum sh_parse_result result = SH_PARSE_OK;
-    bool boundary = false; /* Inside $(...), could a comment start here? */
+    bool boundary = stop_at_close; /* Inside $(...), could a comment start here? */
 
     lx->text_len = 0;
     while (result == SH_PARSE_OK) {
@@ -188,6 +188,8 @@ static enum sh_parse_result lex_take_word(struct lexer *lx)
             result = mode == '"' ? lex_pop(lx) : lex_push(lx, c, lx->pos);
         } else if ((c == '}' && mode == '{') || (c == ')' && mode == '(')) {
             result = lex_pop(lx);
+            if (stop_at_close && lx->depth == 0)
+                break;
         } else if (c == '(' && mode == '(') {
             result = lex_push(lx, c, lx->pos);
         } else if (c == '#' && comment) {
@@ -279,13 +281,25 @@ static enum sh_parse_result lex_all(struct lexer *lx)
         } else if (lex_is_delimiter(c)) {
             result = lex_operator(lx);
         } else {
-            result = lex_take_word(lx);
+            result = lex_take_word(lx, false);
             if (result == SH_PARSE_OK)
                 result = lex_emit(lx, SH_WORD, begin);
         }
         if (result != SH_PARSE_OK)
             return result;
     }
+}
+
+const char *sh_substitution_end(const char *source)
+{
+    struct lexer lx = {.source = source};
+    enum sh_parse_result result = lex_take_dollar(&lx);
+
+    if (result == SH_PARSE_OK)
+        result = lex_take_word(&lx, true);
+    free(lx.text);
+    free(lx.frames);
+    return result == SH_PARSE_OK && lx.depth == 0 ? source + lx.pos : NULL;
 }
 
 enum sh_parse_result sh_lex(const char *source, struct sh_tokens *out,
