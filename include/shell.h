@@ -1,0 +1,74 @@
+#ifndef SHELL_H
+#define SHELL_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
+
+enum sh_token_kind {
+    SH_WORD, SH_NEWLINE, SH_SEMI, SH_AMP, SH_AND, SH_OR, SH_PIPE,
+    SH_IN, SH_OUT, SH_APPEND, SH_HEREDOC, SH_DUP_IN, SH_DUP_OUT, SH_END
+};
+
+struct sh_token {
+    enum sh_token_kind kind;
+    char *text;
+    size_t begin;
+    size_t end;
+};
+
+struct sh_tokens {
+    struct sh_token *items;
+    size_t count;
+};
+
+enum sh_parse_result { SH_PARSE_OK, SH_PARSE_SYNTAX, SH_PARSE_INCOMPLETE, SH_PARSE_NOMEM };
+
+struct sh_redir {
+    enum sh_token_kind kind;
+    int fd;
+    char *word;
+    char *heredoc;
+    struct sh_redir *next;
+};
+
+enum sh_node_kind { SH_COMMAND, SH_SEQUENCE, SH_ASYNC, SH_IF_AND, SH_IF_OR, SH_PIPELINE };
+
+struct sh_node {
+    enum sh_node_kind kind;
+    struct sh_node *left;
+    struct sh_node *right;
+    char **words;
+    size_t word_count;
+    struct sh_redir *redirs;
+};
+
+struct sh_var {
+    char *name;
+    char *value;
+    bool exported;
+    struct sh_var *next;
+};
+
+struct sh_state {
+    struct sh_var *vars;
+    int last_status;
+    bool interactive;
+    bool exit_requested;
+};
+
+enum sh_parse_result sh_lex(const char *source, struct sh_tokens *out, size_t *error);
+void sh_tokens_free(struct sh_tokens *tokens);
+enum sh_parse_result sh_parse(const struct sh_tokens *tokens, struct sh_node **out, size_t *error);
+void sh_node_free(struct sh_node *node);
+
+bool sh_state_init(struct sh_state *state, char *const envp[]);
+void sh_state_destroy(struct sh_state *state);
+bool sh_name_valid(const char *name);
+const struct sh_var *sh_var_find(const struct sh_state *state, const char *name);
+bool sh_var_set(struct sh_state *state, const char *name, const char *value, bool exported);
+void sh_var_unset(struct sh_state *state, const char *name);
+char **sh_env_build(const struct sh_state *state);
+void sh_env_free(char **envp);
+
+#endif

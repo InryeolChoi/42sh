@@ -1,0 +1,35 @@
+NAME = 42sh
+CPPFLAGS += -Iinclude -D_POSIX_C_SOURCE=200809L
+CFLAGS ?= -std=c11 -Wall -Wextra -Werror -Wpedantic -O2
+SOURCES = src/main.c
+OBJECTS = $(patsubst src/%.c,build/%.o,$(SOURCES))
+
+.PHONY: all clean fclean re test sanitize
+
+all: $(NAME)
+
+$(NAME): $(OBJECTS)
+	$(CC) $(LDFLAGS) -o $@ $(OBJECTS) $(LDLIBS)
+
+build/%.o: src/%.c
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -MMD -MP -c $< -o $@
+
+-include $(OBJECTS:.o=.d)
+
+test: $(NAME)
+	sh tests/smoke.sh ./$(NAME)
+
+sanitize:
+	$(MAKE) fclean
+	$(MAKE) CFLAGS="-std=c11 -Wall -Wextra -Werror -Wpedantic -g -O1 -fsanitize=address,undefined" LDFLAGS="-fsanitize=address,undefined" test
+
+clean:
+	rm -rf build
+
+fclean: clean
+	rm -f $(NAME)
+
+re:
+	$(MAKE) fclean
+	$(MAKE) all
