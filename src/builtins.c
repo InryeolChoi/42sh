@@ -1,4 +1,5 @@
 #include "builtins.h"
+#include "test_builtin.h"
 #include "jobs.h"
 
 #include <errno.h>
@@ -495,7 +496,7 @@ static int resume_job(struct sh_state *state, bool foreground, char *const argv[
 
 bool sh_is_builtin(const char *name)
 {
-    static const char *const commands[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg"};
+    static const char *const commands[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test"};
 
     for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
         if (strcmp(name, commands[i]) == 0)
@@ -522,5 +523,7 @@ int sh_run_builtin(struct sh_state *state, char *const argv[])
         return jobs_builtin(state, argv);
     if (strcmp(argv[0], "fg") == 0 || strcmp(argv[0], "bg") == 0)
         return resume_job(state, strcmp(argv[0], "fg") == 0, argv);
+    if (strcmp(argv[0], "test") == 0)
+        return sh_test_builtin(argv);
     return unset_builtin(state, argv);
 }
