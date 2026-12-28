@@ -1,4 +1,5 @@
 #include "shell.h"
+#include "pipeline.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -186,8 +187,10 @@ int sh_execute(struct sh_state *state, const struct sh_node *node)
             || (node->kind == SH_IF_AND && status == 0)
             || (node->kind == SH_IF_OR && status != 0)))
             status = sh_execute(state, node->right);
+    } else if (node->kind == SH_PIPELINE) {
+        status = sh_run_pipeline(state, node);
     } else {
-        fputs("42sh: pipelines and background jobs are not implemented yet\n", stderr);
+        fputs("42sh: background jobs are not implemented yet\n", stderr);
         status = 2;
     }
     state->last_status = status;
