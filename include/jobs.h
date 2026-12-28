@@ -1,0 +1,152 @@
+#ifndef JOBS_H
+#define JOBS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <signal.h>
+#include <sys/types.h>
+#include <termios.h>
+
+/*
+ * Job registry for one shell process.
+ *
+ * Launching, for a pipeline of n processes:
+ *
+ *     job = sh_job_new(jobs, text, n);           before the first fork
+ *     n times: pid = fork();
+ *         child:  sh_jobs_child(jobs, job, foreground); redirect; exec
+ *         parent: sh_job_add(job, pid);          before the next fork
+ *     status = sh_job_foreground(jobs, job, false);   or, for a & list,
+ *     sh_job_background(jobs, job, false);
+ *
+ * Caller responsibilities:
+ * - Reap no registered pid elsewhere and leave SIGCHLD at its default, or
+ *   statuses are lost (reported as 127). The registry waits only for its own
+ *   pids, so other children stay available to their owners.
+ * - Call sh_jobs_reap and sh_jobs_notify before each prompt. No signal handler
+ *   is installed; a SIGCHLD handler added elsewhere should only set a flag.
+ * - Set SIGINT and SIGQUIT for the shell itself, after sh_jobs_init.
+ * - Have the line editor restore normal terminal modes before sh_job_new or a
+ *   resume: the modes found there are what the shell gets back afterwards.
+ * - If fork fails midway, close the pipes, then sh_job_signal(job, SIGKILL)
+ *   and sh_job_foreground. With no process yet, use sh_job_discard.
+ * - Without job control, give a background job /dev/null as standard input.
+ */
+
+enum sh_job_state { SH_JOB_RUNNING, SH_JOB_STOPPED, SH_JOB_DONE };
+
+struct sh_process {
+    pid_t pid;
+    enum sh_job_state state;
+    int status; /* As from waitpid; meaningful unless running. */
+    bool lost;  /* Someone else took the status. */
+};
+
+/* Read-only for callers. */
+struct sh_job {
+    struct sh_job *next;
+    int id;
+    pid_t pgid;           /* First pid. A real group only if grouped. */
+    bool grouped;
+    bool changed;         /* Stopped or done, and not yet reported. */
+    bool has_modes;
+    struct termios modes; /* Terminal modes of the job when it stopped. */
+    unsigned long recency;
+    char *command;
+    size_t capacity;
+    size_t count;
+    struct sh_process processes[];
+};
+
+#define SH_JOBS_SIGNALS 5
+
+struct sh_jobs {
+    struct sh_job *first; /* Ascending id. */
+    unsigned long recency;
+    bool control;
+    bool child;
+    int terminal;
+    pid_t shell_pgid;
+    pid_t original_pgid;
+    bool has_modes;
+    struct termios modes;
+    struct sigaction original[SH_JOBS_SIGNALS];
+};
+
+enum sh_job_lookup { SH_JOB_FOUND, SH_JOB_NONE, SH_JOB_AMBIGUOUS };
+enum sh_job_format { SH_JOB_SHORT, SH_JOB_LONG, SH_JOB_PGID };
+
+/*
+ * Start a registry. With a terminal descriptor, also enable job control: wait
+ * to be in the foreground, take a process group and the terminal, and ignore
+ * SIGTSTP, SIGTTIN and SIGTTOU. Pass -1 for a noninteractive shell. Returns
+ * false if job control was requested but is unavailable; the registry is
+ * usable without it either way. The descriptor is duplicated.
+ */
+bool sh_jobs_init(struct sh_jobs *jobs, int terminal);
+
+/*
+ * Free everything and hand back the terminal and signals. Processes are not
+ * signaled or waited for. Also safe in a child, where it only frees.
+ */
+void sh_jobs_destroy(struct sh_jobs *jobs);
+
+/* Create a job able to hold capacity processes. Null when out of memory. */
+struct sh_job *sh_job_new(struct sh_jobs *jobs, const char *command,
+    size_t capacity);
+
+/* Parent side of fork. False only if capacity is exceeded. */
+bool sh_job_add(struct sh_job *job, pid_t pid);
+
+/*
+ * Child side of fork: join the group, take the terminal if foreground, and
+ * restore signals. The registry then belongs to the parent and is inert. A
+ * child that runs more jobs must destroy it and init again with -1.
+ */
+void sh_jobs_child(struct sh_jobs *jobs, const struct sh_job *job,
+    bool foreground);
+
+/* Forget a job without waiting, normally one with no processes. */
+void sh_job_discard(struct sh_jobs *jobs, struct sh_job *job);
+
+/*
+ * Wait until the job is done or, with job control, stopped, then take back the
+ * terminal and its modes. resume continues a stopped or background job (fg).
+ * Returns the shell status, 128 + signal if stopped or killed. A job that is
+ * done has been freed; one that stopped is reported by sh_jobs_notify.
+ */
+int sh_job_foreground(struct sh_jobs *jobs, struct sh_job *job, bool resume);
+
+/* Make a new job, or with resume a stopped one (bg), run in the background.
+ * Returns 0, or 1 after a diagnostic. */
+int sh_job_background(struct sh_jobs *jobs, struct sh_job *job, bool resume);
+
+/* Signal every live process of the job. Returns 0, or -1 with errno. */
+int sh_job_signal(const struct sh_job *job, int signal);
+
+/* Record a waitpid status obtained elsewhere. False if pid is unknown. */
+bool sh_jobs_record(struct sh_jobs *jobs, pid_t pid, int status);
+
+/* Collect all pending state changes without blocking. */
+void sh_jobs_reap(struct sh_jobs *jobs);
+
+/* Print unreported stops and completions, and free completed jobs. A null
+ * output only frees, as a noninteractive shell wants. */
+void sh_jobs_notify(struct sh_jobs *jobs, FILE *output);
+
+/* The jobs builtin: print one job, or all if null. Call sh_jobs_reap first.
+ * Completed jobs count as reported and are freed. */
+void sh_jobs_print(struct sh_jobs *jobs, struct sh_job *job,
+    enum sh_job_format format, FILE *output);
+
+/* Resolve %n, %%, %+, %-, %, %prefix or %?substring; null means current. */
+enum sh_job_lookup sh_jobs_find(const struct sh_jobs *jobs, const char *spec,
+    struct sh_job **job);
+
+enum sh_job_state sh_job_state(const struct sh_job *job);
+
+/* Shell status of a stopped or completed job, from its last process. */
+int sh_job_status(const struct sh_job *job);
+
+#endif

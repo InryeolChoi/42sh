@@ -1,4 +1,5 @@
 #include "builtins.h"
+#include "jobs.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -420,9 +421,81 @@ static int type_builtin(const struct sh_state *state, char *const argv[])
     return status;
 }
 
+static int job_lookup(struct sh_jobs *jobs, const char *name, const char *spec,
+                      struct sh_job **job)
+{
+    enum sh_job_lookup result = sh_jobs_find(jobs, spec, job);
+
+    if (result == SH_JOB_FOUND)
+        return 0;
+    return diagnostic(name, result == SH_JOB_AMBIGUOUS ? "ambiguous job" : "job not found");
+}
+
+static int jobs_builtin(struct sh_state *state, char *const argv[])
+{
+    size_t first = 1;
+    enum sh_job_format format = SH_JOB_SHORT;
+
+    if (!state->jobs)
+        return 0;
+    while (argv[first] && argv[first][0] == '-') {
+        const char *option = argv[first++];
+
+        if (strcmp(option, "--") == 0)
+            break;
+        if (strcmp(option, "-l") == 0)
+            format = SH_JOB_LONG;
+        else if (strcmp(option, "-p") == 0)
+            format = SH_JOB_PGID;
+        else
+            return diagnostic("jobs", "invalid option");
+    }
+    sh_jobs_reap(state->jobs);
+    if (!argv[first]) {
+        sh_jobs_print(state->jobs, NULL, format, stdout);
+        return 0;
+    }
+    for (size_t i = first; argv[i]; i++) {
+        struct sh_job *job;
+
+        if (job_lookup(state->jobs, "jobs", argv[i], &job) != 0)
+            return 1;
+        sh_jobs_print(state->jobs, job, format, stdout);
+    }
+    return 0;
+}
+
+static int resume_job(struct sh_state *state, bool foreground, char *const argv[])
+{
+    const char *name = foreground ? "fg" : "bg";
+    size_t first = argv[1] && strcmp(argv[1], "--") == 0 ? 2 : 1;
+    int status = 0;
+
+    if (!state->jobs || !state->jobs->control)
+        return diagnostic(name, "no job control");
+    sh_jobs_reap(state->jobs);
+    do {
+        struct sh_job *job;
+
+        if (job_lookup(state->jobs, name, argv[first], &job) != 0)
+            return 1;
+        if (foreground) {
+            if (argv[first] && argv[first + 1])
+                return diagnostic(name, "too many operands");
+            dprintf(STDERR_FILENO, "%s", job->command);
+            return sh_job_foreground(state->jobs, job, true);
+        }
+        if (sh_job_background(state->jobs, job, true) != 0)
+            status = 1;
+        else
+            dprintf(STDERR_FILENO, "[%d] %s", job->id, job->command);
+    } while (argv[first] && argv[++first]);
+    return status;
+}
+
 bool sh_is_builtin(const char *name)
 {
-    static const char *const commands[] = {"cd", "echo", "exit", "export", "set", "type", "unset"};
+    static const char *const commands[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg"};
 
     for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
         if (strcmp(name, commands[i]) == 0)
@@ -445,5 +518,9 @@ int sh_run_builtin(struct sh_state *state, char *const argv[])
         return argv[1] ? diagnostic("set", "options are not available yet") : list_variables(state, false);
     if (strcmp(argv[0], "type") == 0)
         return type_builtin(state, argv);
+    if (strcmp(argv[0], "jobs") == 0)
+        return jobs_builtin(state, argv);
+    if (strcmp(argv[0], "fg") == 0 || strcmp(argv[0], "bg") == 0)
+        return resume_job(state, strcmp(argv[0], "fg") == 0, argv);
     return unset_builtin(state, argv);
 }
