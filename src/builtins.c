@@ -88,11 +88,135 @@ static char *current_directory(void)
     return NULL;
 }
 
+static char *logical_current(const struct sh_state *state)
+{
+    const char *pwd = lookup(state, "PWD");
+    struct stat named;
+    struct stat actual;
+
+    if (pwd && *pwd == '/' && stat(pwd, &named) == 0 && stat(".", &actual) == 0
+        && named.st_dev == actual.st_dev && named.st_ino == actual.st_ino)
+        return strdup(pwd);
+    return current_directory();
+}
+
+static char *join_path(const char *prefix, size_t length, const char *suffix)
+{
+    size_t suffix_length = strlen(suffix);
+    char *full;
+
+    if (length == 0 || suffix[0] == '/')
+        return strdup(suffix);
+    if (length > SIZE_MAX - suffix_length || length + suffix_length > SIZE_MAX - 2) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    full = malloc(length + suffix_length + 2);
+    if (full) {
+        memcpy(full, prefix, length);
+        full[length] = '/';
+        memcpy(full + length + 1, suffix, suffix_length + 1);
+    }
+    return full;
+}
+
+static bool normalize(char *path)
+{
+    char *read = path + 1;
+    char *write = path + 1;
+
+    while (*read) {
+        size_t size;
+
+        if (*read == '/') {
+            read++;
+            continue;
+        }
+        size = strcspn(read, "/");
+        if (size == 2 && read[0] == '.' && read[1] == '.') {
+            struct stat info;
+            char saved = *write;
+
+            *write = '\0';
+            if (stat(path, &info) != 0)
+                return false;
+            if (!S_ISDIR(info.st_mode)) {
+                errno = ENOTDIR;
+                return false;
+            }
+            *write = saved;
+            while (write > path + 1 && write[-1] != '/')
+                write--;
+            if (write > path + 1)
+                write--;
+        } else if (!(size == 1 && *read == '.')) {
+            if (write > path + 1)
+                *write++ = '/';
+            memmove(write, read, size);
+            write += size;
+        }
+        read += size;
+    }
+    *write = '\0';
+    return true;
+}
+
+static char *cd_attempt(const char *old_path, const char *target, bool physical)
+{
+    char *resolved = physical || !old_path ? strdup(target)
+        : join_path(old_path, strlen(old_path), target);
+
+    if (!resolved)
+        return NULL;
+    if ((!physical && resolved[0] == '/' && !normalize(resolved)) || chdir(resolved) != 0) {
+        int error = errno;
+
+        free(resolved);
+        errno = error;
+        return NULL;
+    }
+    if (!physical && resolved[0] == '/')
+        return resolved;
+    free(resolved);
+    return current_directory();
+}
+
+static bool search_cdpath(const char *target)
+{
+    return target[0] != '/' && strcmp(target, ".") != 0 && strcmp(target, "..") != 0
+        && strncmp(target, "./", 2) != 0 && strncmp(target, "../", 3) != 0;
+}
+
+static char *change_directory(const struct sh_state *state, const char *old_path,
+                              const char *target, bool physical, bool *print_path)
+{
+    const char *search = lookup(state, "CDPATH");
+
+    while (search && search_cdpath(target)) {
+        const char *colon = strchr(search, ':');
+        size_t length = colon ? (size_t)(colon - search) : strlen(search);
+        char *candidate = join_path(search, length, target);
+        char *new_path;
+
+        if (!candidate)
+            return NULL;
+        new_path = cd_attempt(old_path, candidate, physical);
+        free(candidate);
+        if (new_path) {
+            *print_path = *print_path || length != 0;
+            return new_path;
+        }
+        search = colon ? colon + 1 : NULL;
+    }
+    return cd_attempt(old_path, target, physical);
+}
+
 static int cd_builtin(struct sh_state *state, char *const argv[])
 {
     size_t i = 1;
     const char *target;
     bool print_path;
+    bool physical = false;
     char *old_path;
     char *new_path;
     int status = 0;
@@ -102,8 +226,11 @@ static int cd_builtin(struct sh_state *state, char *const argv[])
             i++;
             break;
         }
-        if (strspn(argv[i] + 1, "LP") != strlen(argv[i] + 1))
-            return diagnostic("cd", "invalid option");
+        for (size_t j = 1; argv[i][j]; j++) {
+            if (argv[i][j] != 'L' && argv[i][j] != 'P')
+                return diagnostic("cd", "invalid option");
+            physical = argv[i][j] == 'P';
+        }
         i++;
     }
     if (argv[i] && argv[i + 1])
@@ -112,21 +239,18 @@ static int cd_builtin(struct sh_state *state, char *const argv[])
     target = argv[i] && !print_path ? argv[i] : lookup(state, print_path ? "OLDPWD" : "HOME");
     if (!target || !*target)
         return diagnostic("cd", print_path ? "OLDPWD is not set" : "HOME is not set");
-    old_path = current_directory();
-    if (chdir(target) != 0) {
+    old_path = logical_current(state);
+    new_path = change_directory(state, old_path, target, physical, &print_path);
+    if (!new_path) {
         status = diagnostic("cd", strerror(errno));
-        free(old_path);
-        return status;
+    } else {
+        if (old_path && !sh_var_set(state, "OLDPWD", old_path, true))
+            status = 1;
+        if (!sh_var_set(state, "PWD", new_path, true))
+            status = 1;
+        if (print_path)
+            puts(new_path);
     }
-    new_path = current_directory();
-    if (!new_path)
-        status = diagnostic("cd", strerror(errno));
-    if (old_path && !sh_var_set(state, "OLDPWD", old_path, true))
-        status = 1;
-    if (new_path && !sh_var_set(state, "PWD", new_path, true))
-        status = 1;
-    if (new_path && print_path)
-        puts(new_path);
     free(old_path);
     free(new_path);
     return status;
