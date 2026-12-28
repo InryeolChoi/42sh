@@ -3,7 +3,22 @@
 
 #include "shell.h"
 
-enum sh_parse_result sh_read_heredocs(struct sh_node *node, FILE *source, bool interactive);
+struct sh_pending_heredoc {
+    char *body;
+    bool expand;
+    struct sh_pending_heredoc *next;
+};
+
+struct sh_heredocs {
+    size_t count;
+    struct sh_pending_heredoc *head;
+    struct sh_pending_heredoc *tail;
+};
+
+enum sh_parse_result sh_collect_heredocs(struct sh_heredocs *docs,
+    const struct sh_tokens *tokens, FILE *source, bool interactive);
+enum sh_parse_result sh_attach_heredocs(struct sh_node *node, const struct sh_heredocs *docs);
+void sh_heredocs_destroy(struct sh_heredocs *docs);
 char *sh_expand_heredoc(const struct sh_state *state, const char *source);
 
 #endif

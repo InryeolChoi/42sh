@@ -18,3 +18,19 @@ $X
 E
 ')" = 'expanded can contain "quotes"
 $X'
+test "$("$shell" -c 'cat <<DOC |
+payload
+DOC
+tr a-z A-Z
+')" = PAYLOAD
+test "$("$shell" -c 'cat <<DOC &&
+word
+DOC
+printf yes
+')" = 'word
+yes'
+test "$("$shell" -c 'cat <<EOF
+joined
+E\
+OF
+')" = joined
