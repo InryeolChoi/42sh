@@ -1,0 +1,134 @@
+#include "test_builtin.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <inttypes.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int unary_file(char op, const char *operand)
+{
+    struct stat info;
+
+    if (op == 'r')
+        return access(operand, R_OK) != 0;
+    if (op == 'w')
+        return access(operand, W_OK) != 0;
+    if (op == 'x')
+        return access(operand, X_OK) != 0;
+    if (op == 'L')
+        return lstat(operand, &info) != 0 || !S_ISLNK(info.st_mode);
+    if (stat(operand, &info) != 0)
+        return 1;
+    switch (op) {
+    case 'b': return !S_ISBLK(info.st_mode);
+    case 'c': return !S_ISCHR(info.st_mode);
+    case 'd': return !S_ISDIR(info.st_mode);
+    case 'e': return 0;
+    case 'f': return !S_ISREG(info.st_mode);
+    case 'g': return !(info.st_mode & S_ISGID);
+    case 'p': return !S_ISFIFO(info.st_mode);
+    case 'S': return !S_ISSOCK(info.st_mode);
+    case 's': return info.st_size == 0;
+    case 'u': return !(info.st_mode & S_ISUID);
+    default: return 2;
+    }
+}
+
+static int unary(const char *op, const char *operand)
+{
+    if (op[0] != '-' || !op[1] || op[2] || !strchr("bcdefgLprSsuwxz", op[1]))
+        return 2;
+    if (op[1] == 'z')
+        return *operand != '\0';
+    return unary_file(op[1], operand);
+}
+
+static bool read_integer(const char *text, intmax_t *value)
+{
+    char *end;
+
+    errno = 0;
+    *value = strtoimax(text, &end, 10);
+    if (end == text || errno == ERANGE)
+        return false;
+    while (isspace((unsigned char)*end))
+        end++;
+    return *end == '\0';
+}
+
+static int binary(const char *left, const char *op, const char *right)
+{
+    intmax_t a;
+    intmax_t b;
+
+    if (strcmp(op, "=") == 0)
+        return strcmp(left, right) != 0;
+    if (strcmp(op, "!=") == 0)
+        return strcmp(left, right) == 0;
+    if (!read_integer(left, &a) || !read_integer(right, &b))
+        return 2;
+    if (strcmp(op, "-eq") == 0)
+        return a != b;
+    if (strcmp(op, "-ne") == 0)
+        return a == b;
+    if (strcmp(op, "-ge") == 0)
+        return a < b;
+    if (strcmp(op, "-lt") == 0)
+        return a >= b;
+    if (strcmp(op, "-le") == 0)
+        return a > b;
+    return 2;
+}
+
+static bool binary_operator(const char *op)
+{
+    static const char *const operators[] = {"=", "!=", "-eq", "-ne", "-ge", "-lt", "-le"};
+
+    for (size_t i = 0; i < sizeof(operators) / sizeof(operators[0]); i++) {
+        if (strcmp(operators[i], op) == 0)
+            return true;
+    }
+    return false;
+}
+
+static int evaluate(char *const operands[], size_t count)
+{
+    bool negate = false;
+    int status;
+
+    while (count > 1 && strcmp(operands[0], "!") == 0
+        && !(count == 3 && binary_operator(operands[1]))) {
+        operands++;
+        count--;
+        negate = !negate;
+    }
+    if (count == 0)
+        status = 1;
+    else if (count == 1)
+        status = operands[0][0] == '\0';
+    else if (count == 2)
+        status = unary(operands[0], operands[1]);
+    else if (count == 3)
+        status = binary(operands[0], operands[1], operands[2]);
+    else
+        status = 2;
+    return negate && status < 2 ? !status : status;
+}
+
+int sh_test_builtin(char *const argv[])
+{
+    size_t count = 0;
+    int status;
+
+    while (argv[count + 1])
+        count++;
+    status = evaluate(argv + 1, count);
+    if (status == 2)
+        fputs("42sh: test: invalid expression\n", stderr);
+    return status;
+}

@@ -1,4 +1,5 @@
 #include "builtins.h"
+#include "test_builtin.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -422,7 +423,7 @@ static int type_builtin(const struct sh_state *state, char *const argv[])
 
 bool sh_is_builtin(const char *name)
 {
-    static const char *const commands[] = {"cd", "echo", "exit", "export", "set", "type", "unset"};
+    static const char *const commands[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "test"};
 
     for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
         if (strcmp(name, commands[i]) == 0)
@@ -445,5 +446,7 @@ int sh_run_builtin(struct sh_state *state, char *const argv[])
         return argv[1] ? diagnostic("set", "options are not available yet") : list_variables(state, false);
     if (strcmp(argv[0], "type") == 0)
         return type_builtin(state, argv);
+    if (strcmp(argv[0], "test") == 0)
+        return sh_test_builtin(argv);
     return unset_builtin(state, argv);
 }

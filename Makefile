@@ -2,7 +2,7 @@ NAME = 42sh
 BUILD_DIR = build
 CPPFLAGS += -Iinclude -D_POSIX_C_SOURCE=200809L
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror -Wpedantic -O2
-SOURCES = src/main.c src/vars.c src/lexer.c src/parser.c src/expand.c src/exec.c src/pipeline.c src/redir.c src/heredoc.c src/builtins.c
+SOURCES = src/main.c src/vars.c src/lexer.c src/parser.c src/expand.c src/exec.c src/pipeline.c src/redir.c src/heredoc.c src/builtins.c src/test_builtin.c
 OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
 
 .PHONY: all clean fclean re test test-fds sanitize
@@ -37,6 +37,7 @@ test: $(NAME) $(BUILD_DIR)/test-vars $(BUILD_DIR)/test-syntax $(BUILD_DIR)/test-
 	$(BUILD_DIR)/test-redir
 	sh tests/redirections.sh ./$(NAME)
 	sh tests/builtins.sh ./$(NAME)
+	sh tests/test_builtin.sh ./$(NAME)
 
 test-fds: $(NAME)
 	python3 tests/fd_pressure.py ./$(NAME)
