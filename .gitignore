@@ -1,0 +1,10 @@
+/en.subject.pdf
+*.pdf
+/herdr-team/
+/herdr-wc/
+/.worktrees/
+/42sh
+/build/
+.env
+.env.*
+*.log
