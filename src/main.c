@@ -102,7 +102,7 @@ int main(int argc, char **argv, char **envp)
         return 1;
     }
     if (!sh_init_pwd(&state)) {
-        fputs("42sh: cannot initialize PWD\n", stderr);
+        fputs("42sh: cannot initialize variables\n", stderr);
         sh_state_destroy(&state);
         return 1;
     }

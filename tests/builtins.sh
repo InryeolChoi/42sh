@@ -137,3 +137,6 @@ test "$("$shell" -c 'set -o nothing 2>/dev/null; echo "${?}"; set -x 2>/dev/null
 2'
 test "$("$shell" -c '(set -o vi); x=$(set -o vi); set +o vi; set +o')" = 'set -o emacs
 set +o vi'
+# A shell started in a directory that was removed still runs its command or script.
+test "$(mkdir "$work/gone" && cd "$work/gone" && rmdir "$work/gone" && "$shell" -c 'echo ran')" = ran
+test "$(mkdir "$work/gone2" && cd "$work/gone2" && rmdir "$work/gone2" && echo 'echo ran-stdin' | "$shell")" = ran-stdin
