@@ -151,7 +151,14 @@ void sh_jobs_child(struct sh_jobs *jobs, const struct sh_job *job,
     bool foreground);
 
 /*
- * fork, and sh_jobs_child in the child. A SIGINT that comes meanwhile waits until the
+ * fork with SIGINT held back. The child sets its signals and then restores the mask in
+ * before. A Ctrl-C that comes during the fork may miss the child; with pass, the shell
+ * hands it on, or it would wait for a child that nothing has told to stop.
+ */
+pid_t sh_fork(bool pass, sigset_t *before);
+
+/*
+ * sh_fork, and sh_jobs_child in the child. A SIGINT that comes meanwhile waits until the
  * child has its own signals, or the handler of the shell would take it there. A
  * background job never sees it.
  */
