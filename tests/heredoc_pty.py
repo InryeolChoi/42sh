@@ -13,7 +13,7 @@ PROMPT = b"42sh$ "
 shell = os.path.abspath(sys.argv[1])
 pid, terminal = pty.fork()
 if pid == 0:
-    os.environ.update(TERM="xterm", INPUTRC="/dev/null")
+    os.environ.update(TERM="xterm", INPUTRC="/dev/null", HISTFILE="")
     os.execv(shell, [shell])
 
 

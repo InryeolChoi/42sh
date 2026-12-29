@@ -15,7 +15,7 @@ PROMPT = b"42sh$ "
 binary = os.path.abspath(sys.argv[1])
 shell, tty = pty.fork()
 if shell == 0:
-    os.environ.update(TERM="xterm", INPUTRC="/dev/null")
+    os.environ.update(TERM="xterm", INPUTRC="/dev/null", HISTFILE="")
     # Background jobs of a script inherit it ignored, and so would our jobs.
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     os.execv(binary, [binary])

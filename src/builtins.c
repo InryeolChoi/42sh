@@ -2,6 +2,7 @@
 #include "test_builtin.h"
 #include "jobs.h"
 #include "editor.h"
+#include "sh_history.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -575,9 +576,27 @@ static int resume_job(struct sh_state *state, bool foreground, char *const argv[
     return status;
 }
 
+/* Run the text of an fc command in this shell, while fc itself is running. */
+static int run_history(struct sh_state *state, const char *source)
+{
+    const char *line = state->command_line;
+    size_t begin = state->command_begin;
+    size_t end = state->command_end;
+    bool in_place = state->exec_in_place;
+
+    /* fc may be all that is left to do here, but its commands are more. */
+    state->exec_in_place = false;
+    sh_eval_text(state, source);
+    state->exec_in_place = in_place;
+    state->command_line = line;
+    state->command_begin = begin;
+    state->command_end = end;
+    return state->last_status;
+}
+
 bool sh_is_builtin(const char *name)
 {
-    static const char *const commands[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test", "wait"};
+    static const char *const commands[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test", "wait", "fc"};
 
     for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
         if (strcmp(name, commands[i]) == 0)
@@ -608,5 +627,7 @@ int sh_run_builtin(struct sh_state *state, char *const argv[])
         return sh_test_builtin(argv);
     if (strcmp(argv[0], "wait") == 0)
         return wait_builtin(state, argv);
+    if (strcmp(argv[0], "fc") == 0)
+        return sh_history_fc(state, argv, run_history);
     return unset_builtin(state, argv);
 }
