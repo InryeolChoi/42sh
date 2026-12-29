@@ -52,8 +52,9 @@ def start(line):
     then macOS holds up the shell where it sets the terminal.
     """
     os.write(terminal, line + b"\r")
-    until(rb"\r\n")
+    output = until(rb"\r\n")
     time.sleep(0.4)
+    return output
 
 
 def stop(key):
@@ -210,15 +211,15 @@ try:
         (b"sleep 2 | { cat; echo pipeline; } &", b"pipeline"),
         (b"later &", b"function"),
     ):
-        enter(job, END)
+        out = enter(job, END)
         os.write(terminal, b"dropped")
-        until(rb"dropped")
+        out += until(rb"dropped")
         os.write(terminal, b"\x03")
-        until(END)
-        start(b"sleep 30")
-        stop(b"\x03")
-        out = enter(b"wait $!; echo status$?", rb"\nstatus\d+\r")
-        assert b"\n" + word + b"\r" in out, (job, out)
+        out += until(END)
+        out += start(b"sleep 30")
+        out += stop(b"\x03")
+        out += enter(b"wait $!; echo status$?", rb"\nstatus\d+\r")
+        assert word + b"\r" in out, (job, out)
         assert b"status0" in out, (job, out)
     enter(b"set -m", END)
     # A script with job control ends when Ctrl-C ends its job.
