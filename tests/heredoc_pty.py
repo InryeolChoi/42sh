@@ -19,13 +19,17 @@ if pid == 0:
     os.execv(shell, [shell])
 
 
+pending = b""
+
+
 def until(marker):
-    result = b""
+    """Read up to the marker. What comes behind it is left for the next call."""
+    global pending
     deadline = time.monotonic() + 8
-    while marker not in result:
+    while marker not in pending:
         remaining = deadline - time.monotonic()
         if remaining <= 0 or not select.select([terminal], [], [], remaining)[0]:
-            raise AssertionError((marker, result))
+            raise AssertionError((marker, pending))
         try:
             chunk = os.read(terminal, 4096)
         except OSError as error:
@@ -33,17 +37,16 @@ def until(marker):
                 raise
             chunk = b""
         if not chunk:
-            raise AssertionError((marker, result))
-        result += chunk
+            raise AssertionError((marker, pending))
+        pending += chunk
+    end = pending.index(marker) + len(marker)
+    result, pending = pending[:end], pending[end:]
     return result
 
 
 def until_prompt(marker):
-    """Read up to the marker and the next prompt, which can come together."""
-    result = until(marker)
-    if PROMPT not in result[result.rindex(marker):]:
-        result += until(PROMPT)
-    return result
+    """Read up to the marker and the next prompt behind it."""
+    return until(marker) + until(PROMPT)
 
 
 try:
