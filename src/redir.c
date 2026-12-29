@@ -127,7 +127,7 @@ static int redir_dup(const struct sh_redir *redir, const char *operand,
         return redir_error(operand, "invalid file descriptor");
     if (!redir_fd_allowed(redir->fd))
         return redir_fd_error(redir->fd, EBADF);
-    if (redir_hidden(saved, from))
+    if (redir_hidden(saved, from) || sh_procsub_owns(from))
         return redir_error(operand, strerror(EBADF));
     if (redir_dup2(from, redir->fd) < 0)
         return redir_error(operand, strerror(errno));
@@ -297,6 +297,10 @@ static int redir_copy(const struct sh_redir *redirs, int fd)
 
 static bool relocate_hidden(const struct sh_redir *redirs)
 {
+    if (!sh_procsub_yield(redirs)) {
+        redir_error("process substitution", strerror(errno));
+        return false;
+    }
     for (struct sh_redir_saved *scope = active_scope; scope; scope = scope->outer) {
         for (struct sh_redir_saved *entry = scope; entry; entry = entry->next) {
             int fd;

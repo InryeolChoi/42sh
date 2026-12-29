@@ -1,5 +1,6 @@
 #include "shell.h"
 #include "jobs.h"
+#include "procsub.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -48,6 +49,7 @@ static void evaluate_child(struct sh_state state, const char *source, const int 
             _exit(1);
         close(pipefd[1]);
     }
+    sh_procsub_keep(&state, source);
     sigemptyset(&standard.sa_mask);
     sigaction(SIGINT, &standard, NULL);
     sigaction(SIGQUIT, &standard, NULL);

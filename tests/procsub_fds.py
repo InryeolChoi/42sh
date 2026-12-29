@@ -2,6 +2,7 @@
 
 import os
 import resource
+import select
 import subprocess
 import sys
 import time
@@ -88,3 +89,40 @@ for script, sleeps_in in (
         shell.stdin.close()
         shell.wait(timeout=30)
     assert shell.returncode == 0, (sleeps_in, shell.returncode)
+
+# A child started by a command substitution does not hold the pipe of another
+# one: the consumer sees the end of its file while that child still runs.
+CONSUMER = ">(cat > /dev/null; echo EOF >&2)"
+CHILD = "/bin/cat <&4 > /dev/null 2>&1 &"
+for script in (
+    f'echo {CONSUMER} "$({CHILD})"',
+    f"/bin/echo {CONSUMER} `{CHILD}`",
+    f"echo {CONSUMER} $(echo $({CHILD}))",
+    f"echo {CONSUMER} $(cat <({CHILD}))",
+    f"echo x > {CONSUMER} 3> $({CHILD} echo /dev/null)",
+    f"cat <(echo {CONSUMER} $({CHILD}))",
+    f"p=<(true); echo {CONSUMER} $({CHILD})",
+):
+    gate, release = os.pipe()
+    errors, stderr = os.pipe()
+    # The child runs until this test closes its end of the gate.
+    shell = subprocess.Popen(
+        ["/bin/sh", "-c", f'exec "$0" -c "$1" 4<&{gate} {gate}<&-',
+         sys.argv[1], script],
+        env={**os.environ, "LC_ALL": "C"},
+        pass_fds=(gate,),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=stderr,
+    )
+    os.close(gate)
+    os.close(stderr)
+    try:
+        ready = select.select([errors], [], [], 5)[0]
+        assert ready, ("the consumer got no end of file", script)
+        assert os.read(errors, 100) == b"EOF\n", script
+    finally:
+        os.close(release)
+        shell.wait(timeout=30)
+        os.close(errors)
+    assert shell.returncode == 0, (script, shell.returncode)

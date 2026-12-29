@@ -33,17 +33,11 @@ static size_t waiting_count;
 static size_t waiting_capacity;
 static sigset_t saved_mask;
 
-/* Does the command redirect this descriptor, or copy it? */
+/* Does the command redirect this descriptor? */
 static bool reserved(const struct sh_redir *redirs, int fd)
 {
     for (; redirs; redirs = redirs->next) {
-        char name[32];
-
         if (redirs->fd == fd)
-            return true;
-        snprintf(name, sizeof name, "%d", fd);
-        if ((redirs->kind == SH_DUP_IN || redirs->kind == SH_DUP_OUT)
-            && strcmp(redirs->word, name) == 0)
             return true;
     }
     return false;
@@ -254,6 +248,87 @@ static void reap(void)
     unblock_chld();
 }
 
+static void free_entry(struct entry *entry)
+{
+    close(entry->fd);
+    free(entry->path);
+    free(entry);
+}
+
+static bool name_character(char c)
+{
+    return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z')
+        || (c >= 'A' && c <= 'Z');
+}
+
+/* Is the name in the source, not as a part of a longer one? */
+static bool mentions(const char *source, const char *name)
+{
+    size_t length = strlen(name);
+
+    for (const char *at = source; (at = strstr(at, name)); at++) {
+        if ((at == source || !name_character(at[-1]))
+            && !name_character(at[length]))
+            return true;
+    }
+    return false;
+}
+
+/* Only a variable can carry a path into the source of another shell. */
+static bool reachable(const struct sh_state *state, const char *source,
+    const char *path)
+{
+    for (const struct sh_var *var = state->vars; var; var = var->next) {
+        if (var->value && strstr(var->value, path)
+            && (var->exported || mentions(source, var->name)))
+            return true;
+    }
+    return false;
+}
+
+void sh_procsub_keep(const struct sh_state *state, const char *source)
+{
+    struct entry **link = &entries;
+
+    while (*link) {
+        struct entry *entry = *link;
+
+        if (reachable(state, source, entry->path)) {
+            link = &entry->next;
+            continue;
+        }
+        *link = entry->next;
+        free_entry(entry);
+    }
+}
+
+bool sh_procsub_owns(int fd)
+{
+    for (const struct entry *entry = entries; entry; entry = entry->next) {
+        if (entry->fd == fd)
+            return true;
+    }
+    return false;
+}
+
+bool sh_procsub_yield(const struct sh_redir *redirs)
+{
+    for (struct entry *entry = entries; entry; entry = entry->next) {
+        int fd;
+
+        if (!reserved(redirs, entry->fd))
+            continue;
+        fd = reserve_fd(entry->fd, redirs);
+        if (fd < 0)
+            return false;
+        /* Its path names the user's descriptor now; no command needs this. */
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
+        close(entry->fd);
+        entry->fd = fd;
+    }
+    return true;
+}
+
 /* Close every descriptor of one scope. */
 static void close_scope(struct sh_procsub_scope *scope)
 {
@@ -267,11 +342,9 @@ static void close_scope(struct sh_procsub_scope *scope)
             continue;
         }
         *link = entry->next;
-        close(entry->fd);
         if (entry->child > 0 && waitpid(entry->child, NULL, WNOHANG) == 0)
             remember(entry->child);
-        free(entry->path);
-        free(entry);
+        free_entry(entry);
     }
 }
 

@@ -40,4 +40,23 @@ char *sh_procsub_create(const struct sh_state *state, const char *list,
  */
 bool sh_procsub_descriptor(const char *path, int *fd, bool *output);
 
+/*
+ * Is fd one of ours? The user did not open it, so a redirection that names it
+ * by number must find it closed.
+ */
+bool sh_procsub_owns(int fd);
+
+/*
+ * Move our descriptors away from those the redirections target. False means
+ * that there was no descriptor left; errno tells why.
+ */
+bool sh_procsub_yield(const struct sh_redir *redirs);
+
+/*
+ * For the child of a command substitution that evaluates source: close every
+ * descriptor but those whose path source can get from a variable. Otherwise
+ * what it starts could keep a pipe open and delay the end of its file.
+ */
+void sh_procsub_keep(const struct sh_state *state, const char *source);
+
 #endif

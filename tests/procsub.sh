@@ -120,6 +120,46 @@ if "$shell" -c 'cat <(echo x) <&10' >/dev/null 2>&1; then
     exit 1
 fi
 
+# To the user the descriptor of a substitution is closed, however it is named.
+for operand in 10 010 '"$N"' '${N:-3}' '$(echo 10)' '$((M+=1))'; do
+    for command in "/bin/cat <(printf data) <&$operand" \
+        "echo data <(true) <&$operand" "{ /bin/cat <&$operand; } < <(printf data)" \
+        "/bin/echo data >(cat >/dev/null) >&$operand" \
+        "echo data >(cat >/dev/null) >&$operand" \
+        "{ echo data >&$operand; } > >(cat)"; do
+        output=$("$shell" -c "N=10; M=9; $command && echo passed" 2>/dev/null) || :
+        test -z "$output" || {
+            printf 'procsub: %s gave %s\n' "$command" "$output" >&2
+            exit 1
+        }
+    done
+done
+
+# One the user opened with that number is the user's, and so again afterwards.
+mine=$(mktemp "${TMPDIR:-/tmp}/42sh-procsub.XXXXXX")
+trap 'rm -f "$mine"' EXIT
+echo mine >"$mine"
+test "$("$shell" -c "N=10; { /bin/cat - <(echo data) <&\"\$N\"; } 10<$mine")" = 'mine
+data'
+test "$("$shell" -c "/bin/cat - <(echo data) 10<$mine <&010")" = 'mine
+data'
+test "$("$shell" -c "{ /bin/cat 10<$mine <&010; cat; } < <(echo data)")" = 'mine
+data'
+test "$("$shell" -c '{ { echo mine 10>&1 >&010; }; cat; } < <(echo data)')" = 'mine
+data'
+test "$("$shell" -c '{ { /bin/cat <(echo inner) <&010; } 10<&-; cat; } < <(echo data)' 2>/dev/null)" = data
+
+# The operand is expanded once, after the redirections before it.
+test "$("$shell" -c 'M=8; echo data <(true) <&$((M+=1)); echo $M' 2>/dev/null)" = 9
+test "$("$shell" -c '{ echo data >"${v:=/dev/null}" <(true) >&${v:+3}; } 3>&1' | sed 's/ .*//')" = data
+
+# A command substitution can still use a path that a variable gives it.
+test "$("$shell" -c 'p=<(echo x) v=$(cat $p); echo "$v"')" = x
+test "$("$shell" -c 'p=<(echo x) v=$(echo $( (cat "${p}") )); echo "$v"')" = x
+test "$("$shell" -c 'export p; p=<(echo x) v=$(/bin/sh -c "cat \$0" "$p"); echo "$v"')" = x
+test "$("$shell" -c '{ p=>(cat) v=$(echo x | tee $p); echo "$v"; } | cat')" = 'x
+x'
+
 # A list waits for its own background children, and only for them.
 test "$("$shell" -c 'cat <(/bin/sh -c "sleep 0.2; echo in; exit 5" & wait $!; echo $?)')" = 'in
 5'
