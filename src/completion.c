@@ -793,10 +793,18 @@ static int complete(bool only_show)
     return 0;
 }
 
+/* Where completion is off, its key stands for itself. */
+static int insert_key(int count, int key)
+{
+    if (rl_get_keymap() == vi_movement_keymap)
+        return rl_ding();
+    return rl_insert(count, key);
+}
+
 static int show_key(int count, int key)
 {
-    (void)count;
-    (void)key;
+    if (rl_inhibit_completion)
+        return insert_key(count, key);
     return complete(true);
 }
 
@@ -809,8 +817,8 @@ static int complete_key(int count, int key)
         && strcmp(line, rl_line_buffer) == 0;
     int result;
 
-    (void)count;
-    (void)key;
+    if (rl_inhibit_completion)
+        return insert_key(count, key);
     result = complete(again);
     free(line);
     line = strdup(rl_line_buffer);
