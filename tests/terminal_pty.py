@@ -3,6 +3,7 @@ import pty
 import re
 import select
 import signal
+import subprocess
 import sys
 import time
 
@@ -30,6 +31,10 @@ def read_until(marker, seconds=10):
     length = pending.index(marker) + len(marker)
     result, pending = pending[:length], pending[length:]
     return result
+
+
+def default_interrupt():
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
 
 
 def run(line):
@@ -144,6 +149,48 @@ def signals_reach_jobs_that_just_started():
     run(b"set -m")
 
 
+def interrupted_first_stage_ends_the_loop():
+    for pipeline in (b"sh -c 'kill -INT $$' | true", b"! sh -c 'kill -INT $$' | true",
+                     b"sh -c 'kill -INT $$' | sh -c 'sleep .1; exit 3'"):
+        output = run(b"for i in 1 2; do " + pipeline + b"; echo turn=$i; done; echo after=$i")
+        output += run(b"echo status=$?")
+        assert b"turn=1" not in output and b"after=1" not in output, (pipeline, output)
+        assert b"status=130" in output, (pipeline, output)
+    output = run(b"for i in 1 2; do sh -c 'kill -TERM $$' | true; echo turn=$i; done")
+    assert b"turn=2" in output, output
+
+
+def interrupt_trap_lets_the_line_continue():
+    dies = b"sh -c 'kill -INT $$'"
+    dies_despite_ignoring = (b"\"" + sys.executable.encode() + b"\" -c 'import os, signal; "
+                             b"signal.signal(2, signal.SIG_DFL); os.kill(os.getpid(), 2)'")
+    for action, interrupted in ((b"'echo trapped'", dies), (b"''", dies_despite_ignoring)):
+        run(b"trap " + action + b" INT")
+        for line, expected in ((interrupted + b" | true", b"after=0"), (interrupted, b"after=130"),
+                               (b"true | " + interrupted, b"after=130"),
+                               (b"f() { " + interrupted + b" | true; echo in=$?; }; f",
+                                b"in=0")):
+            output = run(line + b"; echo after=$?")
+            assert expected in output, (line, output)
+            assert re.search(rb"after=\d", output), (line, output)
+        output = run(b"for i in 1 2; do " + interrupted + b"; echo turn=$i; done; echo after=$i")
+        assert b"turn=1" not in output and b"after=2" not in output, output
+        assert b"status=130" in run(b"echo status=$?")
+    run(b"trap - INT")
+
+
+def interrupted_script_runs_its_traps():
+    dies = "sh -c 'kill -INT $$' | true; "
+    for script, expected, status in (
+            ("set -m; trap 'echo T' INT; " + dies + "echo after; trap - INT; echo next",
+             ["after", "next"], 0),
+            ("set -m; trap 'echo one; echo two' EXIT; " + dies + "echo after", ["one", "two"], 130)):
+        result = subprocess.run(command + ["-c", script], capture_output=True, text=True,
+                                stdin=subprocess.DEVNULL, preexec_fn=default_interrupt, timeout=10)
+        assert result.stdout.split() == expected, (script, result)
+        assert result.returncode == status, (script, result)
+
+
 try:
     read_until(PROMPT)
     background_readers_stop()
@@ -153,6 +200,9 @@ try:
     resuming_in_background_updates_last_process_id()
     reported_and_foreground_jobs_are_forgotten()
     signals_reach_jobs_that_just_started()
+    interrupted_first_stage_ends_the_loop()
+    interrupt_trap_lets_the_line_continue()
+    interrupted_script_runs_its_traps()
     os.write(tty, b"exit\r")
     deadline = time.monotonic() + 10
     while os.waitpid(pid, os.WNOHANG)[0] == 0:
