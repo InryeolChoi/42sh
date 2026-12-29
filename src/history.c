@@ -316,6 +316,15 @@ static int inhibit_expansion(char *line, int index)
     return line[index + 1] == '(';
 }
 
+/* A character device such as /dev/null is not a history file: nothing is
+   loaded from it and nothing is saved to it. */
+static bool is_character_device(const char *path)
+{
+    struct stat status;
+
+    return stat(path, &status) == 0 && S_ISCHR(status.st_mode);
+}
+
 bool sh_history_init(const struct sh_state *state)
 {
     sh_history_destroy();
@@ -328,6 +337,10 @@ bool sh_history_init(const struct sh_state *state)
     session.active = true;
     session.owner = getpid();
     session.path = history_path(state);
+    if (session.path && is_character_device(session.path)) {
+        free(session.path);
+        session.path = NULL;
+    }
     if (session.path && !load_file(session.path)) {
         /* It may be something else, so leave it alone. */
         free(session.path);
