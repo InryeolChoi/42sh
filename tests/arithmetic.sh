@@ -37,7 +37,10 @@ compare 'printf "<%s>" $((2--1)) $((-1-1)) $((2 - -1))'
 # Comparisons and logic
 compare 'printf "<%s>" $((2<3)) $((2<=3)) $((2>3)) $((2>=3)) $((2==2)) $((2!=2))'
 compare 'printf "<%s>" $((1&&1)) $((1&&0)) $((0||1)) $((0||0)) $((3&&4))'
-compare 'printf "<%s>" $((1?2:3)) $((0?2:3)) $((0?1/0:2)) $((1?2:1/0))'
+compare 'printf "<%s>" $((1?2:3)) $((0?2:3))'
+# Bash 3.2 divides even in the branch that is not taken.
+test "$("$shell" -c 'echo $((0?1/0:2)) $((1?2:1/0))')" = '2 2' \
+    || fail output 'division in a branch not taken'
 compare 'x=1; printf "<%s>" $((x == 1)) $((x != 1))'
 
 # Variables
@@ -150,3 +153,16 @@ printf 'echo $(( %s1))\n' "$deep" | "$shell" >"$results/ours" \
     2>"$results/ours.err" || status=$?
 test "$status" -eq 1 || fail "long assignments status $status" "$status"
 test "$(wc -l <"$results/ours.err")" -eq 1 || fail diagnostics "long assignments"
+
+# Deep nesting ends with one diagnostic, and soon.
+nested() {
+    awk -v n="$1" 'BEGIN { printf "echo "; for (i = 0; i < n; i++) printf "$(("
+        printf "1"; for (i = 0; i < n; i++) printf "))"; print "" }'
+}
+nested 50 >"$results/deep"
+test "$("$shell" <"$results/deep")" = 1 || fail output 'nested 50 times'
+nested 20000 >"$results/deep"
+if "$shell" <"$results/deep" >"$results/ours" 2>"$results/ours.err"; then
+    fail status 'nested 20000 times'
+fi
+test "$(wc -l <"$results/ours.err")" -eq 1 || fail diagnostics 'nested 20000 times'

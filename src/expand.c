@@ -45,6 +45,8 @@ enum quoting { UNQUOTED, DOUBLE_QUOTED, HEREDOC_BODY, ARITHMETIC };
 
 /* Bounds the C stack used by ${a:-${b:-...}}. */
 #define MAX_DEPTH 500
+/* Lower, as each level of $((...)) scans all of the text inside it again. */
+#define MAX_ARITHMETIC_DEPTH 100
 
 struct expansion {
     const struct sh_state *state;
@@ -614,7 +616,7 @@ static bool scan_arithmetic(struct expansion *ex, enum quoting quoting)
         return fail("unterminated arithmetic expansion");
     if (end - ex->input < 5)
         return fail("unterminated arithmetic expansion");
-    if (ex->depth + 1 >= MAX_DEPTH)
+    if (ex->depth >= MAX_ARITHMETIC_DEPTH)
         return fail("expansion nested too deeply");
     if (ex->skipping) {
         ex->input = end;
@@ -630,7 +632,7 @@ static bool scan_arithmetic(struct expansion *ex, enum quoting quoting)
     if (!raw)
         return out_of_memory();
     expression = expand_to_string(ex->state, ex->assignable, raw, ARITHMETIC,
-        false, ex->status, ex->depth + 1);
+        false, ex->status, ex->depth);
     free(raw);
     if (!expression)
         return false;
