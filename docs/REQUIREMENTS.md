@@ -29,3 +29,18 @@ Numbers reference printed pages. Mark a row complete only after independent end-
 | B01 | 16 | Shell scripts incl. loops, branches, case and functions | grammar/evaluation fixtures |
 | B02 | 16 | Argument completion for commands/builtins | PTY context fixtures |
 | B03 | 16 | Full POSIX compliance | separate conformance inventory and results |
+
+## Status on `main` (7a3d22a)
+
+No row is marked complete. The acceptance audit (#9) was rerun on the #87 heads (M08, M09, leak and crash checks at `941d80d`, the same files as `7a3d22a`; M01–M07 at `9206790`), and its results are recorded below; the POSIX conformance audit (#17) is open.
+
+- Mandatory M01–M09: implemented on `main` (#4–#8, #29, #31, #32, #57, #60, #62, #63, #65). Audit #9 on the #87 heads (see above), macOS, PTY, compared with `bash` 5.3 `--posix`:
+  - M01–M08: passed in the cases checked (macOS). The leak check ran on macOS only. Known limit in M02: after `^Z`, `stty` changes, `fg`, then a normal exit, the shell restores the settings from the stop (Bash does not).
+  - M09: signals passed, except the first `^C` in some fast loops. Known limit: #86. Bash comparison for this case not confirmed.
+  - M09 built-in options: passed for 101 cases compared with `bash --posix`. Not every option combination was checked.
+  - The defects found in M01, M02 and M08 by the earlier audit were fixed by #79 (#76, #77, #78) and #81 (#80).
+- D01–D13: implemented on `main` (#10–#12, #13, #14, #24, #26, #30, #33, #35, #37, #42, #56, #59, #61, #64, #68). Passed in the audit's cases (macOS). Check SHA `41978c9` (original run); D01–D07, D11–D13 rechecked at `9206790`; D08–D10 rechecked at `941d80d` (same output as `41978c9` except process IDs). Not checked on Linux.
+- B01 (scripts): implemented on `main` (#44, #15 closed). Passed in the audit's cases (macOS). Check SHA `41978c9`, rechecked at `9206790`.
+- B02 (argument completion): implemented on `main` (#49, #16 closed). Passed for representative cases (macOS). Check SHA `41978c9`, rechecked at `941d80d`. `kill -TE<Tab>` does not complete.
+- B03 (full POSIX compliance): not confirmed; the conformance inventory in #17 has not been written. Known open items: #74, #86, #88. Not complete.
+- Not yet confirmed: Linux interactive behaviour, the Linux leak check, and terminal types other than xterm and dumb.

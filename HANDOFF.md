@@ -1,14 +1,23 @@
 # Handoff
 
-Restore from the actual GitHub state and detached QA SHA. Read [PROGRESS.md](PROGRESS.md) and [the matrix](docs/REQUIREMENTS.md), then inspect worktree state before resuming. Use the Herdr pane inventory to resolve the current role and worktree; names and checkout state are the stable anchors.
+Current as of `main` at `7a3d22a`. Start from the GitHub state, not from this file alone: check `gh pr list` and `gh issue list` first, then read [PROGRESS.md](PROGRESS.md) and [the traceability matrix](docs/REQUIREMENTS.md).
 
-| Issue | Work |
-| --- | --- |
-| #6 | Pipeline, redirection ordering, reversible FD state and heredoc collection are prepared. Confirm full QA/CI evidence before merge. Nested fd-save scopes with grouping need additional review in #11. |
-| #7 | Initial builtins checkpoint exists. Complete option semantics and retest parent state, redirections and command-local assignments. |
-| #12 | Arithmetic expansion $((...)) is prepared on feat/arithmetic: the evaluator lives in src/arithmetic.c, the expansion in src/expand.c, with a unit test and a Bash comparison. The assignment operators, the bitwise operators and the logical negation are in, every recursive path of the evaluator is bounded, the part between a "?" and a ":" is a whole expression as in C, and a $(() whose parentheses do not pair up is a command substitution. Bash's wrap-around on overflow, its arrays and process substitution stay open. |
-| #29 | The `feat/heredoc-strip` worktree contains the `<<-` implementation and parser, Bash-differential, and interactive PTY tests. Resume from that worktree; the completed SHA and verification statuses are in the ops-records handoff. |
-| #8 | Implement process groups, foreground terminal handoff, stopped/background wait state and interactive editing against a PTY. Begin once #6 and #7 are integrated. |
-| #9–#17 | Use the native blocking graph. Track every row with [REQUIREMENTS.md](docs/REQUIREMENTS.md). |
+## Open work
 
-Keep independent QA in a detached checkout. Preserve incomplete branches and record their SHA instead of losing work in a pane restart. Use the private Herdr backup's handoff procedure only after verified exhaustion and a clean checkpoint.
+| Item | State | Next step |
+| --- | --- | --- |
+| #86, the first Ctrl-C often fails to stop a fast loop | Open. #87 merged and partly resolves it; the remaining first-`^C` loss in fast loops is a known limit. No PR is open yet. | Once a PR exists, verify independent QA and CI on the exact head SHA before merging. |
+| #88, a stopped job inside a loop aborts the whole line | Open. No PR is open yet. | Triage and fix on a new branch, then verify independent QA and CI on the exact head SHA before merging. |
+| #9, mandatory acceptance and resource checks | Open. The audit was rerun on the #87 heads: M08, M09, leak and crash checks at `941d80d` (same files as `7a3d22a`), M01–M07 at `9206790` (macOS, PTY, compared with `bash` 5.3 `--posix`); M01–M08 passed, and M09 passed except the first-`^C` limit in #86. Not confirmed: B03, Linux interactive behaviour and the Linux leak check. Issue stays open. | Confirm the Linux checks and B03, then decide whether to close #9 and mark rows complete after #86 and #88 are fixed. Do not mark any row complete before then. |
+| #17, POSIX conformance and final quality audit | Open | Run B03 conformance and triage #74. |
+| #74, an interactive pipeline group stops after a failed `.` | Open | Triage with #17. |
+
+No pull requests are open.
+
+## Rules
+
+- Merge only after independent QA passes on the exact head SHA and the CI jobs (ubuntu, macos, sanitizers) pass.
+- Before a commit, run `make test`, `make sanitize`, `make test-fds`, `make test-pty` and `git diff --check`.
+- PTY tests set `HISTFILE` to a test value.
+- Keep a QA checkout detached at the SHA under test, and do not edit it.
+- Preserve incomplete branches and record their SHA in this file rather than discarding them.
