@@ -99,6 +99,18 @@ static void unwatch_children(const struct child_watch *saved)
     sigprocmask(SIG_SETMASK, &saved->mask, NULL);
 }
 
+/*
+ * Children other than jobs belong to the handler that the watch replaced. Run it
+ * here, where SIGCHLD is blocked, just as if the signal had come to it.
+ */
+static void notify_owner(const struct child_watch *saved)
+{
+    if (!(saved->action.sa_flags & SA_SIGINFO)
+        && saved->action.sa_handler != SIG_DFL
+        && saved->action.sa_handler != SIG_IGN)
+        saved->action.sa_handler(SIGCHLD);
+}
+
 /* Sleep until there is input or a signal. Returns as pselect does. */
 static int wait_for_input(const struct child_watch *saved)
 {
@@ -127,6 +139,7 @@ ssize_t sh_editor_getline(char **line, size_t *capacity, bool continued,
     while (!interrupted && !ready) {
         if (child_changed) {
             child_changed = 0;
+            notify_owner(&saved);
             if (jobs)
                 sh_jobs_reap(jobs);
         }

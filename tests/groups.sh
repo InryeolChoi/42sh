@@ -26,3 +26,14 @@ test "$("$shell" -c 'false; X=$(); echo "${?}"')" = 0
 test "$("$shell" -c 'false; X=$(# comment
 ); echo "${?}"')" = 0
 test "$("$shell" -c 'false; X=$(echo "${?}"); echo "${X}"')" = 1
+
+# A group may end just after another one, but nowhere else without a separator.
+test "$("$shell" -c '{ { echo a; } }; { (echo b) }; { { echo c; } && (echo d) }')" = 'a
+b
+c
+d'
+for text in '{ echo a; } }' '{ { echo a; } >/dev/null }' '{ echo a }'; do
+    status=0
+    "$shell" -c "$text" >/dev/null 2>&1 || status=$?
+    test "$status" -eq 2
+done

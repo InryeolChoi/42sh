@@ -3,6 +3,7 @@
 #include "expansion.h"
 #include "pipeline.h"
 #include "jobs.h"
+#include "procsub.h"
 #include "redir.h"
 
 #include <errno.h>
@@ -101,7 +102,7 @@ static int try_path(const struct sh_state *state, char **argv, char **envp)
     }
 }
 
-static int execute_external(const struct sh_state *state, const struct sh_state *redir_state,
+static int execute_external(const struct sh_state *state, struct sh_state *redir_state,
                             char **argv, char **env, const struct sh_redir *redirs)
 {
     int error;
@@ -113,13 +114,18 @@ static int execute_external(const struct sh_state *state, const struct sh_state 
     return error == ENOENT || error == ENOTDIR ? 127 : 126;
 }
 
-static int run_external(const struct sh_state *state, const struct sh_state *redir_state,
+/*
+ * Redirections of external commands are expanded in the child, as in Bash: what
+ * they assign is lost, and a failed one ends only the command.
+ */
+static int run_external(const struct sh_state *state, struct sh_state *redir_state,
                         char **argv, const struct sh_redir *redirs)
 {
     char **env = sh_env_build(state);
     struct sh_jobs local;
     struct sh_jobs *jobs = state->jobs;
     struct sh_job *job;
+    char *command;
     pid_t pid;
     int status = 1;
 
@@ -134,7 +140,9 @@ static int run_external(const struct sh_state *state, const struct sh_state *red
         sh_jobs_init(&local, -1);
         jobs = &local;
     }
-    job = sh_job_new(jobs, state->command_line ? state->command_line : argv[0], 1);
+    command = sh_command_text(state);
+    job = sh_job_new(jobs, command ? command : argv[0], 1);
+    free(command);
     if (job) {
         pid = fork();
         if (pid == 0) {
@@ -176,8 +184,11 @@ static bool copy_state(struct sh_state *copy, const struct sh_state *state)
 
     *copy = (struct sh_state){
         .last_status = state->last_status,
+        .last_pid = state->last_pid,
         .jobs = state->jobs,
         .command_line = state->command_line,
+        .command_begin = state->command_begin,
+        .command_end = state->command_end,
         .interactive = state->interactive,
         .exec_in_place = state->exec_in_place
     };
@@ -258,6 +269,12 @@ static int expansion_failed(struct sh_state *state)
     return 1;
 }
 
+/* The status after sh_redir_begin failed for a command run by the shell. */
+static int redirection_failed(struct sh_state *state, int result)
+{
+    return result == SH_REDIR_EXPANSION ? expansion_failed(state) : 1;
+}
+
 static bool expand_words(struct sh_state *state, const struct sh_node *node,
                          size_t first, struct sh_fields *fields, int *substatus)
 {
@@ -281,16 +298,16 @@ static bool special_builtin(const char *name)
         || strcmp(name, "set") == 0 || strcmp(name, "unset") == 0;
 }
 
-static int builtin(struct sh_state *state, const struct sh_state *redir_state,
+static int builtin(struct sh_state *state, struct sh_state *redir_state,
                    char **argv, const struct sh_redir *redirs)
 {
     struct sh_redir_saved *saved = NULL;
-    int status;
+    int status = fflush(NULL) == EOF ? 1 : sh_redir_begin(redir_state, redirs, &saved);
 
-    if (fflush(NULL) == EOF || sh_redir_begin(redir_state, redirs, &saved) != 0) {
+    if (status != 0) {
         if (!state->interactive && special_builtin(argv[0]))
             state->exit_requested = true;
-        return 1;
+        return redirection_failed(redir_state, status);
     }
     status = sh_run_builtin(state, argv);
     if (fflush(stdout) == EOF && status == 0)
@@ -349,9 +366,10 @@ static int run_without_command(struct sh_state *state, const struct sh_node *nod
                                size_t count, int status)
 {
     struct sh_redir_saved *saved = NULL;
+    int result = sh_redir_begin(state, node->redirs, &saved);
 
-    if (sh_redir_begin(state, node->redirs, &saved) != 0)
-        return 1;
+    if (result != 0)
+        return redirection_failed(state, result);
     if (!apply_assignments(state, NULL, node, count, false, &status))
         status = expansion_failed(state);
     return sh_redir_end(saved) != 0 ? 1 : status;
@@ -361,9 +379,13 @@ static int command(struct sh_state *state, const struct sh_node *node)
 {
     size_t first = 0;
     struct sh_fields fields = {0};
+    struct sh_procsub_scope scope;
     int substatus = 0;
     int status;
+    bool expanded;
 
+    /* The scope of the process substitutions of this command. */
+    sh_procsub_scope_begin(&scope, node->redirs);
     while (first < node->word_count) {
         char *name = assignment_name(node->words[first]);
         if (!name)
@@ -371,13 +393,18 @@ static int command(struct sh_state *state, const struct sh_node *node)
         free(name);
         first++;
     }
-    if (!expand_words(state, node, first, &fields, &substatus))
+    expanded = expand_words(state, node, first, &fields, &substatus);
+    /* Whatever is not another exit makes the next one warn again. */
+    if (!expanded || fields.count == 0 || strcmp(fields.items[0], "exit") != 0)
+        state->exit_warning = false;
+    if (!expanded)
         status = expansion_failed(state);
     else if (fields.count == 0)
         status = run_without_command(state, node, first, substatus);
     else
         status = run_with_assignments(state, node, fields.items, first);
     sh_fields_destroy(&fields);
+    sh_procsub_scope_end(&scope);
     return status;
 }
 
@@ -395,15 +422,22 @@ static bool take_right(const struct sh_node *node, int status)
 static int execute_group(struct sh_state *state, const struct sh_node *node)
 {
     struct sh_redir_saved *saved = NULL;
+    struct sh_procsub_scope scope;
     int status;
 
-    if (fflush(NULL) == EOF || sh_redir_begin(state, node->redirs, &saved) != 0)
-        return 1;
-    status = sh_execute(state, node->left);
-    if (fflush(NULL) == EOF)
-        status = 1;
-    if (sh_redir_end(saved) != 0)
-        status = 1;
+    /* The scope of the process substitutions of this group. */
+    sh_procsub_scope_begin(&scope, node->redirs);
+    status = fflush(NULL) == EOF ? 1 : sh_redir_begin(state, node->redirs, &saved);
+    if (status != 0) {
+        status = redirection_failed(state, status);
+    } else {
+        status = sh_execute(state, node->left);
+        if (fflush(NULL) == EOF)
+            status = 1;
+        if (sh_redir_end(saved) != 0)
+            status = 1;
+    }
+    sh_procsub_scope_end(&scope);
     return status;
 }
 
@@ -412,6 +446,7 @@ static int execute_subshell(struct sh_state *state, const struct sh_node *node)
     struct sh_jobs local;
     struct sh_jobs *jobs = state->jobs;
     struct sh_job *job;
+    char *command;
     int status = 1;
     pid_t pid;
 
@@ -421,13 +456,18 @@ static int execute_subshell(struct sh_state *state, const struct sh_node *node)
         sh_jobs_init(&local, -1);
         jobs = &local;
     }
-    job = sh_job_new(jobs, state->command_line ? state->command_line : "subshell", 1);
+    command = sh_command_text(state);
+    job = sh_job_new(jobs, command ? command : "subshell", 1);
+    free(command);
     if (job) {
         pid = fork();
         if (pid == 0) {
+            struct sh_jobs local;
+
             sh_jobs_child(jobs, job, true);
             sh_jobs_destroy(jobs);
-            state->jobs = NULL;
+            sh_jobs_init(&local, -1);
+            state->jobs = &local;
             state->interactive = false;
             _exit(execute_group(state, node));
         }
@@ -446,16 +486,29 @@ static int execute_subshell(struct sh_state *state, const struct sh_node *node)
 
 static int execute_leaf(struct sh_state *state, const struct sh_node *node)
 {
-    if (node->kind == SH_COMMAND)
+    if (node->kind == SH_COMMAND) {
+        state->command_begin = node->begin;
+        state->command_end = node->end;
         return command(state, node);
+    }
     if (node->kind == SH_GROUP)
         return execute_group(state, node);
-    if (node->kind == SH_SUBSHELL)
+    state->exit_warning = false;
+    if (node->kind == SH_SUBSHELL) {
+        state->command_begin = node->begin;
+        state->command_end = node->end;
         return execute_subshell(state, node);
-    if (node->kind == SH_PIPELINE)
+    }
+    if (node->kind == SH_PIPELINE) {
+        state->command_begin = node->begin;
+        state->command_end = node->end;
         return sh_run_pipeline(state, node, true);
-    if (node->kind == SH_ASYNC)
+    }
+    if (node->kind == SH_ASYNC) {
+        state->command_begin = node->begin;
+        state->command_end = node->end;
         return sh_run_pipeline(state, node->left, false);
+    }
     fputs("42sh: unsupported AST node\n", stderr);
     return 2;
 }

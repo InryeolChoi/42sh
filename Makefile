@@ -10,7 +10,7 @@ endif
 endif
 LDLIBS += -lreadline
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror -Wpedantic -O2
-SOURCES = src/main.c src/vars.c src/lexer.c src/parser.c src/expand.c src/exec.c src/pipeline.c src/redir.c src/heredoc.c src/editor.c src/builtins.c src/jobs.c src/test_builtin.c src/input.c src/substitute.c src/history.c
+SOURCES = src/main.c src/vars.c src/lexer.c src/parser.c src/expand.c src/arithmetic.c src/exec.c src/pipeline.c src/redir.c src/heredoc.c src/editor.c src/builtins.c src/jobs.c src/test_builtin.c src/input.c src/substitute.c src/procsub.c src/history.c
 OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
 
 .PHONY: all clean fclean re test test-fds test-pty sanitize
@@ -26,9 +26,9 @@ $(BUILD_DIR)/%.o: src/%.c
 
 -include $(OBJECTS:.o=.d)
 
-$(BUILD_DIR)/test-syntax: tests/syntax.c src/lexer.c src/parser.c include/shell.h
+$(BUILD_DIR)/test-syntax: tests/syntax.c src/lexer.c src/parser.c include/shell.h include/heredoc.h $(BUILD_DIR)/heredoc.o
 	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/syntax.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/syntax.c $(BUILD_DIR)/heredoc.o
 
 $(BUILD_DIR)/test-vars: tests/vars.c $(BUILD_DIR)/vars.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/vars.c $(BUILD_DIR)/vars.o
@@ -43,10 +43,13 @@ $(BUILD_DIR)/test-history: tests/history.c $(BUILD_DIR)/history.o $(BUILD_DIR)/v
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/history.c $(BUILD_DIR)/history.o $(BUILD_DIR)/vars.o $(READLINE_LDFLAGS) $(LDLIBS)
 
 # The test includes src/expand.c to count and fail its allocations.
-$(BUILD_DIR)/test-expansion: tests/expansion.c src/expand.c include/expansion.h include/heredoc.h include/shell.h $(BUILD_DIR)/vars.o $(BUILD_DIR)/lexer.o
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/expansion.c $(BUILD_DIR)/vars.o $(BUILD_DIR)/lexer.o
+$(BUILD_DIR)/test-expansion: tests/expansion.c src/expand.c include/expansion.h include/heredoc.h include/procsub.h include/shell.h $(BUILD_DIR)/vars.o $(BUILD_DIR)/lexer.o $(BUILD_DIR)/arithmetic.o $(BUILD_DIR)/procsub.o $(BUILD_DIR)/jobs.o $(BUILD_DIR)/heredoc.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/expansion.c $(BUILD_DIR)/vars.o $(BUILD_DIR)/lexer.o $(BUILD_DIR)/arithmetic.o $(BUILD_DIR)/procsub.o $(BUILD_DIR)/jobs.o $(BUILD_DIR)/heredoc.o
 
-test: $(NAME) $(BUILD_DIR)/test-vars $(BUILD_DIR)/test-syntax $(BUILD_DIR)/test-redir $(BUILD_DIR)/test-expansion $(BUILD_DIR)/test-jobs $(BUILD_DIR)/test-history
+$(BUILD_DIR)/test-arithmetic: tests/arithmetic.c include/arithmetic.h include/shell.h $(BUILD_DIR)/vars.o $(BUILD_DIR)/arithmetic.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/arithmetic.c $(BUILD_DIR)/vars.o $(BUILD_DIR)/arithmetic.o
+
+test: $(NAME) $(BUILD_DIR)/test-vars $(BUILD_DIR)/test-syntax $(BUILD_DIR)/test-redir $(BUILD_DIR)/test-expansion $(BUILD_DIR)/test-arithmetic $(BUILD_DIR)/test-jobs $(BUILD_DIR)/test-history
 	./$(BUILD_DIR)/test-vars
 	./$(BUILD_DIR)/test-syntax
 	./$(BUILD_DIR)/test-expansion $(BUILD_DIR)/expansion-fixture
@@ -57,18 +60,25 @@ test: $(NAME) $(BUILD_DIR)/test-vars $(BUILD_DIR)/test-syntax $(BUILD_DIR)/test-
 	sh tests/redirections.sh ./$(NAME)
 	sh tests/builtins.sh ./$(NAME)
 	sh tests/expansion.sh ./$(NAME) $(BUILD_DIR)/expansion-fixture
+	sh tests/arithmetic.sh ./$(NAME) $(BUILD_DIR)
+	$(BUILD_DIR)/test-arithmetic
 	sh tests/test_builtin.sh ./$(NAME)
 	sh tests/groups.sh ./$(NAME)
+	sh tests/procsub.sh ./$(NAME)
 	$(BUILD_DIR)/test-jobs
 	./$(BUILD_DIR)/test-history $(BUILD_DIR)/history-fixture
 
 test-fds: $(NAME)
 	python3 tests/fd_pressure.py ./$(NAME)
+	python3 tests/procsub_fds.py ./$(NAME)
 
 test-pty: $(NAME)
 	python3 tests/editor_pty.py ./$(NAME)
 	python3 tests/jobs_pty.py ./$(NAME)
 	python3 tests/idle_jobs_pty.py ./$(NAME)
+	python3 tests/procsub_pty.py ./$(NAME)
+	python3 tests/wait_pty.py ./$(NAME)
+	python3 tests/heredoc_pty.py ./$(NAME)
 
 sanitize:
 	$(MAKE) BUILD_DIR=build/sanitize NAME=build/sanitize/42sh CFLAGS="-std=c11 -Wall -Wextra -Werror -Wpedantic -g -O1 -fsanitize=address,undefined" LDFLAGS="-fsanitize=address,undefined" test

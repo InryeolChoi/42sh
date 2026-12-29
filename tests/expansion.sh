@@ -99,3 +99,61 @@ compare 'true | printf %s ${x:?message} || printf after'
 status=0
 printf 'echo ${x:?message}\necho after\n' | "$shell" >"$results/ours" 2>"$results/ours.err" || status=$?
 test "$status" -eq 1 && test ! -s "$results/ours" || fail 'script input' "status $status"
+
+# Redirections of builtins, groups and lone redirections are expanded by the
+# shell, but those of external commands and subshells in the child.
+OUT=$results/redirected
+export OUT
+compare 'echo hi >${x:=$OUT}; printf "<%s>" "$x"; cat "$OUT"'
+compare 'P=1 echo hi >${x:=$OUT}; printf "<%s>" "$x"; cat "$OUT"'
+compare 'export A=1 >${x:=$OUT}; printf "<%s>" "$x"'
+compare '>${x:=$OUT}; printf "<%s>" "$x"'
+compare 'A=1 >${x:=$OUT}; printf "<%s><%s>" "$x" "$A"'
+compare '{ echo hi; } >${x:=$OUT} 2>&${y=1}; printf "<%s>" "$x" "$y"; cat "$OUT"'
+compare '/bin/echo hi >${x:=$OUT}; printf "<%s>" "$x"; cat "$OUT"'
+compare 'P=1 /bin/echo hi >${x:=$OUT}; printf "<%s>" "$x"; cat "$OUT"'
+compare '(echo hi) >${x:=$OUT}; printf "<%s>" "$x"; cat "$OUT"'
+compare 'echo hi >${x:=$OUT} | cat; printf "<%s>" "$x"; cat "$OUT"'
+compare '/bin/cat <<E
+${x:=a b}$x
+E
+printf "<%s>" "$x"'
+compare 'cd . <<E
+${x:=a b}
+E
+printf "<%s>" "$x"'
+compare '{ /bin/cat; } <<E
+${x:=a b}$x
+E
+printf "<%s>" "$x"'
+
+compare_error 'echo hi >/dev/null${x:?message}; printf after'
+compare_error 'P=1 echo hi >/dev/null${x:?message}; printf after'
+compare_error 'export A=1 >/dev/null${x:?message}; printf after'
+compare_error '>/dev/null${x:?message}; printf after'
+compare_error 'A=1 >/dev/null${x:?message}; printf after'
+compare_error '{ echo hi; } >/dev/null${x:?message} || printf after'
+compare_error '{ { echo hi >/dev/null${x:?message}; printf no; } >/dev/null; printf no; }; printf after'
+compare_error 'cd . <<E
+${x:?message}
+E
+printf after'
+compare_error '{ /bin/cat; } <<E
+${x:?message}
+E
+printf after'
+compare '/bin/cat </dev/null${x:?message}; printf after'
+compare '/bin/cat </dev/null${x:?message} || printf failed'
+compare 'P=1 /bin/cat </dev/null${x:?message}; printf after'
+compare '(echo hi) >/dev/null${x:?message}; printf after'
+compare 'echo hi >/dev/null${x:?message} | cat; printf after'
+compare 'v=$(echo hi >/dev/null${x:?message}; printf no); printf "<%s>after" "$v"'
+compare '/bin/cat <<E
+${x:?message}
+E
+printf after'
+compare 'echo hi >missing/file; printf after'
+status=0
+"$shell" -c '/bin/cat </dev/null${x:?message}' 2>"$results/ours.err" || status=$?
+test "$status" -eq 1 && test "$(wc -l <"$results/ours.err")" -eq 1 ||
+    fail diagnostics "external command, status $status"

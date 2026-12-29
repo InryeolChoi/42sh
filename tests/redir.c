@@ -52,17 +52,24 @@ static int apply(const char *source)
     return result;
 }
 
-static int apply_heredoc(const char *source, const char *body)
+static int apply_body(const char *source, const char *body, bool expand)
 {
     struct sh_node *node = parse(source);
     int result;
 
     for (struct sh_redir *r = node->redirs; r; r = r->next)
-        if (r->kind == SH_HEREDOC)
+        if (r->kind == SH_HEREDOC) {
             r->heredoc = strdup(body);
+            r->heredoc_expand = expand;
+        }
     result = sh_redir_apply(&state, node->redirs);
     sh_node_free(node);
     return result;
+}
+
+static int apply_heredoc(const char *source, const char *body)
+{
+    return apply_body(source, body, false);
 }
 
 static bool is_open(int fd)
@@ -205,6 +212,8 @@ static void test_expansion(void)
 {
     struct sh_redir broken = {.kind = SH_OUT, .fd = 1};
     char word[] = "'open";
+    struct sh_redir_saved *saved;
+    unsigned long long before;
 
     CHECK(sh_var_set(&state, "NAME", "a b", false));
     CHECK(sh_var_set(&state, "FD", "5", false));
@@ -214,7 +223,15 @@ static void test_expansion(void)
     CHECK(apply("a >'$NAME'") == 0 && access("$NAME", F_OK) == 0);
     CHECK(apply("a >$UNSET") == 1 && apply("a >&$UNSET") == 1);
     broken.word = word;
-    CHECK(sh_redir_apply(&state, &broken) == 1);
+    CHECK(sh_redir_apply(&state, &broken) == SH_REDIR_EXPANSION);
+    CHECK(apply("a >${FILE:=c d} >&${UNSET:?no}") == SH_REDIR_EXPANSION);
+    CHECK(sh_var_find(&state, "FILE") && access("c d", F_OK) == 0);
+    CHECK(apply_body("a 5<<E", "${BODY:=text}$BODY", true) == 0 && reads(5, "texttext"));
+    CHECK(sh_var_find(&state, "BODY") != NULL);
+    CHECK(apply_body("a 5<<E", "${UNSET?}", true) == SH_REDIR_EXPANSION);
+    before = open_set();
+    CHECK(sh_redir_begin(&state, &broken, &saved) == SH_REDIR_EXPANSION && !saved);
+    CHECK(open_set() == before);
 }
 
 static bool directory_empty(const char *path)

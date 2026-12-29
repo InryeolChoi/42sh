@@ -1,10 +1,12 @@
 #include "builtins.h"
 #include "test_builtin.h"
 #include "jobs.h"
+#include "editor.h"
 #include "sh_history.h"
 
 #include <errno.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -47,6 +49,13 @@ static int exit_builtin(struct sh_state *state, char *const argv[])
     char *end;
     intmax_t value;
 
+    if (state->interactive && state->jobs && sh_jobs_have_stopped(state->jobs)
+        && !state->exit_warning) {
+        fputs("42sh: there are stopped jobs\n", stderr);
+        state->exit_warning = true;
+        return 1;
+    }
+    state->exit_warning = false;
     if (argv[1] && strcmp(argv[1], "--") == 0)
         argv++;
     if (!argv[1]) {
@@ -60,8 +69,12 @@ static int exit_builtin(struct sh_state *state, char *const argv[])
         state->exit_requested = true;
         return 2;
     }
-    if (argv[2])
-        return diagnostic("exit", "too many arguments");
+    if (argv[2]) {
+        diagnostic("exit", "too many arguments");
+        if (!state->interactive)
+            state->exit_requested = true;
+        return 1;
+    }
     state->exit_requested = true;
     return (int)(((uintmax_t)value) & UINTMAX_C(255));
 }
@@ -423,6 +436,74 @@ static int type_builtin(const struct sh_state *state, char *const argv[])
     return status;
 }
 
+static bool parse_pid(const char *text, pid_t *pid)
+{
+    char *end;
+    long value;
+
+    if (!*text)
+        return false;
+    errno = 0;
+    value = strtol(text, &end, 10);
+    if (errno || *end || value <= 0 || value > INT_MAX)
+        return false;
+    *pid = (pid_t)value;
+    return true;
+}
+
+/*
+ * Wait for one operand of wait. Zero with its *status, or the signal that told
+ * the shell to stop waiting.
+ */
+static int wait_operand(struct sh_jobs *jobs, const char *operand,
+                        const struct sh_jobs_watch *watch, int *status)
+{
+    struct sh_job *job;
+    pid_t pid;
+    int signal;
+
+    if (operand[0] == '%') {
+        if (sh_jobs_find(jobs, operand, &job) == SH_JOB_FOUND)
+            return sh_jobs_wait_job(jobs, job, watch, status);
+        diagnostic("wait", "no such job");
+        *status = 127;
+        return 0;
+    }
+    if (!parse_pid(operand, &pid)) {
+        diagnostic("wait", "invalid process id");
+        *status = 1;
+        return 0;
+    }
+    errno = 0;
+    signal = sh_jobs_wait_pid(jobs, pid, watch, status);
+    if (!signal && *status == 127 && errno == ECHILD)
+        diagnostic("wait", "not a child of this shell");
+    return signal;
+}
+
+static int wait_builtin(struct sh_state *state, char *const argv[])
+{
+    struct sh_jobs_watch watch;
+    int status = 0;
+    int signal = 0;
+
+    if (!state->jobs)
+        return 0;
+    sh_jobs_watch_begin(state->jobs, &watch);
+    /* Ctrl-C may have come just before the watch began. */
+    if (sh_editor_take_interrupt())
+        signal = SIGINT;
+    else if (!argv[1])
+        signal = sh_jobs_wait_all(state->jobs, &watch);
+    for (size_t i = 1; argv[i] && !signal; i++)
+        signal = wait_operand(state->jobs, argv[i], &watch, &status);
+    sh_jobs_watch_end(&watch);
+    if (!signal)
+        return status;
+    fputc('\n', stderr);
+    return 128 + signal;
+}
+
 static int job_lookup(struct sh_jobs *jobs, const char *name, const char *spec,
                       struct sh_job **job)
 {
@@ -495,26 +576,27 @@ static int resume_job(struct sh_state *state, bool foreground, char *const argv[
     return status;
 }
 
-/*
- * Runs the text of an fc command in the current shell. The text is not
- * history expanded and not recorded while it runs, so the shell that reads
- * commands stays the one that runs them. The flag is restored afterwards.
- */
-static int history_runner(struct sh_state *state, const char *source)
+/* Run the text of an fc command in this shell, while fc itself is running. */
+static int run_history(struct sh_state *state, const char *source)
 {
-    bool interactive = state->interactive;
-    int status;
+    const char *line = state->command_line;
+    size_t begin = state->command_begin;
+    size_t end = state->command_end;
+    bool in_place = state->exec_in_place;
 
-    state->interactive = false;
+    /* fc may be all that is left to do here, but its commands are more. */
+    state->exec_in_place = false;
     sh_eval_text(state, source);
-    state->interactive = interactive;
-    status = state->last_status;
-    return status;
+    state->exec_in_place = in_place;
+    state->command_line = line;
+    state->command_begin = begin;
+    state->command_end = end;
+    return state->last_status;
 }
 
 bool sh_is_builtin(const char *name)
 {
-    static const char *const commands[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test", "fc"};
+    static const char *const commands[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test", "wait", "fc"};
 
     for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
         if (strcmp(name, commands[i]) == 0)
@@ -543,7 +625,9 @@ int sh_run_builtin(struct sh_state *state, char *const argv[])
         return resume_job(state, strcmp(argv[0], "fg") == 0, argv);
     if (strcmp(argv[0], "test") == 0)
         return sh_test_builtin(argv);
+    if (strcmp(argv[0], "wait") == 0)
+        return wait_builtin(state, argv);
     if (strcmp(argv[0], "fc") == 0)
-        return sh_history_fc(state, argv, history_runner);
+        return sh_history_fc(state, argv, run_history);
     return unset_builtin(state, argv);
 }

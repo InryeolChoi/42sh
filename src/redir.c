@@ -1,5 +1,7 @@
 #include "redir.h"
+#include "expansion.h"
 #include "heredoc.h"
+#include "procsub.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -16,6 +18,7 @@ struct sh_redir_saved {
     int fd;
     int copy;  /* Duplicate of the original, or -1 if fd was closed. */
     int flags; /* Original descriptor flags. */
+    int moved; /* Where the process substitution at fd went, or -1. */
     struct sh_redir_saved *next;
     struct sh_redir_saved *outer;
 };
@@ -125,7 +128,7 @@ static int redir_dup(const struct sh_redir *redir, const char *operand,
         return redir_error(operand, "invalid file descriptor");
     if (!redir_fd_allowed(redir->fd))
         return redir_fd_error(redir->fd, EBADF);
-    if (redir_hidden(saved, from))
+    if (redir_hidden(saved, from) || sh_procsub_owns(from))
         return redir_error(operand, strerror(EBADF));
     if (redir_dup2(from, redir->fd) < 0)
         return redir_error(operand, strerror(errno));
@@ -177,40 +180,36 @@ static int redir_write_all(int fd, const char *text)
     return 0;
 }
 
-static int redir_write_body(const struct sh_state *state, int writer,
-                            const struct sh_redir *redir)
-{
-    char *expanded;
-    int result;
-
-    if (!redir->heredoc_expand)
-        return redir_write_all(writer, redir->heredoc);
-    expanded = sh_expand_heredoc(state, redir->heredoc);
-    if (!expanded)
-        return EINVAL;
-    result = redir_write_all(writer, expanded);
-    free(expanded);
-    return result;
-}
-
 /* A file, unlike a pipe, holds any amount of text before anyone reads it. */
-static int redir_heredoc(const struct sh_state *state,
+static int redir_heredoc(struct sh_state *state,
     const struct sh_redir *redir)
 {
-    const struct sh_var *directory = sh_var_find(state, "TMPDIR");
+    const struct sh_var *directory;
+    const char *body = redir->heredoc;
+    char *expanded = NULL;
     int reader = -1;
     int writer = -1;
     int error = ENOENT;
 
     if (!redir->heredoc)
         return redir_error("here-document", "missing body");
+    if (redir->heredoc_expand) {
+        expanded = sh_expand_heredoc(state, redir->heredoc);
+        if (!expanded)
+            return SH_REDIR_EXPANSION;
+        body = expanded;
+    }
+    directory = sh_var_find(state, "TMPDIR");
     if (directory && *directory->value)
         error = redir_temp_in(directory->value, &reader, &writer);
     if (error)
         error = redir_temp_in("/tmp", &reader, &writer);
-    if (error)
+    if (error) {
+        free(expanded);
         return redir_error("here-document", strerror(error));
-    error = redir_write_body(state, writer, redir);
+    }
+    error = redir_write_all(writer, body);
+    free(expanded);
     if (close(writer) < 0 && errno != EINTR && !error)
         error = errno;
     if (error) {
@@ -220,11 +219,30 @@ static int redir_heredoc(const struct sh_state *state,
     return redir_move(reader, redir->fd);
 }
 
-static int redir_one(const struct sh_state *state, const struct sh_redir *redir,
+/*
+ * A process substitution is a descriptor that is already open, so the
+ * command uses it as it is instead of opening a file of that name.
+ */
+static int redir_subst(const struct sh_redir *redir, const char *path, int fd,
+    bool output)
+{
+    bool wants_output = redir->kind == SH_OUT || redir->kind == SH_APPEND
+        || redir->kind == SH_DUP_OUT;
+
+    if (output != wants_output)
+        return redir_error(path, strerror(EACCES));
+    if (redir_dup2(fd, redir->fd) < 0)
+        return redir_fd_error(redir->fd, errno);
+    return 0;
+}
+
+static int redir_one(struct sh_state *state, const struct sh_redir *redir,
     const struct sh_redir_saved *saved)
 {
     bool dup = redir->kind == SH_DUP_IN || redir->kind == SH_DUP_OUT;
     char *word;
+    int fd;
+    bool output;
     int result;
 
     /* Check first, so an impossible target does not truncate a file. */
@@ -232,22 +250,27 @@ static int redir_one(const struct sh_state *state, const struct sh_redir *redir,
         return redir_fd_error(redir->fd, EBADF);
     if (redir->kind == SH_HEREDOC)
         return redir_heredoc(state, redir);
-    word = sh_expand_word(state, redir->word);
+    word = sh_expand_string(state, redir->word);
     if (!word)
-        return redir_error(redir->word, "expansion failed");
+        return SH_REDIR_EXPANSION;
+    if (sh_procsub_descriptor(word, &fd, &output)) {
+        result = redir_subst(redir, word, fd, output);
+        free(word);
+        return result;
+    }
     result = dup ? redir_dup(redir, word, saved) : redir_file(redir, word);
     free(word);
     return result;
 }
 
-static int redir_list(const struct sh_state *state,
+static int redir_list(struct sh_state *state,
     const struct sh_redir *redirs, const struct sh_redir_saved *saved)
 {
-    for (; redirs; redirs = redirs->next) {
-        if (redir_one(state, redirs, saved) != 0)
-            return 1;
-    }
-    return 0;
+    int result = 0;
+
+    for (; redirs && result == 0; redirs = redirs->next)
+        result = redir_one(state, redirs, saved);
+    return result;
 }
 
 static bool redir_targets(const struct sh_redir *redirs, int fd)
@@ -293,10 +316,16 @@ static bool relocate_hidden(const struct sh_redir *redirs)
     return true;
 }
 
-int sh_redir_apply(const struct sh_state *state, const struct sh_redir *redirs)
+int sh_redir_apply(struct sh_state *state, const struct sh_redir *redirs)
 {
+    int moved;
+
     if (!relocate_hidden(redirs))
         return 1;
+    for (const struct sh_redir *r = redirs; r; r = r->next) {
+        if (!sh_procsub_yield(redirs, r->fd, &moved))
+            return redir_fd_error(r->fd, errno);
+    }
     return redir_list(state, redirs, active_scope);
 }
 
@@ -310,6 +339,12 @@ static int redir_save(const struct sh_redir *redirs, int fd,
         return redir_fd_error(fd, ENOMEM);
     entry->fd = fd;
     entry->copy = -1;
+    if (!sh_procsub_yield(redirs, fd, &entry->moved)) {
+        int error = errno;
+
+        free(entry);
+        return redir_fd_error(fd, error);
+    }
     entry->flags = fcntl(fd, F_GETFD);
     if (entry->flags >= 0) {
         entry->copy = redir_copy(redirs, fd);
@@ -326,7 +361,7 @@ static int redir_save(const struct sh_redir *redirs, int fd,
     return 0;
 }
 
-int sh_redir_begin(const struct sh_state *state, const struct sh_redir *redirs,
+int sh_redir_begin(struct sh_state *state, const struct sh_redir *redirs,
     struct sh_redir_saved **saved)
 {
     int result = 0;
@@ -356,17 +391,22 @@ int sh_redir_end(struct sh_redir_saved *saved)
 
     if (saved && saved == active_scope)
         active_scope = saved->outer;
+    for (struct sh_redir_saved *entry = saved; entry; entry = entry->next) {
+        if (entry->copy < 0) {
+            close(entry->fd);
+        } else {
+            if (redir_dup2(entry->copy, entry->fd) < 0
+                || fcntl(entry->fd, F_SETFD, entry->flags) < 0)
+                result = 1;
+            close(entry->copy);
+        }
+    }
+    /* Now every target is free that a process substitution had to leave. */
     while (saved) {
         struct sh_redir_saved *next = saved->next;
 
-        if (saved->copy < 0) {
-            close(saved->fd);
-        } else {
-            if (redir_dup2(saved->copy, saved->fd) < 0
-                || fcntl(saved->fd, F_SETFD, saved->flags) < 0)
-                result = 1;
-            close(saved->copy);
-        }
+        if (saved->moved >= 0)
+            sh_procsub_return(saved->moved, saved->fd);
         free(saved);
         saved = next;
     }

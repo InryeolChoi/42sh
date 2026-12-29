@@ -1,8 +1,11 @@
 #include "expansion.h"
+#include "arithmetic.h"
 #include "heredoc.h"
+#include "procsub.h"
 
 #include <fnmatch.h>
 #include <glob.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <pwd.h>
 #include <stdarg.h>
@@ -38,10 +41,12 @@ struct cells {
     size_t capacity;
 };
 
-enum quoting { UNQUOTED, DOUBLE_QUOTED, HEREDOC_BODY };
+enum quoting { UNQUOTED, DOUBLE_QUOTED, HEREDOC_BODY, ARITHMETIC };
 
 /* Bounds the C stack used by ${a:-${b:-...}}. */
 #define MAX_DEPTH 500
+/* Lower, as each level of $((...)) scans all of the text inside it again. */
+#define MAX_ARITHMETIC_DEPTH 100
 
 struct expansion {
     const struct sh_state *state;
@@ -55,6 +60,10 @@ struct expansion {
 };
 
 static bool scan_text(struct expansion *ex, enum quoting quoting, bool braced);
+
+static char *expand_to_string(const struct sh_state *state,
+    struct sh_state *assignable, const char *raw, enum quoting quoting,
+    bool assignment, int *status, unsigned depth);
 
 static bool fail(const char *format, ...)
 {
@@ -177,7 +186,7 @@ static size_t parameter_length(const char *text)
 {
     size_t length = 0;
 
-    if (*text == '?')
+    if (*text == '?' || *text == '!')
         return 1;
     if (*text >= '0' && *text <= '9') {
         while (text[length] >= '0' && text[length] <= '9')
@@ -206,6 +215,14 @@ static bool read_parameter(struct expansion *ex, struct parameter *parameter)
         snprintf(parameter->status, sizeof parameter->status, "%d",
             ex->state->last_status);
         parameter->value = parameter->status;
+        return true;
+    }
+    if (strcmp(parameter->name, "!") == 0) {
+        if (ex->state->last_pid > 0) {
+            snprintf(parameter->status, sizeof parameter->status, "%ld",
+                (long)ex->state->last_pid);
+            parameter->value = parameter->status;
+        }
         return true;
     }
     var = sh_var_find(ex->state, parameter->name);
@@ -489,6 +506,154 @@ static bool skip_substitution(struct expansion *ex)
     return true;
 }
 
+/* An arithmetic expansion is "$((" and not "$( (", which is a subshell. */
+static bool at_arithmetic(const char *text)
+{
+    return text[0] == '$' && text[1] == '(' && text[2] == '(';
+}
+
+/*
+ * The ')' that closes the parenthesis at text, which is the second '(' of
+ * "$((". Quotes, backquotes and command substitutions hide their parentheses.
+ */
+static const char *closing_paren(const char *text)
+{
+    unsigned depth = 0;
+    const char *at = text;
+
+    while (*at) {
+        if (*at == '\\' && at[1]) {
+            at += 2;
+            continue;
+        }
+        if (*at == '\'') {
+            const char *end = strchr(at + 1, '\'');
+
+            if (!end)
+                return NULL;
+            at = end + 1;
+            continue;
+        }
+        if (*at == '"') {
+            at++;
+            while (*at && *at != '"') {
+                if (*at == '\\' && at[1])
+                    at++;
+                at++;
+            }
+            if (!*at)
+                return NULL;
+            at++;
+            continue;
+        }
+        if (*at == '`') {
+            const char *end = strchr(at + 1, '`');
+
+            if (!end)
+                return NULL;
+            at = end + 1;
+            continue;
+        }
+        if (*at == '$' && at[1] == '(') {
+            const char *end = sh_substitution_end(at);
+
+            if (!end)
+                return NULL;
+            at = end;
+            continue;
+        }
+        if (*at == '(') {
+            depth++;
+        } else if (*at == ')') {
+            if (depth == 0)
+                return NULL;
+            depth--;
+            if (depth == 0)
+                return at;
+        }
+        at++;
+    }
+    return NULL;
+}
+
+/*
+ * The parentheses do not pair up, so the text is a command substitution: the
+ * command is the text between the outer parenthesis and the last one.
+ */
+static bool scan_command(struct expansion *ex, const char *end,
+    enum quoting quoting)
+{
+    size_t length = (size_t)(end - ex->input) - 3;
+    char *raw = malloc(length + 4);
+    const char *pointer;
+    char *output;
+    bool ok;
+
+    if (!raw)
+        return out_of_memory();
+    memcpy(raw, "$(", 2);
+    memcpy(raw + 2, ex->input + 2, length);
+    memcpy(raw + 2 + length, ")", 2);
+    pointer = raw;
+    output = sh_capture_expansion(ex->state, &pointer, ex->status);
+    free(raw);
+    if (!output)
+        return fail("command substitution failed");
+    ok = append_value(ex, output, quoting);
+    free(output);
+    ex->input = end;
+    return ok;
+}
+
+/*
+ * The text inside "$((" and the closing "))" is expanded as if it were in
+ * double quotes, and then evaluated. The result is a decimal number.
+ */
+static bool scan_arithmetic(struct expansion *ex, enum quoting quoting)
+{
+    const char *end = sh_substitution_end(ex->input);
+    const char *close;
+    char *raw = NULL;
+    char *expression = NULL;
+    char text[32];
+    intmax_t value = 0;
+    const char *error = NULL;
+    bool ok;
+
+    if (!end)
+        return fail("unterminated arithmetic expansion");
+    if (end - ex->input < 5)
+        return fail("unterminated arithmetic expansion");
+    if (ex->depth >= MAX_ARITHMETIC_DEPTH)
+        return fail("expansion nested too deeply");
+    if (ex->skipping) {
+        ex->input = end;
+        return true;
+    }
+    /* The second parenthesis must be closed just before the last one, or
+       this is a command substitution. */
+    close = closing_paren(ex->input + 2);
+    if (!close || close != end - 2)
+        return scan_command(ex, end, quoting);
+    /* The text between "$((" and "))". */
+    raw = strndup(ex->input + 3, (size_t)(end - ex->input) - 5);
+    if (!raw)
+        return out_of_memory();
+    expression = expand_to_string(ex->state, ex->assignable, raw, ARITHMETIC,
+        false, ex->status, ex->depth);
+    free(raw);
+    if (!expression)
+        return false;
+    ok = sh_arithmetic(ex->state, ex->assignable, expression, &value, &error);
+    free(expression);
+    if (!ok)
+        return fail("arithmetic: %s", error ? error : "syntax error");
+    snprintf(text, sizeof text, "%" PRIdMAX, value);
+    ex->input = end;
+    return append(ex, text, strlen(text),
+        quoting == UNQUOTED ? RESULT : QUOTED);
+}
+
 static bool scan_substitution(struct expansion *ex, enum quoting quoting)
 {
     char *output;
@@ -504,6 +669,37 @@ static bool scan_substitution(struct expansion *ex, enum quoting quoting)
     return ok;
 }
 
+/*
+ * A process substitution in an unquoted word: <(list) or >(list). The list
+ * runs in a child, and the word becomes the path of a descriptor that the
+ * command reads from or writes to.
+ */
+static bool scan_procsub(struct expansion *ex, bool output)
+{
+    const char *end = sh_procsub_end(ex->input);
+    char *list;
+    char *path;
+    bool ok;
+
+    if (!end)
+        return fail("unterminated process substitution");
+    if (ex->skipping) {
+        ex->input = end;
+        return true;
+    }
+    list = strndup(ex->input + 2, (size_t)(end - ex->input) - 3);
+    if (!list)
+        return out_of_memory();
+    path = sh_procsub_create(ex->state, list, output);
+    free(list);
+    if (!path)
+        return fail("process substitution failed");
+    ok = append(ex, path, strlen(path), QUOTED);
+    free(path);
+    ex->input = end;
+    return ok;
+}
+
 static bool scan_dollar(struct expansion *ex, enum quoting quoting,
     enum origin origin)
 {
@@ -516,7 +712,7 @@ static bool scan_dollar(struct expansion *ex, enum quoting quoting,
         return expand_braced(ex, quoting);
     }
     /* Positional parameters do not exist yet. */
-    if (*ex->input != '?' && !name_char(*ex->input, true))
+    if (*ex->input != '?' && *ex->input != '!' && !name_char(*ex->input, true))
         return append(ex, "$", 1, origin);
     if (!read_parameter(ex, &parameter))
         return false;
@@ -591,6 +787,8 @@ static bool scan_text(struct expansion *ex, enum quoting quoting, bool braced)
             break;
         if (c == '\\') {
             ok = scan_backslash(ex, quoting, braced, origin);
+        } else if (at_arithmetic(ex->input)) {
+            ok = scan_arithmetic(ex, quoting);
         } else if (at_substitution(ex->input)) {
             ok = scan_substitution(ex, quoting);
         } else if (c == '$') {
@@ -599,6 +797,9 @@ static bool scan_text(struct expansion *ex, enum quoting quoting, bool braced)
             ok = scan_single_quotes(ex);
         } else if (c == '"' && quoting != HEREDOC_BODY) {
             ok = scan_double_quotes(ex);
+        } else if (quoting == UNQUOTED && (c == '<' || c == '>')
+            && ex->input[1] == '(') {
+            ok = scan_procsub(ex, c == '>');
         } else if (c == '~' && tilde_here) {
             ok = expand_tilde(ex, braced, origin);
         } else {
@@ -613,10 +814,11 @@ static bool scan_text(struct expansion *ex, enum quoting quoting, bool braced)
 
 static char *expand_to_string(const struct sh_state *state,
     struct sh_state *assignable, const char *raw, enum quoting quoting,
-    bool assignment, int *status)
+    bool assignment, int *status, unsigned depth)
 {
     struct expansion ex = {.state = state, .assignable = assignable,
-        .input = raw, .assignment = assignment, .status = status};
+        .input = raw, .assignment = assignment, .status = status,
+        .depth = depth};
     char *text = NULL;
 
     if (scan_text(&ex, quoting, false))
@@ -627,23 +829,24 @@ static char *expand_to_string(const struct sh_state *state,
 
 char *sh_expand_word(const struct sh_state *state, const char *raw)
 {
-    return expand_to_string(state, NULL, raw, UNQUOTED, false, NULL);
+    return expand_to_string(state, NULL, raw, UNQUOTED, false, NULL, 0);
 }
 
-char *sh_expand_heredoc(const struct sh_state *state, const char *source)
+char *sh_expand_heredoc(struct sh_state *state, const char *source)
 {
-    return expand_to_string(state, NULL, source, HEREDOC_BODY, false, NULL);
+    return expand_to_string(state, state, source, HEREDOC_BODY, false, NULL,
+        0);
 }
 
 char *sh_expand_string(struct sh_state *state, const char *raw)
 {
-    return expand_to_string(state, state, raw, UNQUOTED, false, NULL);
+    return expand_to_string(state, state, raw, UNQUOTED, false, NULL, 0);
 }
 
 char *sh_expand_assignment(struct sh_state *state, const char *raw,
     int *status)
 {
-    return expand_to_string(state, state, raw, UNQUOTED, true, status);
+    return expand_to_string(state, state, raw, UNQUOTED, true, status, 0);
 }
 
 /* Fields */
