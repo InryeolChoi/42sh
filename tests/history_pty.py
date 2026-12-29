@@ -42,7 +42,7 @@ class Session:
             signal.signal(signal.SIGINT, signal.SIG_DFL)
             os.execve(binary, [binary], env)
         self.pending = b""
-        self.until(PROMPT)
+        self.startup = self.until(PROMPT)
 
     def read(self, seconds):
         if not select.select([self.tty], [], [], max(seconds, 0))[0]:
@@ -276,6 +276,21 @@ def later_sessions():
         shell.kill()
 
 
+def device_history():
+    """HISTFILE=/dev/null starts silently and keeps history for the session only."""
+    shell = Session("/dev/null")
+    try:
+        assert b"42sh:" not in shell.startup and b"Invalid" not in shell.startup, shell.startup
+        equal(shell.run(b"echo kept for now"), ["kept for now"])
+        equal(shell.leave(), 0)
+    finally:
+        shell.kill()
+    # The check also runs without a terminal, where stderr must stay empty.
+    result = subprocess.run([binary, "-c", "echo ok"], env=environment("/dev/null"),
+                            capture_output=True, timeout=20, check=False)
+    assert result.stdout == b"ok\n" and result.stderr == b"", result
+
+
 def without_terminal():
     """Scripts neither expand nor record, and fc fails without harm."""
     for options in ({"args": [binary, "-c", "echo '!!' !!; fc -s; echo $?; fc -l"]},
@@ -293,3 +308,4 @@ with home:
         run_case(case)
     later_sessions()
     without_terminal()
+    device_history()
