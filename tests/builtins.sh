@@ -45,6 +45,13 @@ test "$out" = 5
 out=$("$shell" -c 'sleep 0 & p=$!; wait "$p"; echo $?; wait "$p"; echo $?')
 test "$out" = '0
 0'
+# Every kind of child shell waits for its own children.
+for list in '( %s )' '{ %s; } | cat' '{ %s; } & wait'; do
+    text=$(printf "$list" '/bin/sh -c "sleep 0.1; echo in; exit 3" & wait $!; echo $?')
+    test "$("$shell" -c "$text")" = 'in
+3'
+done
+test "$("$shell" -c 'sleep 0 & p=$!; (test "$!" = "$p" && echo same)')" = same
 status=0
 "$shell" -c 'wait 1' >"$work/wait-out" 2>"$work/wait-error" || status=$?
 test "$status" -eq 127

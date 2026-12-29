@@ -457,7 +457,6 @@ static int execute_subshell(struct sh_state *state, const struct sh_node *node)
             sh_jobs_init(&local, -1);
             state->jobs = &local;
             state->interactive = false;
-            state->last_pid = 0;
             _exit(execute_group(state, node));
         }
         if (pid < 0) {

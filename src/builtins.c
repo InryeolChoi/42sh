@@ -459,6 +459,7 @@ static int wait_builtin(struct sh_state *state, char *const argv[])
     if (!argv[1]) {
         if (sh_jobs_wait_all(state->jobs) < 0) {
             sh_editor_take_interrupt();
+            fputc('\n', stderr);
             return 130;
         }
         return 0;

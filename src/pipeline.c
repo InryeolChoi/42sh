@@ -89,13 +89,16 @@ static pid_t start_stage(struct sh_state *state, struct sh_jobs *jobs, struct sh
 {
     pid_t pid = fork();
     bool null_input = !foreground && !jobs->control;
+    struct sh_jobs own;
     int status;
 
     if (pid != 0)
         return pid;
     sh_jobs_child(jobs, job, foreground);
     sh_jobs_destroy(jobs);
-    state->jobs = NULL;
+    /* The stage waits for its own children only. */
+    sh_jobs_init(&own, -1);
+    state->jobs = &own;
     if (!connect_input(input, null_input)
         || (ends[1] >= 0 && dup2(ends[1], STDOUT_FILENO) < 0)) {
         perror("42sh: pipeline setup");

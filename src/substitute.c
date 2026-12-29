@@ -56,7 +56,6 @@ static void evaluate_child(struct sh_state state, const char *source, const int 
     state.interactive = false;
     state.exec_in_place = false;
     state.exit_requested = false;
-    state.last_pid = 0;
     if (!sh_eval_text(&state, source))
         state.last_status = 0;
     if (fflush(NULL) == EOF && state.last_status == 0)
