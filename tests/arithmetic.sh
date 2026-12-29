@@ -37,7 +37,10 @@ compare 'printf "<%s>" $((2--1)) $((-1-1)) $((2 - -1))'
 # Comparisons and logic
 compare 'printf "<%s>" $((2<3)) $((2<=3)) $((2>3)) $((2>=3)) $((2==2)) $((2!=2))'
 compare 'printf "<%s>" $((1&&1)) $((1&&0)) $((0||1)) $((0||0)) $((3&&4))'
-compare 'printf "<%s>" $((1?2:3)) $((0?2:3)) $((0?1/0:2)) $((1?2:1/0))'
+compare 'printf "<%s>" $((1?2:3)) $((0?2:3))'
+# Bash 3.2 divides even in the branch that is not taken.
+test "$("$shell" -c 'echo $((0?1/0:2)) $((1?2:1/0))')" = '2 2' \
+    || fail output 'division in a branch not taken'
 compare 'x=1; printf "<%s>" $((x == 1)) $((x != 1))'
 
 # Variables
