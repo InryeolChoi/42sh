@@ -29,9 +29,11 @@ static const struct rule rules[] = {
     {"eval", "", COMMANDS}, {"exec", "", COMMANDS}, {"exit", "", NONE}, {"export", "-p", VARIABLES}, {"fc", "-e -l -n -r -s", NONE},
     {"fg", "", JOBS}, {"hash", "-r", COMMANDS}, {"jobs", "-l -p", JOBS},
     {"getopts", "", VARIABLES}, {"read", "-d -r", VARIABLES}, {"readonly", "-p", VARIABLES}, {"return", "", NONE}, {"set", "-- -C -a -b -e -f -h -m -n -o -u -v -x", FILES}, {"shift", "", NONE},
-    {"test", "-b -c -d -e -eq -f -g -ge -gt -L -le -lt -ne -p -r -S -s -u -w -x -z", FILES},
+    {"test", "-b -c -d -e -eq -f -g -ge -gt -h -L -le -lt -n -ne -p -r -S -s -t -u -w -x -z", FILES},
     {"trap", "-p", SIGNALS}, {"type", "", COMMANDS}, {"unalias", "-a", ALIASES}, {"unset", "-f -v", VARIABLES},
-    {"wait", "", JOBS},
+    {"wait", "", JOBS}, {"pwd", "-L -P", NONE}, {"umask", "-S", NONE},
+    {"ulimit", "-H -S -a -c -d -f -n -s -t -v", NONE}, {":", "", FILES},
+    {"true", "", NONE}, {"false", "", NONE}, {"times", "", NONE},
 
     {"cargo", NULL, SUBCOMMANDS}, {"docker", NULL, SUBCOMMANDS}, {"env", NULL, COMMANDS},
     {"git", NULL, SUBCOMMANDS}, {"gmake", NULL, TARGETS}, {"kill", "-l -s", JOBS},

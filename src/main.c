@@ -1,4 +1,5 @@
 #include "shell.h"
+#include "builtins.h"
 #include "alias.h"
 #include "completion.h"
 #include "editor.h"
@@ -46,6 +47,11 @@ int main(int argc, char **argv, char **envp)
     }
     if (!sh_state_init(&state, envp)) {
         fputs("42sh: cannot initialize variables\n", stderr);
+        return 1;
+    }
+    if (!sh_init_pwd(&state)) {
+        fputs("42sh: cannot initialize variables\n", stderr);
+        sh_state_destroy(&state);
         return 1;
     }
     if (first < argc) {

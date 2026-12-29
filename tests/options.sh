@@ -158,6 +158,8 @@ check_trace 'set -x; x=1 y=2 true' '+ x=1
 + true'
 check_trace 'set -x; f() { true a; }; f b' '+ f b
 + true a'
+check 'v=1 :; w=2 times >o; u=3 true; echo $v $w $u' '1 2'
+check ': >/none/x; echo no' 'status 1'
 # Either side can be first.
 check '{ set -x; echo a | cat; } 2>&1 | LC_ALL=C sort' '+ cat
 + echo a

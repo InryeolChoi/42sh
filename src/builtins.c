@@ -13,6 +13,7 @@
 #include "function.h"
 #include "input_builtins.h"
 #include "sh_history.h"
+#include "sysbuiltins.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -125,6 +126,23 @@ static char *logical_current(const struct sh_state *state)
     return current_directory();
 }
 
+/* Returns false only when memory runs out. If the current directory cannot
+   be determined (for example, it was removed), PWD is left unset and the
+   shell carries on. */
+bool sh_init_pwd(struct sh_state *state)
+{
+    char *path;
+    bool ok;
+
+    errno = 0;
+    path = logical_current(state);
+    if (!path)
+        return errno != ENOMEM;
+    ok = sh_var_set(state, "PWD", path, true);
+    free(path);
+    return ok;
+}
+
 static char *join_path(const char *prefix, size_t length, const char *suffix)
 {
     size_t suffix_length = strlen(suffix);
@@ -234,6 +252,36 @@ static char *change_directory(const struct sh_state *state, const char *old_path
         search = colon ? colon + 1 : NULL;
     }
     return cd_attempt(old_path, target, physical);
+}
+
+static int pwd_builtin(const struct sh_state *state, char *const argv[])
+{
+    bool physical = false;
+    size_t i = 1;
+    char *path;
+    int status = 0;
+
+    while (argv[i] && argv[i][0] == '-' && argv[i][1]) {
+        if (strcmp(argv[i], "--") == 0) {
+            i++;
+            break;
+        }
+        for (size_t j = 1; argv[i][j]; j++) {
+            if (argv[i][j] != 'L' && argv[i][j] != 'P') {
+                diagnostic("pwd", "usage: pwd [-LP]");
+                return 2;
+            }
+            physical = argv[i][j] == 'P';
+        }
+        i++;
+    }
+    path = physical ? current_directory() : logical_current(state);
+    if (!path)
+        return diagnostic("pwd", strerror(errno));
+    if (dprintf(STDOUT_FILENO, "%s\n", path) < 0)
+        status = 1;
+    free(path);
+    return status;
 }
 
 static int cd_builtin(struct sh_state *state, char *const argv[])
@@ -562,13 +610,13 @@ static int resume_job(struct sh_state *state, bool foreground, char *const argv[
         if (foreground) {
             if (argv[first] && argv[first + 1])
                 return diagnostic(name, "too many operands");
-            dprintf(STDERR_FILENO, "%s", job->command);
+            dprintf(STDERR_FILENO, "%s\n", job->command);
             return sh_job_foreground(state->jobs, job, true);
         }
         if (sh_job_background(state->jobs, job, true) != 0)
             status = 1;
         else
-            dprintf(STDERR_FILENO, "[%d] %s", job->id, job->command);
+            dprintf(STDERR_FILENO, "[%d] %s\n", job->id, job->command);
     } while (argv[first] && argv[++first]);
     return status;
 }
@@ -593,7 +641,7 @@ static int run_history(struct sh_state *state, const char *source)
 
 const char *const *sh_builtin_names(void)
 {
-    static const char *const names[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test", "wait", "fc", "alias", "unalias", "hash", "break", "continue", "return", "shift", "read", "getopts", ".", "command", "eval", "exec", "readonly", "trap", "kill", NULL};
+    static const char *const names[] = {":", "cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test", "wait", "fc", "alias", "unalias", "hash", "break", "continue", "return", "shift", "read", "getopts", ".", "command", "eval", "exec", "readonly", "trap", "kill", "pwd", "true", "false", "umask", "times", "ulimit", NULL};
 
     return names;
 }
@@ -609,6 +657,18 @@ bool sh_is_builtin(const char *name)
 
 int sh_run_builtin(struct sh_state *state, char *const argv[])
 {
+    if (strcmp(argv[0], ":") == 0 || strcmp(argv[0], "true") == 0)
+        return 0;
+    if (strcmp(argv[0], "false") == 0)
+        return 1;
+    if (strcmp(argv[0], "pwd") == 0)
+        return pwd_builtin(state, argv);
+    if (strcmp(argv[0], "umask") == 0)
+        return sh_umask_builtin(argv);
+    if (strcmp(argv[0], "ulimit") == 0)
+        return sh_ulimit_builtin(argv);
+    if (strcmp(argv[0], "times") == 0)
+        return sh_times_builtin(argv);
     if (strcmp(argv[0], "cd") == 0)
         return cd_builtin(state, argv);
     if (strcmp(argv[0], "echo") == 0)

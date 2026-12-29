@@ -183,6 +183,12 @@ static void test_limits(void)
     check(sh_history_init(&state), "invalid size", "");
     check(history_max_entries == 500, "default size", "");
     sh_var_unset(&state, "HISTSIZE");
+    /* /dev/null is a device, not a file: history is kept for the session only. */
+    set("HISTFILE", "/dev/null");
+    check(sh_history_init(&state), "a character device is not a file", "");
+    sh_history_add("not kept");
+    check(history_length == 1 && sh_history_persist(), "a character device is not written", "");
+    sh_var_unset(&state, "HISTFILE");
 }
 
 static void test_bad_files(void)

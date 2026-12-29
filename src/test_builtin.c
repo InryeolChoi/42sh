@@ -3,12 +3,26 @@
 #include <ctype.h>
 #include <errno.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+static bool read_integer(const char *text, intmax_t *value)
+{
+    char *end;
+
+    errno = 0;
+    *value = strtoimax(text, &end, 10);
+    if (end == text || errno == ERANGE)
+        return false;
+    while (isspace((unsigned char)*end))
+        end++;
+    return *end == '\0';
+}
 
 static int unary_file(char op, const char *operand)
 {
@@ -20,7 +34,7 @@ static int unary_file(char op, const char *operand)
         return access(operand, W_OK) != 0;
     if (op == 'x')
         return access(operand, X_OK) != 0;
-    if (op == 'L')
+    if (op == 'L' || op == 'h')
         return lstat(operand, &info) != 0 || !S_ISLNK(info.st_mode);
     if (stat(operand, &info) != 0)
         return 1;
@@ -41,24 +55,20 @@ static int unary_file(char op, const char *operand)
 
 static int unary(const char *op, const char *operand)
 {
-    if (op[0] != '-' || !op[1] || op[2] || !strchr("bcdefgLprSsuwxz", op[1]))
+    intmax_t fd;
+
+    if (op[0] != '-' || !op[1] || op[2] || !strchr("bcdefghLnprSstuwxz", op[1]))
         return 2;
     if (op[1] == 'z')
         return *operand != '\0';
+    if (op[1] == 'n')
+        return *operand == '\0';
+    if (op[1] == 't') {
+        if (!read_integer(operand, &fd))
+            return 2;
+        return fd < 0 || fd > INT_MAX || !isatty((int)fd);
+    }
     return unary_file(op[1], operand);
-}
-
-static bool read_integer(const char *text, intmax_t *value)
-{
-    char *end;
-
-    errno = 0;
-    *value = strtoimax(text, &end, 10);
-    if (end == text || errno == ERANGE)
-        return false;
-    while (isspace((unsigned char)*end))
-        end++;
-    return *end == '\0';
 }
 
 static int binary(const char *left, const char *op, const char *right)
