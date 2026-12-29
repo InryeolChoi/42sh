@@ -76,6 +76,8 @@ static int binary(const char *left, const char *op, const char *right)
         return a != b;
     if (strcmp(op, "-ne") == 0)
         return a == b;
+    if (strcmp(op, "-gt") == 0)
+        return a <= b;
     if (strcmp(op, "-ge") == 0)
         return a < b;
     if (strcmp(op, "-lt") == 0)
@@ -87,7 +89,9 @@ static int binary(const char *left, const char *op, const char *right)
 
 static bool binary_operator(const char *op)
 {
-    static const char *const operators[] = {"=", "!=", "-eq", "-ne", "-ge", "-lt", "-le"};
+    static const char *const operators[] = {
+        "=", "!=", "-eq", "-ne", "-gt", "-ge", "-lt", "-le",
+    };
 
     for (size_t i = 0; i < sizeof(operators) / sizeof(operators[0]); i++) {
         if (strcmp(operators[i], op) == 0)

@@ -632,6 +632,18 @@ static void describe_interruption(const struct sh_job *job)
         fprintf(stderr, "%s\n", strsignal(WTERMSIG(process->status)));
 }
 
+/* The signal if the user has interrupted or stopped the job, or 0. */
+static int interruption(const struct sh_job *job)
+{
+    const struct sh_process *process = deciding(job);
+
+    if (!process || process->lost)
+        return 0;
+    if (process->state == SH_JOB_STOPPED)
+        return WSTOPSIG(process->status);
+    return WIFSIGNALED(process->status) && WTERMSIG(process->status) == SIGINT ? SIGINT : 0;
+}
+
 int sh_job_foreground(struct sh_jobs *jobs, struct sh_job *job, bool resume)
 {
     int options = job->grouped ? WUNTRACED : 0;
@@ -664,6 +676,7 @@ int sh_job_foreground(struct sh_jobs *jobs, struct sh_job *job, bool resume)
     if (job->grouped) {
         reclaim_terminal(jobs, job);
         describe_interruption(job);
+        jobs->interruption = interruption(job);
     }
     status = sh_job_status(job);
     if (sh_job_state(job) == SH_JOB_DONE)
