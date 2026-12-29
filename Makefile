@@ -58,6 +58,7 @@ test-fds: $(NAME)
 test-pty: $(NAME)
 	python3 tests/editor_pty.py ./$(NAME)
 	python3 tests/jobs_pty.py ./$(NAME)
+	python3 tests/idle_jobs_pty.py ./$(NAME)
 
 sanitize:
 	$(MAKE) BUILD_DIR=build/sanitize NAME=build/sanitize/42sh CFLAGS="-std=c11 -Wall -Wextra -Werror -Wpedantic -g -O1 -fsanitize=address,undefined" LDFLAGS="-fsanitize=address,undefined" test
