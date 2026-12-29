@@ -61,7 +61,7 @@ struct words {
 
 struct place {
     enum subject subject;
-    size_t begin;  /* Of the word or of the name of the variable. */
+    size_t begin;  /* Of the word, or its last part, or of the name of the variable. */
     char quote;    /* The one that is open at the cursor, or 0. */
     bool command;  /* The word names a command. */
     bool braced;
@@ -397,15 +397,18 @@ static bool add_home(struct sh_text *out, const char **word)
 /*
  * Remove the quotes from a word and replace its variables. False if it has other
  * expansions, which must not be run for a completion. The text after the last
- * unquoted separator is what counts; cut receives where that begins in the result.
+ * unquoted separator is what counts; cut receives where that begins in the result,
+ * and part, unless null, where in the word.
  */
 static bool interpret(const char *word, const char *separators, struct sh_text *out,
-    size_t *cut)
+    size_t *cut, const char **part)
 {
     char quote = 0;
     bool start = true;
 
     *cut = 0;
+    if (part)
+        *part = word;
     while (*word) {
         char c = *word;
 
@@ -446,6 +449,8 @@ static bool interpret(const char *word, const char *separators, struct sh_text *
             sh_text_append(out, &c, 1);
             if (!quote && strchr(separators, c)) {
                 *cut = out->length;
+                if (part)
+                    *part = word;
                 start = true;
             }
         }
@@ -597,6 +602,40 @@ static bool insert(const char *data, size_t length, char quote)
     return !text.failed;
 }
 
+/*
+ * Quote each "!" that is typed in the word from begin on: it belongs to a name,
+ * and the history would take it for an event. Earlier lines are through with that.
+ */
+static void quote_typed(const char *text, size_t begin)
+{
+    size_t line = strlen(earlier);
+    int left = rl_point;
+    char quote = 0;
+
+    for (size_t i = begin; text[i]; i++) {
+        char c = text[i];
+
+        if (c == '\\' && quote != '\'') {
+            if (!text[++i])
+                break;
+        } else if (c == quote) {
+            quote = 0;
+        } else if (!quote && (c == '\'' || c == '"')) {
+            quote = c;
+        } else if (c == '!' && quote != '\'' && i >= line) {
+            /* What is behind it stays as long as it is. */
+            int behind = left - (int)(i - line);
+
+            rl_point -= behind;
+            rl_insert_text(quote ? "\"'" : "\\");
+            rl_point++;
+            if (quote)
+                rl_insert_text("'\"");
+            rl_point += behind - 1;
+        }
+    }
+}
+
 static void show(struct sh_candidates *list)
 {
     int point = rl_point;
@@ -656,7 +695,7 @@ static char *word_value(const char *text, struct word word)
     if (word.length == 0)
         return NULL;
     copy = strndup(text + word.begin, word.length);
-    if (!copy || !interpret(copy, "", &value, &cut)) {
+    if (!copy || !interpret(copy, "", &value, &cut, NULL)) {
         free(value.data);
         value.data = NULL;
     }
@@ -724,7 +763,10 @@ static void add_kind(struct sh_candidates *list, enum sh_argument_kind kind,
     }
 }
 
-/* Collect the candidates. Returns the part of them that is typed already. */
+/*
+ * Collect the candidates. Returns the part of them that is typed already, and in
+ * place where in the text the word that they stand for begins.
+ */
 static char *collect(const char *text, struct place *place, struct sh_candidates *list)
 {
     const char *word = text + place->begin;
@@ -732,6 +774,7 @@ static char *collect(const char *text, struct place *place, struct sh_candidates
     enum sh_argument_kind kind = SH_ARGUMENT_FILE;
     struct sh_text value = {0};
     const char *slash = NULL;
+    const char *part;
     size_t cut;
     char *typed;
 
@@ -748,7 +791,7 @@ static char *collect(const char *text, struct place *place, struct sh_candidates
     } else if (place->command) {
         kind = SH_ARGUMENT_COMMAND;
     }
-    if (!interpret(word, separators, &value, &cut)) {
+    if (!interpret(word, separators, &value, &cut, &part)) {
         free(value.data);
         return NULL;
     }
@@ -759,7 +802,7 @@ static char *collect(const char *text, struct place *place, struct sh_candidates
     if (list->count == 0 && kind == SH_ARGUMENT_FILE && !*separators) {
         free(value.data);
         value = (struct sh_text){0};
-        if (!interpret(word, "=", &value, &cut)) {
+        if (!interpret(word, "=", &value, &cut, &part)) {
             free(value.data);
             return NULL;
         }
@@ -769,6 +812,7 @@ static char *collect(const char *text, struct place *place, struct sh_candidates
     if (kind != SH_ARGUMENT_LISTED)
         slash = strrchr(value.data + cut, '/');
     typed = strdup(slash ? slash + 1 : value.data + cut);
+    place->begin = (size_t)(part - text);
     free(value.data);
     return typed;
 }
@@ -798,8 +842,8 @@ static int complete(bool only_show)
         if (place.subject != NOTHING)
             typed = collect(text.data, &place, &list);
     }
-    free(text.data);
     if (!typed || list.failed || list.count == 0) {
+        free(text.data);
         free(typed);
         sh_candidates_free(&list);
         return rl_ding();
@@ -810,6 +854,8 @@ static int complete(bool only_show)
         size_t common = sh_candidates_common(&list);
 
         rl_begin_undo_group();
+        if (place.subject == WORD)
+            quote_typed(text.data, place.begin);
         if (common > known)
             inserted = insert(list.words[0] + known, common - known, place.quote);
         if (list.count == 1 && !goes_on(list.words[0])) {
@@ -829,6 +875,7 @@ static int complete(bool only_show)
         show(&list);
     else if (list.count > 1)
         rl_ding();
+    free(text.data);
     free(typed);
     sh_candidates_free(&list);
     return 0;
