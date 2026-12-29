@@ -2,6 +2,7 @@
 #include "heredoc.h"
 #include "editor.h"
 #include "jobs.h"
+#include "sh_history.h"
 
 #include <signal.h>
 #include <stdint.h>
@@ -47,8 +48,12 @@ static enum sh_parse_result process(struct sh_state *state, const char *source,
     if (result == SH_PARSE_OK && root) {
         *handled = true;
         state->command_line = source;
+        if (state->interactive)
+            sh_history_add(source);
         sh_execute(state, root);
         state->command_line = NULL;
+    } else if (result == SH_PARSE_SYNTAX && state->interactive) {
+        sh_history_add(source);
     }
     if (result != SH_PARSE_INCOMPLETE)
         sh_heredocs_destroy(docs);
@@ -105,6 +110,7 @@ bool sh_eval_stream(struct sh_state *state, FILE *input)
     enum sh_parse_result result = SH_PARSE_OK;
 
     while (!state->exit_requested) {
+        char *expanded = NULL;
         ssize_t len;
 
         if (state->jobs) {
@@ -125,7 +131,41 @@ bool sh_eval_stream(struct sh_state *state, FILE *input)
         }
         if (len < 0)
             break;
-        if (!append_input(&source, &used, line, (size_t)len)) {
+        if (state->interactive && !docs.count) {
+            enum sh_history_result expansion =
+                sh_history_expand(used ? source : NULL, line, &expanded);
+
+            switch (expansion) {
+            case SH_HISTORY_ERROR:
+                /* The command is dropped whole. */
+                free(expanded);
+                sh_heredocs_destroy(&docs);
+                used = 0;
+                state->last_status = 1;
+                handled = true;
+                continue;
+            case SH_HISTORY_PRINT_ONLY:
+                /* The expansion is shown and recorded, but not run. */
+                fputs(expanded, stderr);
+                sh_history_add(expanded);
+                free(expanded);
+                sh_heredocs_destroy(&docs);
+                used = 0;
+                handled = true;
+                continue;
+            case SH_HISTORY_EXPANDED:
+                fputs(expanded, stderr);
+                break;
+            case SH_HISTORY_UNCHANGED:
+                break;
+            }
+            if (!append_input(&source, &used, expanded, strlen(expanded))) {
+                free(expanded);
+                result = SH_PARSE_NOMEM;
+                break;
+            }
+            free(expanded);
+        } else if (!append_input(&source, &used, line, (size_t)len)) {
             result = SH_PARSE_NOMEM;
             break;
         }

@@ -1,6 +1,7 @@
 #include "shell.h"
 #include "editor.h"
 #include "jobs.h"
+#include "sh_history.h"
 
 #include <signal.h>
 #include <string.h>
@@ -35,6 +36,7 @@ int main(int argc, char **argv, char **envp)
         sigemptyset(&quit.sa_mask);
         sigaction(SIGINT, &interrupt, NULL);
         sigaction(SIGQUIT, &quit, NULL);
+        sh_history_init(&state);
     }
     if (argc == 3) {
         sh_eval_text(&state, argv[2]);
@@ -48,6 +50,10 @@ int main(int argc, char **argv, char **envp)
         sh_eval_stream(&state, stdin);
     }
     status = state.last_status;
+    if (state.interactive) {
+        sh_history_persist();
+        sh_history_destroy();
+    }
     sh_jobs_reap(&jobs);
     sh_jobs_destroy(&jobs);
     sh_state_destroy(&state);

@@ -1,6 +1,7 @@
 #include "builtins.h"
 #include "test_builtin.h"
 #include "jobs.h"
+#include "sh_history.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -494,9 +495,26 @@ static int resume_job(struct sh_state *state, bool foreground, char *const argv[
     return status;
 }
 
+/*
+ * Runs the text of an fc command in the current shell. The text is not
+ * history expanded and not recorded while it runs, so the shell that reads
+ * commands stays the one that runs them. The flag is restored afterwards.
+ */
+static int history_runner(struct sh_state *state, const char *source)
+{
+    bool interactive = state->interactive;
+    int status;
+
+    state->interactive = false;
+    sh_eval_text(state, source);
+    state->interactive = interactive;
+    status = state->last_status;
+    return status;
+}
+
 bool sh_is_builtin(const char *name)
 {
-    static const char *const commands[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test"};
+    static const char *const commands[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test", "fc"};
 
     for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
         if (strcmp(name, commands[i]) == 0)
@@ -525,5 +543,7 @@ int sh_run_builtin(struct sh_state *state, char *const argv[])
         return resume_job(state, strcmp(argv[0], "fg") == 0, argv);
     if (strcmp(argv[0], "test") == 0)
         return sh_test_builtin(argv);
+    if (strcmp(argv[0], "fc") == 0)
+        return sh_history_fc(state, argv, history_runner);
     return unset_builtin(state, argv);
 }
