@@ -104,7 +104,7 @@ static bool is_compound(const struct sh_node *node)
 
 static pid_t start_stage(struct sh_state *state, struct sh_jobs *jobs, struct sh_job *job,
                         const struct sh_node *stage, int input, const int ends[2],
-                        bool foreground)
+                        bool foreground, const struct sh_node *const *items)
 {
     bool null_input = !foreground && !jobs->control;
     sigset_t before;
@@ -139,6 +139,7 @@ static pid_t start_stage(struct sh_state *state, struct sh_jobs *jobs, struct sh
     status = sh_trap_run_exit(state, sh_execute(state, stage));
     if (fflush(NULL) == EOF && !status)
         status = 1;
+    free((void *)items);
     _exit(status);
 }
 
@@ -170,7 +171,7 @@ static void start_stages(struct sh_state *state, struct sh_jobs *jobs, struct sh
             perror("42sh: pipe");
             break;
         }
-        pid = start_stage(state, jobs, job, items[i], previous, ends, foreground);
+        pid = start_stage(state, jobs, job, items[i], previous, ends, foreground, items);
         previous = close_if_open(previous);
         close_if_open(ends[1]);
         if (pid < 0) {
