@@ -630,9 +630,9 @@ char *sh_expand_word(const struct sh_state *state, const char *raw)
     return expand_to_string(state, NULL, raw, UNQUOTED, false, NULL);
 }
 
-char *sh_expand_heredoc(const struct sh_state *state, const char *source)
+char *sh_expand_heredoc(struct sh_state *state, const char *source)
 {
-    return expand_to_string(state, NULL, source, HEREDOC_BODY, false, NULL);
+    return expand_to_string(state, state, source, HEREDOC_BODY, false, NULL);
 }
 
 char *sh_expand_string(struct sh_state *state, const char *raw)

@@ -11,8 +11,9 @@
  * noninteractive shell exit; both are up to the caller. Variables assigned by
  * ${name:=word} before the failure stay assigned.
  *
- * sh_expand_word and sh_expand_heredoc do the same as sh_expand_string for a
- * read-only state: there, a ${name:=word} that has to assign fails.
+ * sh_expand_heredoc does the same as sh_expand_string for the body of a
+ * here-document. sh_expand_word is sh_expand_string for a read-only state:
+ * there, a ${name:=word} that has to assign fails.
  *
  * Command substitutions run in a child, so they never change the state. Where
  * there is a status argument, it receives the status of the last one unless it
