@@ -341,8 +341,8 @@ static bool expand_words(struct sh_state *state, const struct sh_node *node,
 static bool special_builtin(const char *name)
 {
     static const char *const names[] = {
-        ".", "break", "continue", "eval", "exec", "exit", "export", "readonly", "return",
-        "set", "shift", "trap", "unset",
+        ":", ".", "break", "continue", "eval", "exec", "exit", "export", "readonly", "return",
+        "set", "shift", "times", "trap", "unset",
     };
 
     for (size_t i = 0; i < sizeof names / sizeof *names; i++) {

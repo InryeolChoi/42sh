@@ -17,5 +17,6 @@ bool sh_print_quoted(const char *value);
 
 /* All but exec, which has to do with the redirections. */
 int sh_run_builtin(struct sh_state *state, char *const argv[]);
+bool sh_init_pwd(struct sh_state *state);
 
 #endif
