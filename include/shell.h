@@ -74,6 +74,8 @@ struct sh_state {
 };
 
 enum sh_parse_result sh_lex(const char *source, struct sh_tokens *out, size_t *error);
+/* Only the first token. The caller frees its text. */
+enum sh_parse_result sh_lex_token(const char *source, struct sh_token *token);
 void sh_tokens_free(struct sh_tokens *tokens);
 enum sh_parse_result sh_parse(const struct sh_tokens *tokens, struct sh_node **out, size_t *error);
 void sh_node_free(struct sh_node *node);

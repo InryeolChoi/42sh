@@ -1,5 +1,7 @@
 #include "shell.h"
+#include "alias.h"
 #include "editor.h"
+#include "hash.h"
 #include "jobs.h"
 #include "sh_history.h"
 
@@ -56,6 +58,8 @@ int main(int argc, char **argv, char **envp)
     }
     sh_jobs_reap(&jobs);
     sh_jobs_destroy(&jobs);
+    sh_alias_destroy();
+    sh_hash_destroy();
     sh_state_destroy(&state);
     return status;
 }

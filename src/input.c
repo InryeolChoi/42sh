@@ -1,17 +1,20 @@
 #include "shell.h"
+#include "alias.h"
 #include "heredoc.h"
 #include "editor.h"
 #include "jobs.h"
 #include "sh_history.h"
 
+#include <errno.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-static enum sh_parse_result process(struct sh_state *state, const char *source,
-                                    size_t *error, FILE *input, struct sh_heredocs *docs,
+/* source is what was typed after alias expansion. */
+static enum sh_parse_result process_text(struct sh_state *state, const char *source,
+                                    const char *typed, size_t *error, FILE *input, struct sh_heredocs *docs,
                                     bool editing, bool *handled)
 {
     struct sh_tokens tokens = {0};
@@ -48,7 +51,7 @@ static enum sh_parse_result process(struct sh_state *state, const char *source,
         result = sh_attach_heredocs(root, docs);
     /* One with an error can be corrected; the module skips blank ones. */
     if (editing && (result == SH_PARSE_OK || result == SH_PARSE_SYNTAX))
-        sh_history_add(source);
+        sh_history_add(typed);
     if (result == SH_PARSE_OK && root) {
         *handled = true;
         state->command_line = source;
@@ -59,6 +62,28 @@ static enum sh_parse_result process(struct sh_state *state, const char *source,
         sh_heredocs_destroy(docs);
     sh_node_free(root);
     sh_tokens_free(&tokens);
+    return result;
+}
+
+static enum sh_parse_result process(struct sh_state *state, const char *typed,
+                                    size_t *error, FILE *input, struct sh_heredocs *docs,
+                                    bool editing, bool *handled)
+{
+    enum sh_parse_result result;
+    char *expanded;
+
+    if (!sh_alias_expand(typed, &expanded)) {
+        if (errno != E2BIG)
+            return SH_PARSE_NOMEM;
+        fputs("42sh: alias expansion is too long\n", stderr);
+        sh_heredocs_destroy(docs);
+        state->last_status = 1;
+        *handled = true;
+        return SH_PARSE_OK;
+    }
+    result = process_text(state, expanded ? expanded : typed, typed, error, input, docs,
+                          editing, handled);
+    free(expanded);
     return result;
 }
 

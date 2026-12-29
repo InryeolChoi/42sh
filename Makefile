@@ -10,7 +10,7 @@ endif
 endif
 LDLIBS += -lreadline
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror -Wpedantic -O2
-SOURCES = src/main.c src/vars.c src/lexer.c src/parser.c src/expand.c src/arithmetic.c src/exec.c src/pipeline.c src/redir.c src/heredoc.c src/editor.c src/builtins.c src/jobs.c src/test_builtin.c src/input.c src/substitute.c src/procsub.c src/history.c
+SOURCES = src/main.c src/vars.c src/lexer.c src/parser.c src/expand.c src/arithmetic.c src/exec.c src/pipeline.c src/redir.c src/heredoc.c src/editor.c src/builtins.c src/jobs.c src/test_builtin.c src/input.c src/substitute.c src/procsub.c src/history.c src/alias.c src/hash.c
 OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
 
 .PHONY: all clean fclean re test test-fds test-pty sanitize
@@ -43,8 +43,8 @@ $(BUILD_DIR)/test-history: tests/history.c $(BUILD_DIR)/history.o $(BUILD_DIR)/v
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/history.c $(BUILD_DIR)/history.o $(BUILD_DIR)/vars.o $(READLINE_LDFLAGS) $(LDLIBS)
 
 # The test includes src/expand.c to count and fail its allocations.
-$(BUILD_DIR)/test-expansion: tests/expansion.c src/expand.c include/expansion.h include/heredoc.h include/procsub.h include/shell.h $(BUILD_DIR)/vars.o $(BUILD_DIR)/lexer.o $(BUILD_DIR)/arithmetic.o $(BUILD_DIR)/procsub.o $(BUILD_DIR)/jobs.o $(BUILD_DIR)/heredoc.o
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/expansion.c $(BUILD_DIR)/vars.o $(BUILD_DIR)/lexer.o $(BUILD_DIR)/arithmetic.o $(BUILD_DIR)/procsub.o $(BUILD_DIR)/jobs.o $(BUILD_DIR)/heredoc.o
+$(BUILD_DIR)/test-expansion: tests/expansion.c src/expand.c include/expansion.h include/heredoc.h include/procsub.h include/shell.h $(BUILD_DIR)/vars.o $(BUILD_DIR)/lexer.o $(BUILD_DIR)/arithmetic.o $(BUILD_DIR)/alias.o $(BUILD_DIR)/procsub.o $(BUILD_DIR)/jobs.o $(BUILD_DIR)/heredoc.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/expansion.c $(BUILD_DIR)/vars.o $(BUILD_DIR)/lexer.o $(BUILD_DIR)/arithmetic.o $(BUILD_DIR)/alias.o $(BUILD_DIR)/procsub.o $(BUILD_DIR)/jobs.o $(BUILD_DIR)/heredoc.o
 
 $(BUILD_DIR)/test-arithmetic: tests/arithmetic.c include/arithmetic.h include/shell.h $(BUILD_DIR)/vars.o $(BUILD_DIR)/arithmetic.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/arithmetic.c $(BUILD_DIR)/vars.o $(BUILD_DIR)/arithmetic.o
@@ -65,6 +65,8 @@ test: $(NAME) $(BUILD_DIR)/test-vars $(BUILD_DIR)/test-syntax $(BUILD_DIR)/test-
 	sh tests/test_builtin.sh ./$(NAME)
 	sh tests/groups.sh ./$(NAME)
 	sh tests/procsub.sh ./$(NAME)
+	sh tests/alias.sh ./$(NAME)
+	sh tests/hash.sh ./$(NAME)
 	$(BUILD_DIR)/test-jobs
 	./$(BUILD_DIR)/test-history $(BUILD_DIR)/history-fixture
 
@@ -80,6 +82,7 @@ test-pty: $(NAME)
 	python3 tests/wait_pty.py ./$(NAME)
 	python3 tests/heredoc_pty.py ./$(NAME)
 	python3 tests/history_pty.py ./$(NAME)
+	python3 tests/alias_pty.py ./$(NAME)
 
 sanitize:
 	$(MAKE) BUILD_DIR=build/sanitize NAME=build/sanitize/42sh CFLAGS="-std=c11 -Wall -Wextra -Werror -Wpedantic -g -O1 -fsanitize=address,undefined" LDFLAGS="-fsanitize=address,undefined" test

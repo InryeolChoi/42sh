@@ -1,6 +1,7 @@
 #include "shell.h"
 #include "builtins.h"
 #include "expansion.h"
+#include "hash.h"
 #include "pipeline.h"
 #include "jobs.h"
 #include "procsub.h"
@@ -103,15 +104,29 @@ static int try_path(const struct sh_state *state, char **argv, char **envp)
 }
 
 static int execute_external(const struct sh_state *state, struct sh_state *redir_state,
-                            char **argv, char **env, const struct sh_redir *redirs)
+                            char **argv, char **env, const struct sh_redir *redirs,
+                            const char *known)
 {
-    int error;
+    int error = ENOENT;
 
     if (sh_redir_apply(redir_state, redirs) != 0)
         return 1;
-    error = try_path(state, argv, env);
+    if (known)
+        error = execute_path(known, argv, env);
+    if (error == ENOENT || error == ENOTDIR || error == EACCES)
+        error = try_path(state, argv, env);
     dprintf(STDERR_FILENO, "42sh: %s: %s\n", argv[0], strerror(error));
     return error == ENOENT || error == ENOTDIR ? 127 : 126;
+}
+
+static bool same_path(const struct sh_state *a, const struct sh_state *b)
+{
+    const struct sh_var *first = sh_var_find(a, "PATH");
+    const struct sh_var *second = sh_var_find(b, "PATH");
+
+    if (!first || !first->has_value || !second || !second->has_value)
+        return (first && first->has_value) == (second && second->has_value);
+    return strcmp(first->value, second->value) == 0;
 }
 
 /*
@@ -122,6 +137,9 @@ static int run_external(const struct sh_state *state, struct sh_state *redir_sta
                         char **argv, const struct sh_redir *redirs)
 {
     char **env = sh_env_build(state);
+    /* Found before the fork, or it could not be remembered. The table is for the
+       PATH of the shell, not for one that was set for this command. */
+    const char *known = same_path(state, redir_state) ? sh_hash_use(redir_state, argv[0]) : NULL;
     struct sh_jobs local;
     struct sh_jobs *jobs = state->jobs;
     struct sh_job *job;
@@ -132,7 +150,7 @@ static int run_external(const struct sh_state *state, struct sh_state *redir_sta
     if (!env)
         return 1;
     if (state->exec_in_place) {
-        status = execute_external(state, redir_state, argv, env, redirs);
+        status = execute_external(state, redir_state, argv, env, redirs, known);
         sh_env_free(env);
         return status;
     }
@@ -147,7 +165,7 @@ static int run_external(const struct sh_state *state, struct sh_state *redir_sta
         pid = fork();
         if (pid == 0) {
             sh_jobs_child(jobs, job, true);
-            _exit(execute_external(state, redir_state, argv, env, redirs));
+            _exit(execute_external(state, redir_state, argv, env, redirs, known));
         }
         if (pid < 0) {
             perror("42sh: fork");
