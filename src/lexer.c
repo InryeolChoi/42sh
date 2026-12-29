@@ -149,6 +149,15 @@ static bool lex_is_delimiter(char c)
     return c == '\0' || strchr(" \t\n;&|<>()", c) != NULL;
 }
 
+/*
+ * Does a '<' or '>' at this place open a process substitution? The word then
+ * holds the whole of it, as in Bash.
+ */
+static bool lex_procsub(const struct lexer *lx, char c)
+{
+    return (c == '<' || c == '>') && lx->source[lx->pos + 1] == '(';
+}
+
 static enum sh_parse_result lex_take_word(struct lexer *lx, bool stop_at_close)
 {
     enum sh_parse_result result = SH_PARSE_OK;
@@ -170,7 +179,7 @@ static enum sh_parse_result lex_take_word(struct lexer *lx, bool stop_at_close)
         c = lx->source[lx->pos];
         if (c == '\0' && top)
             return lex_fail(lx, top->begin, SH_PARSE_INCOMPLETE);
-        if (!top && lex_is_delimiter(c))
+        if (!top && lex_is_delimiter(c) && !lex_procsub(lx, c))
             break;
         boundary = mode == '(' && lex_is_delimiter(c);
         if (c == '\\') {
@@ -179,6 +188,13 @@ static enum sh_parse_result lex_take_word(struct lexer *lx, bool stop_at_close)
             if (mode == '(' && lx->source[lx->pos + 1] == '\n')
                 boundary = comment;
             result = lex_take(lx, 2);
+        } else if (!top && lex_procsub(lx, c)) {
+            /* The '<' or '>' and the list are one word. */
+            size_t begin = lx->pos;
+
+            result = lex_take(lx, 1);
+            if (result == SH_PARSE_OK)
+                result = lex_push(lx, '(', begin);
         } else if (c == '`' || (c == '\'' && !(top && top->quoted))) {
             result = lex_take_flat(lx, c);
         } else if (c == '$') {
@@ -278,7 +294,7 @@ static enum sh_parse_result lex_all(struct lexer *lx)
             lx->pos++;
         } else if (c == '#') {
             lx->pos += strcspn(lx->source + begin, "\n");
-        } else if (lex_is_delimiter(c)) {
+        } else if (lex_is_delimiter(c) && !lex_procsub(lx, c)) {
             result = lex_operator(lx);
         } else {
             result = lex_take_word(lx, false);

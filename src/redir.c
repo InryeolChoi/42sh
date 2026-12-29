@@ -1,6 +1,7 @@
 #include "redir.h"
 #include "expansion.h"
 #include "heredoc.h"
+#include "procsub.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -217,11 +218,30 @@ static int redir_heredoc(struct sh_state *state,
     return redir_move(reader, redir->fd);
 }
 
+/*
+ * A process substitution is a descriptor that is already open, so the
+ * command uses it as it is instead of opening a file of that name.
+ */
+static int redir_subst(const struct sh_redir *redir, const char *path, int fd,
+    bool output)
+{
+    bool wants_output = redir->kind == SH_OUT || redir->kind == SH_APPEND
+        || redir->kind == SH_DUP_OUT;
+
+    if (output != wants_output)
+        return redir_error(path, strerror(EACCES));
+    if (redir_dup2(fd, redir->fd) < 0)
+        return redir_fd_error(redir->fd, errno);
+    return 0;
+}
+
 static int redir_one(struct sh_state *state, const struct sh_redir *redir,
     const struct sh_redir_saved *saved)
 {
     bool dup = redir->kind == SH_DUP_IN || redir->kind == SH_DUP_OUT;
     char *word;
+    int fd;
+    bool output;
     int result;
 
     /* Check first, so an impossible target does not truncate a file. */
@@ -232,6 +252,11 @@ static int redir_one(struct sh_state *state, const struct sh_redir *redir,
     word = sh_expand_string(state, redir->word);
     if (!word)
         return SH_REDIR_EXPANSION;
+    if (sh_procsub_descriptor(word, &fd, &output)) {
+        result = redir_subst(redir, word, fd, output);
+        free(word);
+        return result;
+    }
     result = dup ? redir_dup(redir, word, saved) : redir_file(redir, word);
     free(word);
     return result;

@@ -1,0 +1,49 @@
+#!/bin/sh
+set -eu
+shell=$1
+
+# The path of a descriptor is not the same every time.
+norm() {
+    sed 's|/dev/fd/[0-9]*|/dev/fd/N|g'
+}
+
+test "$("$shell" -c 'cat <(echo x)')" = x
+test "$("$shell" -c 'cat <(echo a) <(echo b)')" = "$(printf 'a\nb')"
+test "$("$shell" -c 'cat < <(echo x)')" = x
+test "$("$shell" -c 'cat 0< <(echo x)')" = x
+test "$("$shell" -c 'diff <(echo a) <(echo b)' | head -n 1)" = '1c1'
+test "$("$shell" -c 'cat <(cat <(echo nested))')" = nested
+test "$("$shell" -c 'cat <(echo a | tr a-z A-Z)')" = A
+test "$("$shell" -c 'cat <(echo "a b")')" = 'a b'
+test "$("$shell" -c "cat <(echo 'a b')")" = 'a b'
+test "$("$shell" -c 'cat <(echo $(echo sub))')" = sub
+test "$("$shell" -c 'cat <(cat <<EOF
+hello
+EOF
+)')" = hello
+test "$("$shell" -c 'cat <(echo a
+echo b)')" = "$(printf 'a\nb')"
+test "$("$shell" -c 'cat <(echo x) | cat')" = x
+test "$("$shell" -c 'echo $(cat <(echo sub))')" = sub
+test "$("$shell" -c '{ cat <(echo g); }')" = g
+test "$("$shell" -c 'echo <(echo x)' | norm)" = /dev/fd/N
+test "$("$shell" -c 'echo pre<(echo)post' | norm)" = pre/dev/fd/Npost
+test "$("$shell" -c 'echo a<(echo b)' | norm)" = a/dev/fd/N
+test "$("$shell" -c 'x=<(echo); echo $x' | norm)" = /dev/fd/N
+test "$("$shell" -c 'echo "<(echo x)"')" = '<(echo x)'
+test "$("$shell" -c "echo '<(echo x)'")" = '<(echo x)'
+test "$("$shell" -c 'x="<(echo y)"; echo $x')" = '<(echo y)'
+test "$("$shell" -c 'echo x > >(cat); sleep 1')" = x
+test "$("$shell" -c 'cat <(echo x); echo "$?"')" = "$(printf 'x\n0')"
+test "$("$shell" -c 'cat <(false); echo "$?"')" = 0
+test "$("$shell" -c 'true <(echo x); echo "$?"')" = 0
+test "$("$shell" -c 'false <(echo x); echo "$?"')" = 1
+
+# A descriptor of the command is never one that the command redirects.
+test "$("$shell" -c 'echo <(echo x) 10</dev/null' | norm)" = /dev/fd/N
+test "$("$shell" -c 'echo <(echo x) 10</dev/null' | grep -c '/dev/fd/10$')" = 0
+
+# An unfinished substitution asks for more input.
+status=0
+"$shell" -c 'cat <(echo x' >/dev/null 2>&1 || status=$?
+test "$status" = 2

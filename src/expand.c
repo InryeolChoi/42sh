@@ -1,6 +1,7 @@
 #include "expansion.h"
 #include "arithmetic.h"
 #include "heredoc.h"
+#include "procsub.h"
 
 #include <fnmatch.h>
 #include <glob.h>
@@ -658,6 +659,37 @@ static bool scan_substitution(struct expansion *ex, enum quoting quoting)
     return ok;
 }
 
+/*
+ * A process substitution in an unquoted word: <(list) or >(list). The list
+ * runs in a child, and the word becomes the path of a descriptor that the
+ * command reads from or writes to.
+ */
+static bool scan_procsub(struct expansion *ex, bool output)
+{
+    const char *close = closing_paren(ex->input + 1);
+    char *list;
+    char *path;
+    bool ok;
+
+    if (!close)
+        return fail("unterminated process substitution");
+    if (ex->skipping) {
+        ex->input = close + 1;
+        return true;
+    }
+    list = strndup(ex->input + 2, (size_t)(close - ex->input) - 2);
+    if (!list)
+        return out_of_memory();
+    path = sh_procsub_create(ex->state, list, output);
+    free(list);
+    if (!path)
+        return fail("process substitution failed");
+    ok = append(ex, path, strlen(path), QUOTED);
+    free(path);
+    ex->input = close + 1;
+    return ok;
+}
+
 static bool scan_dollar(struct expansion *ex, enum quoting quoting,
     enum origin origin)
 {
@@ -755,6 +787,9 @@ static bool scan_text(struct expansion *ex, enum quoting quoting, bool braced)
             ok = scan_single_quotes(ex);
         } else if (c == '"' && quoting != HEREDOC_BODY) {
             ok = scan_double_quotes(ex);
+        } else if (quoting == UNQUOTED && (c == '<' || c == '>')
+            && ex->input[1] == '(') {
+            ok = scan_procsub(ex, c == '>');
         } else if (c == '~' && tilde_here) {
             ok = expand_tilde(ex, braced, origin);
         } else {

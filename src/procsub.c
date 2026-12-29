@@ -1,0 +1,366 @@
+#include "procsub.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+/* Above the descriptors that scripts usually name. */
+#define PROCSUB_FD_MIN 10
+
+/* How many scopes may be open at once. */
+#define MAX_SCOPES 32
+
+/* One descriptor kept open for a command, with the child that fills it. */
+struct entry {
+    int fd;
+    pid_t child;
+    char *path;
+    bool output; /* True for >(list), false for <(list). */
+    unsigned level;
+    struct entry *next;
+};
+
+/* The redirections of the command a scope belongs to. */
+struct scope {
+    const struct sh_redir *redirs;
+};
+
+static struct scope scopes[MAX_SCOPES];
+static unsigned depth;
+static struct entry *entries;
+
+/* Children that have not ended yet. */
+static pid_t *waiting;
+static size_t waiting_count;
+static size_t waiting_capacity;
+static sigset_t saved_mask;
+
+/* Does the command redirect this descriptor? */
+static bool reserved(const struct sh_redir *redirs, int fd)
+{
+    for (; redirs; redirs = redirs->next) {
+        if (redirs->fd == fd)
+            return true;
+    }
+    return false;
+}
+
+/*
+ * A copy of the descriptor above the usual ones and away from those the
+ * command redirects. The copy has no close-on-exec flag, so the command
+ * inherits it and can open the path.
+ */
+static int reserve_fd(int end, const struct sh_redir *redirs)
+{
+    int fd = fcntl(end, F_DUPFD, PROCSUB_FD_MIN);
+
+    while (fd >= 0 && reserved(redirs, fd)) {
+        int next = fd + 1;
+
+        close(fd);
+        fd = fcntl(end, F_DUPFD, next);
+    }
+    return fd;
+}
+
+/* A pipe whose ends are all above the standard descriptors. */
+static bool make_pipe(int ends[2])
+{
+    if (pipe(ends) != 0)
+        return false;
+    for (size_t i = 0; i < 2; i++) {
+        if (ends[i] < 3) {
+            int copy = fcntl(ends[i], F_DUPFD_CLOEXEC, 3);
+
+            if (copy < 0) {
+                int error = errno;
+
+                close(ends[0]);
+                close(ends[1]);
+                errno = error;
+                return false;
+            }
+            close(ends[i]);
+            ends[i] = copy;
+        }
+    }
+    return true;
+}
+
+/* The child of a substitution gets the default signals, not the shell's. */
+static void reset_signals(void)
+{
+    static const int signals[] = {SIGINT, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU,
+        SIGPIPE, SIGCHLD};
+    struct sigaction standard = {.sa_handler = SIG_DFL};
+
+    sigemptyset(&standard.sa_mask);
+    for (size_t i = 0; i < sizeof signals / sizeof *signals; i++)
+        sigaction(signals[i], &standard, NULL);
+}
+
+/*
+ * The child that runs the list. It holds one end of the pipe and nothing
+ * else: the descriptors of other substitutions are closed, so that no child
+ * keeps a pipe open and the reader sees the end of the file.
+ */
+static void run_list(const struct sh_state *state, const char *list,
+    int ends[2], bool output)
+{
+    struct sh_state copy = *state;
+
+    for (struct entry *entry = entries; entry; entry = entry->next)
+        close(entry->fd);
+    if (output) {
+        if (dup2(ends[0], STDIN_FILENO) < 0)
+            _exit(1);
+    } else {
+        if (dup2(ends[1], STDOUT_FILENO) < 0)
+            _exit(1);
+    }
+    close(ends[0]);
+    close(ends[1]);
+    reset_signals();
+    copy.jobs = NULL;
+    copy.interactive = false;
+    copy.exec_in_place = false;
+    copy.exit_requested = false;
+    if (!sh_eval_text(&copy, list))
+        copy.last_status = 0;
+    if (fflush(NULL) == EOF && copy.last_status == 0)
+        copy.last_status = 1;
+    _exit(copy.last_status);
+}
+
+/* Where the paths of the descriptors live. */
+static const char *fd_directory(void)
+{
+    static const char *directory;
+
+    if (!directory)
+        directory = access("/dev/fd", F_OK) == 0 ? "/dev/fd" : "/proc/self/fd";
+    return directory;
+}
+
+static char *descriptor_path(int fd)
+{
+    const char *directory = fd_directory();
+    size_t size = strlen(directory) + 32;
+    char *path = malloc(size);
+
+    if (!path)
+        return NULL;
+    snprintf(path, size, "%s/%d", directory, fd);
+    return path;
+}
+
+/* Keep the handler out while the list of children changes. */
+static void block_chld(void)
+{
+    sigset_t set;
+
+    sigemptyset(&set);
+    sigaddset(&set, SIGCHLD);
+    sigprocmask(SIG_BLOCK, &set, &saved_mask);
+}
+
+static void unblock_chld(void)
+{
+    sigprocmask(SIG_SETMASK, &saved_mask, NULL);
+}
+
+/*
+ * The children of a substitution are not jobs, but they must not stay behind
+ * as zombies either. The handler collects them as they end; it waits only
+ * for the children of a substitution, never for those of a job.
+ */
+static void on_sigchld(int signal)
+{
+    size_t kept = 0;
+
+    (void)signal;
+    for (size_t i = 0; i < waiting_count; i++) {
+        if (waitpid(waiting[i], NULL, WNOHANG) == 0)
+            waiting[kept++] = waiting[i];
+    }
+    waiting_count = kept;
+}
+
+static void install_handler(void)
+{
+    struct sigaction action = {.sa_handler = on_sigchld};
+
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = SA_RESTART;
+    sigaction(SIGCHLD, &action, NULL);
+}
+
+/* Keep a child for later, so that it does not become a zombie. */
+static bool remember(pid_t child)
+{
+    bool ok = true;
+
+    install_handler();
+    block_chld();
+    if (waiting_count == waiting_capacity) {
+        size_t wanted = waiting_capacity ? waiting_capacity * 2 : 16;
+        pid_t *grown;
+
+        if (wanted > SIZE_MAX / sizeof(*grown)) {
+            ok = false;
+        } else {
+            grown = realloc(waiting, wanted * sizeof(*grown));
+            if (!grown) {
+                ok = false;
+            } else {
+                waiting = grown;
+                waiting_capacity = wanted;
+            }
+        }
+    }
+    if (ok)
+        waiting[waiting_count++] = child;
+    unblock_chld();
+    return ok;
+}
+
+/* Collect the children that have ended. */
+static void reap(void)
+{
+    size_t kept = 0;
+
+    block_chld();
+    for (size_t i = 0; i < waiting_count; i++) {
+        pid_t result = waitpid(waiting[i], NULL, WNOHANG);
+
+        if (result == 0)
+            waiting[kept++] = waiting[i];
+    }
+    waiting_count = kept;
+    unblock_chld();
+}
+
+/* Close every descriptor of one scope. */
+static void close_level(unsigned level)
+{
+    struct entry **link = &entries;
+
+    while (*link) {
+        struct entry *entry = *link;
+
+        if (entry->level != level && entry->level != 0) {
+            link = &entry->next;
+            continue;
+        }
+        *link = entry->next;
+        close(entry->fd);
+        if (entry->child > 0 && waitpid(entry->child, NULL, WNOHANG) == 0)
+            remember(entry->child);
+        free(entry->path);
+        free(entry);
+    }
+}
+
+void sh_procsub_begin(const struct sh_redir *redirs)
+{
+    reap();
+    if (depth < MAX_SCOPES) {
+        scopes[depth].redirs = redirs;
+        depth++;
+    }
+}
+
+void sh_procsub_end(void)
+{
+    if (!depth)
+        return;
+    close_level(depth);
+    depth--;
+}
+
+char *sh_procsub_create(const struct sh_state *state, const char *list,
+    bool output)
+{
+    const struct sh_redir *redirs = depth ? scopes[depth - 1].redirs : NULL;
+    struct entry *entry;
+    int ends[2];
+    pid_t child;
+    int keep;
+    char *path;
+
+    /* The child must not inherit output that is still in a buffer. */
+    if (fflush(NULL) == EOF)
+        return NULL;
+    if (!make_pipe(ends))
+        return NULL;
+    child = fork();
+    if (child == 0) {
+        run_list(state, list, ends, output);
+        _exit(127);
+    }
+    if (child < 0) {
+        int error = errno;
+
+        close(ends[0]);
+        close(ends[1]);
+        errno = error;
+        return NULL;
+    }
+    /* Only one end stays open here; the other one lives in the child. */
+    if (output) {
+        close(ends[0]);
+        keep = ends[1];
+    } else {
+        close(ends[1]);
+        keep = ends[0];
+    }
+    {
+        int original = keep;
+
+        keep = reserve_fd(original, redirs);
+        close(original);
+    }
+    if (keep < 0) {
+        if (waitpid(child, NULL, WNOHANG) == 0)
+            remember(child);
+        return NULL;
+    }
+    path = descriptor_path(keep);
+    entry = calloc(1, sizeof *entry);
+    if (path && entry)
+        entry->path = strdup(path);
+    if (!path || !entry || !entry->path) {
+        free(path);
+        free(entry ? entry->path : NULL);
+        free(entry);
+        close(keep);
+        if (waitpid(child, NULL, WNOHANG) == 0)
+            remember(child);
+        return NULL;
+    }
+    entry->fd = keep;
+    entry->child = child;
+    entry->output = output;
+    entry->level = depth;
+    entry->next = entries;
+    entries = entry;
+    return path;
+}
+
+bool sh_procsub_descriptor(const char *path, int *fd, bool *output)
+{
+    for (struct entry *entry = entries; entry; entry = entry->next) {
+        if (strcmp(entry->path, path) == 0) {
+            *fd = entry->fd;
+            *output = entry->output;
+            return true;
+        }
+    }
+    return false;
+}
