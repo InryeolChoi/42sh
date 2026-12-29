@@ -124,6 +124,7 @@ static int run_external(const struct sh_state *state, struct sh_state *redir_sta
     struct sh_jobs local;
     struct sh_jobs *jobs = state->jobs;
     struct sh_job *job;
+    char *command;
     pid_t pid;
     int status = 1;
 
@@ -138,7 +139,9 @@ static int run_external(const struct sh_state *state, struct sh_state *redir_sta
         sh_jobs_init(&local, -1);
         jobs = &local;
     }
-    job = sh_job_new(jobs, state->command_line ? state->command_line : argv[0], 1);
+    command = sh_command_text(state);
+    job = sh_job_new(jobs, command ? command : argv[0], 1);
+    free(command);
     if (job) {
         pid = fork();
         if (pid == 0) {
@@ -182,6 +185,8 @@ static bool copy_state(struct sh_state *copy, const struct sh_state *state)
         .last_status = state->last_status,
         .jobs = state->jobs,
         .command_line = state->command_line,
+        .command_begin = state->command_begin,
+        .command_end = state->command_end,
         .interactive = state->interactive,
         .exec_in_place = state->exec_in_place
     };
@@ -319,15 +324,21 @@ static int run_with_assignments(struct sh_state *state, const struct sh_node *no
     int status = 1;
 
     if (first == 0) {
+        if (strcmp(argv[0], "exit") != 0)
+            state->exit_warning = false;
         if (sh_is_builtin(argv[0]))
             return builtin(state, state, argv, node->redirs);
         return run_external(state, state, argv, node->redirs);
     }
     if (special_builtin(argv[0])) {
+        if (strcmp(argv[0], "exit") != 0)
+            state->exit_warning = false;
         if (!apply_assignments(state, NULL, node, first, true, NULL))
             return expansion_failed(state);
         return builtin(state, state, argv, node->redirs);
     }
+    if (strcmp(argv[0], "exit") != 0)
+        state->exit_warning = false;
     if (!copy_state(&child, state))
         return 1;
     if (!apply_assignments(&child, state, node, first, true, NULL)) {
@@ -423,6 +434,7 @@ static int execute_subshell(struct sh_state *state, const struct sh_node *node)
     struct sh_jobs local;
     struct sh_jobs *jobs = state->jobs;
     struct sh_job *job;
+    char *command;
     int status = 1;
     pid_t pid;
 
@@ -432,7 +444,9 @@ static int execute_subshell(struct sh_state *state, const struct sh_node *node)
         sh_jobs_init(&local, -1);
         jobs = &local;
     }
-    job = sh_job_new(jobs, state->command_line ? state->command_line : "subshell", 1);
+    command = sh_command_text(state);
+    job = sh_job_new(jobs, command ? command : "subshell", 1);
+    free(command);
     if (job) {
         pid = fork();
         if (pid == 0) {
@@ -457,16 +471,28 @@ static int execute_subshell(struct sh_state *state, const struct sh_node *node)
 
 static int execute_leaf(struct sh_state *state, const struct sh_node *node)
 {
-    if (node->kind == SH_COMMAND)
+    if (node->kind == SH_COMMAND) {
+        state->command_begin = node->begin;
+        state->command_end = node->end;
         return command(state, node);
+    }
     if (node->kind == SH_GROUP)
         return execute_group(state, node);
-    if (node->kind == SH_SUBSHELL)
+    if (node->kind == SH_SUBSHELL) {
+        state->command_begin = node->begin;
+        state->command_end = node->end;
         return execute_subshell(state, node);
-    if (node->kind == SH_PIPELINE)
+    }
+    if (node->kind == SH_PIPELINE) {
+        state->command_begin = node->begin;
+        state->command_end = node->end;
         return sh_run_pipeline(state, node, true);
-    if (node->kind == SH_ASYNC)
+    }
+    if (node->kind == SH_ASYNC) {
+        state->command_begin = node->begin;
+        state->command_end = node->end;
         return sh_run_pipeline(state, node->left, false);
+    }
     fputs("42sh: unsupported AST node\n", stderr);
     return 2;
 }

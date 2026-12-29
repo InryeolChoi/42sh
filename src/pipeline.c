@@ -117,6 +117,7 @@ int sh_run_pipeline(struct sh_state *state, const struct sh_node *node, bool for
     struct sh_jobs *jobs = state->jobs;
     const struct sh_node **items;
     struct sh_job *job;
+    char *command;
     size_t count;
     int previous = -1;
     int result = 1;
@@ -130,7 +131,9 @@ int sh_run_pipeline(struct sh_state *state, const struct sh_node *node, bool for
     items = stages(node, &count);
     if (!items)
         return 1;
-    job = sh_job_new(jobs, state->command_line ? state->command_line : "pipeline", count);
+    command = sh_command_text(state);
+    job = sh_job_new(jobs, command ? command : "pipeline", count);
+    free(command);
     if (!job) {
         free(items);
         return 1;
@@ -152,6 +155,8 @@ int sh_run_pipeline(struct sh_state *state, const struct sh_node *node, bool for
             break;
         }
         sh_job_add(job, pid);
+        if (!foreground)
+            state->last_pid = pid;
         previous = ends[0];
     }
     close_extra(previous);

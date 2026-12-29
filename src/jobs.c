@@ -126,6 +126,12 @@ static void free_job(struct sh_job *job)
 
 void sh_jobs_destroy(struct sh_jobs *jobs)
 {
+    while (jobs->completed) {
+        struct sh_completed *next = jobs->completed->next;
+
+        free(jobs->completed);
+        jobs->completed = next;
+    }
     while (jobs->first) {
         struct sh_job *next = jobs->first->next;
 
@@ -278,6 +284,29 @@ static void set_state(struct sh_jobs *jobs, struct sh_job *job,
         job->recency = ++jobs->recency;
 }
 
+static void remember_completed(struct sh_jobs *jobs, pid_t pid, int status)
+{
+    struct sh_completed **link = &jobs->completed;
+    struct sh_completed *completed;
+
+    while (*link) {
+        if ((*link)->pid == pid) {
+            (*link)->status = status;
+            (*link)->collected = false;
+            return;
+        }
+        link = &(*link)->next;
+    }
+    completed = malloc(sizeof *completed);
+    if (!completed)
+        return;
+    completed->next = jobs->completed;
+    completed->pid = pid;
+    completed->status = status;
+    completed->collected = false;
+    jobs->completed = completed;
+}
+
 static void record(struct sh_jobs *jobs, struct sh_job *job,
     struct sh_process *process, int status)
 {
@@ -286,8 +315,10 @@ static void record(struct sh_jobs *jobs, struct sh_job *job,
         set_state(jobs, job, process, SH_JOB_RUNNING, 0);
     else if (WIFSTOPPED(status))
         set_state(jobs, job, process, SH_JOB_STOPPED, status);
-    else
+    else {
         set_state(jobs, job, process, SH_JOB_DONE, status);
+        remember_completed(jobs, process->pid, status);
+    }
 }
 
 bool sh_jobs_record(struct sh_jobs *jobs, pid_t pid, int status)
@@ -304,6 +335,53 @@ bool sh_jobs_record(struct sh_jobs *jobs, pid_t pid, int status)
         }
     }
     return false;
+}
+
+bool sh_jobs_take_completed(struct sh_jobs *jobs, pid_t pid, int *status)
+{
+    struct sh_completed **link = &jobs->completed;
+
+    while (*link) {
+        struct sh_completed *completed = *link;
+
+        if (completed->pid == pid && !completed->collected) {
+            *status = completed->status;
+            completed->collected = true;
+            return true;
+        }
+        link = &completed->next;
+    }
+    return false;
+}
+
+static void discard_completed(struct sh_jobs *jobs, pid_t pid)
+{
+    struct sh_completed **link = &jobs->completed;
+
+    while (*link) {
+        struct sh_completed *completed = *link;
+
+        if (completed->pid == pid) {
+            *link = completed->next;
+            free(completed);
+            return;
+        }
+        link = &completed->next;
+    }
+}
+
+static struct sh_process *find_process(struct sh_jobs *jobs, pid_t pid,
+    struct sh_job **owner)
+{
+    for (struct sh_job *job = jobs->first; job; job = job->next) {
+        for (size_t i = 0; i < job->count; i++) {
+            if (job->processes[i].pid == pid) {
+                *owner = job;
+                return &job->processes[i];
+            }
+        }
+    }
+    return NULL;
 }
 
 /* Wait for one change of one process. False if there was none to collect. */
@@ -343,6 +421,120 @@ void sh_jobs_reap(struct sh_jobs *jobs)
         return;
     for (struct sh_job *job = jobs->first; job; job = job->next)
         reap_job(jobs, job);
+}
+
+bool sh_jobs_have_stopped(const struct sh_jobs *jobs)
+{
+    for (const struct sh_job *job = jobs->first; job; job = job->next) {
+        if (sh_job_state(job) == SH_JOB_STOPPED)
+            return true;
+    }
+    return false;
+}
+
+bool sh_jobs_have_running(const struct sh_jobs *jobs)
+{
+    for (const struct sh_job *job = jobs->first; job; job = job->next) {
+        if (sh_job_state(job) == SH_JOB_RUNNING)
+            return true;
+    }
+    return false;
+}
+
+static int wait_status(int status)
+{
+    if (WIFSIGNALED(status))
+        return 128 + WTERMSIG(status);
+    return WEXITSTATUS(status);
+}
+
+int sh_jobs_wait_pid(struct sh_jobs *jobs, pid_t pid)
+{
+    struct sh_job *owner = NULL;
+    struct sh_process *process = find_process(jobs, pid, &owner);
+    int status;
+
+    if (!process) {
+        if (sh_jobs_take_completed(jobs, pid, &status))
+            return wait_status(status);
+        return 127;
+    }
+    if (process->state == SH_JOB_STOPPED)
+        return 128 + WSTOPSIG(process->status);
+    if (process->state == SH_JOB_DONE) {
+        if (sh_jobs_take_completed(jobs, pid, &status))
+            return wait_status(status);
+        return 127;
+    }
+    for (;;) {
+        pid_t result = waitpid(pid, &status, 0);
+
+        if (result == pid) {
+            record(jobs, owner, process, status);
+            discard_completed(jobs, pid);
+            return wait_status(status);
+        }
+        if (result < 0 && errno == EINTR)
+            return -1;
+        if (result < 0 && errno == ECHILD) {
+            process->lost = true;
+            set_state(jobs, owner, process, SH_JOB_DONE, 0);
+            return 127;
+        }
+        if (result == 0)
+            return 0;
+    }
+}
+
+int sh_jobs_wait_job(struct sh_jobs *jobs, struct sh_job *job)
+{
+    const struct sh_process *process;
+
+    for (size_t i = 0; i < job->count; i++) {
+        struct sh_process *process = &job->processes[i];
+
+        if (process->state == SH_JOB_STOPPED)
+            continue;
+        if (process->state == SH_JOB_DONE)
+            continue;
+        for (;;) {
+            int raw;
+
+            if (waitpid(process->pid, &raw, 0) == process->pid) {
+                record(jobs, job, process, raw);
+                break;
+            }
+            if (errno == EINTR)
+                return -1;
+            if (errno == ECHILD) {
+                process->lost = true;
+                set_state(jobs, job, process, SH_JOB_DONE, 0);
+                break;
+            }
+        }
+    }
+    process = deciding(job);
+    if (!process)
+        return 127;
+    if (process->state == SH_JOB_STOPPED)
+        return 128 + WSTOPSIG(process->status);
+    if (process->lost)
+        return 127;
+    discard_completed(jobs, process->pid);
+    if (WIFSIGNALED(process->status))
+        return 128 + WTERMSIG(process->status);
+    return WEXITSTATUS(process->status);
+}
+
+int sh_jobs_wait_all(struct sh_jobs *jobs)
+{
+    for (struct sh_job *job = jobs->first; job; job = job->next) {
+        if (sh_job_state(job) == SH_JOB_STOPPED)
+            continue;
+        if (sh_jobs_wait_job(jobs, job) < 0)
+            return -1;
+    }
+    return 0;
 }
 
 int sh_job_signal(const struct sh_job *job, int signal)

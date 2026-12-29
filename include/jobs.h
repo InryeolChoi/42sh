@@ -62,8 +62,16 @@ struct sh_job {
 
 #define SH_JOBS_SIGNALS 5
 
+struct sh_completed {
+    struct sh_completed *next;
+    pid_t pid;
+    int status;
+    bool collected;
+};
+
 struct sh_jobs {
     struct sh_job *first; /* Ascending id. */
+    struct sh_completed *completed; /* Finished statuses not yet collected. */
     unsigned long recency;
     bool control;
     bool child;
@@ -149,5 +157,27 @@ enum sh_job_state sh_job_state(const struct sh_job *job);
 
 /* Shell status of a stopped or completed job, from its last process. */
 int sh_job_status(const struct sh_job *job);
+
+/* True when at least one registered job is stopped. */
+bool sh_jobs_have_stopped(const struct sh_jobs *jobs);
+
+/* True when at least one registered job is still running. */
+bool sh_jobs_have_running(const struct sh_jobs *jobs);
+
+/*
+ * Wait for one registered process. A stopped process returns 128 + its stop
+ * signal without waiting for it to continue. A signal interrupts the wait and
+ * is reported with errno EINTR. The status remains available afterwards.
+ */
+int sh_jobs_wait_pid(struct sh_jobs *jobs, pid_t pid);
+
+/* Wait for all processes in a job, then return its shell status. */
+int sh_jobs_wait_job(struct sh_jobs *jobs, struct sh_job *job);
+
+/* Wait for all running jobs. Stopped jobs are left alone. Returns zero. */
+int sh_jobs_wait_all(struct sh_jobs *jobs);
+
+/* Take a finished status once. False when it is unknown or already taken. */
+bool sh_jobs_take_completed(struct sh_jobs *jobs, pid_t pid, int *status);
 
 #endif

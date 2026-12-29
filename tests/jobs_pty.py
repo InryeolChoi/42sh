@@ -14,6 +14,7 @@ binary = os.path.abspath(sys.argv[1])
 pid, tty = pty.fork()
 if pid == 0:
     os.environ.update(TERM="xterm", INPUTRC="/dev/null")
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
     os.execv(binary, [binary])
 
 pending = b""
@@ -60,6 +61,19 @@ try:
     send(b"printf 'status=%s\\n' ${?}\r")
     interrupted = read_until(PROMPT)
     assert b"status=130\r\n" in interrupted, interrupted
+    send(b"sleep 40 & sleep 41 &\r")
+    listing = read_until(PROMPT)
+    assert b"sleep 40 &" in listing and b"sleep 41 &" in listing, listing
+    send(b"jobs\r")
+    listing = read_until(PROMPT)
+    assert b"sleep 40 &" in listing and b"sleep 41 &" in listing, listing
+    send(b"kill %2 %3\r")
+    read_until(PROMPT)
+    send(b"sleep 50 & sleep 51 &\r")
+    listing = read_until(PROMPT)
+    assert b"sleep 50 &" in listing and b"sleep 51 &" in listing, listing
+    send(b"kill %4 %5\r")
+    read_until(PROMPT)
     send(b"exit 0\r")
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:

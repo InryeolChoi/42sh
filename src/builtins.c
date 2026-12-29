@@ -1,9 +1,11 @@
 #include "builtins.h"
 #include "test_builtin.h"
 #include "jobs.h"
+#include "editor.h"
 
 #include <errno.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -46,6 +48,13 @@ static int exit_builtin(struct sh_state *state, char *const argv[])
     char *end;
     intmax_t value;
 
+    if (state->interactive && state->jobs && sh_jobs_have_stopped(state->jobs)
+        && !state->exit_warning) {
+        fputs("42sh: there are stopped jobs\n", stderr);
+        state->exit_warning = true;
+        return 1;
+    }
+    state->exit_warning = false;
     if (argv[1] && strcmp(argv[1], "--") == 0)
         argv++;
     if (!argv[1]) {
@@ -59,8 +68,12 @@ static int exit_builtin(struct sh_state *state, char *const argv[])
         state->exit_requested = true;
         return 2;
     }
-    if (argv[2])
-        return diagnostic("exit", "too many arguments");
+    if (argv[2]) {
+        diagnostic("exit", "too many arguments");
+        if (!state->interactive)
+            state->exit_requested = true;
+        return 1;
+    }
     state->exit_requested = true;
     return (int)(((uintmax_t)value) & UINTMAX_C(255));
 }
@@ -422,6 +435,63 @@ static int type_builtin(const struct sh_state *state, char *const argv[])
     return status;
 }
 
+static bool parse_pid(const char *text, pid_t *pid)
+{
+    char *end;
+    long value;
+
+    if (!*text)
+        return false;
+    errno = 0;
+    value = strtol(text, &end, 10);
+    if (errno || *end || value <= 0 || value > INT_MAX)
+        return false;
+    *pid = (pid_t)value;
+    return true;
+}
+
+static int wait_builtin(struct sh_state *state, char *const argv[])
+{
+    int status = 0;
+
+    if (!state->jobs)
+        return 0;
+    if (!argv[1]) {
+        if (sh_jobs_wait_all(state->jobs) < 0) {
+            sh_editor_take_interrupt();
+            return 130;
+        }
+        return 0;
+    }
+    for (size_t i = 1; argv[i]; i++) {
+        struct sh_job *job;
+        pid_t pid;
+
+        if (argv[i][0] == '%') {
+            enum sh_job_lookup result = sh_jobs_find(state->jobs, argv[i], &job);
+
+            if (result != SH_JOB_FOUND)
+                status = 127;
+            else {
+                status = sh_jobs_wait_job(state->jobs, job);
+                if (status < 0) {
+                    sh_editor_take_interrupt();
+                    status = 130;
+                }
+            }
+        } else if (!parse_pid(argv[i], &pid)) {
+            status = 127;
+        } else {
+            status = sh_jobs_wait_pid(state->jobs, pid);
+            if (status < 0) {
+                sh_editor_take_interrupt();
+                status = 130;
+            }
+        }
+    }
+    return status;
+}
+
 static int job_lookup(struct sh_jobs *jobs, const char *name, const char *spec,
                       struct sh_job **job)
 {
@@ -496,7 +566,7 @@ static int resume_job(struct sh_state *state, bool foreground, char *const argv[
 
 bool sh_is_builtin(const char *name)
 {
-    static const char *const commands[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test"};
+    static const char *const commands[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test", "wait"};
 
     for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
         if (strcmp(name, commands[i]) == 0)
@@ -525,5 +595,7 @@ int sh_run_builtin(struct sh_state *state, char *const argv[])
         return resume_job(state, strcmp(argv[0], "fg") == 0, argv);
     if (strcmp(argv[0], "test") == 0)
         return sh_test_builtin(argv);
+    if (strcmp(argv[0], "wait") == 0)
+        return wait_builtin(state, argv);
     return unset_builtin(state, argv);
 }

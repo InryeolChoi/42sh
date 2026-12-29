@@ -77,6 +77,32 @@ static void report(struct sh_state *state, enum sh_parse_result result, size_t e
     }
 }
 
+char *sh_command_text(const struct sh_state *state)
+{
+    const char *source = state->command_line;
+    size_t begin = state->command_begin;
+    size_t end = state->command_end;
+    char *text;
+
+    if (!source)
+        return NULL;
+    if (end > strlen(source))
+        end = strlen(source);
+    if (begin > end)
+        begin = end;
+    while (begin < end && (source[begin] == ' ' || source[begin] == '\t'))
+        begin++;
+    while (end > begin && (source[end - 1] == ' ' || source[end - 1] == '\t'
+                          || source[end - 1] == '\n'))
+        end--;
+    text = malloc(end - begin + 1);
+    if (!text)
+        return NULL;
+    memcpy(text, source + begin, end - begin);
+    text[end - begin] = '\0';
+    return text;
+}
+
 static bool append_input(char **source, size_t *used, const char *line, size_t len)
 {
     char *memory;
@@ -123,8 +149,22 @@ bool sh_eval_stream(struct sh_state *state, FILE *input)
             handled = true;
             continue;
         }
-        if (len < 0)
+        if (len < 0) {
+            if (state->interactive && state->jobs
+                && sh_jobs_have_stopped(state->jobs)) {
+                if (state->exit_warning) {
+                    state->exit_requested = true;
+                    break;
+                }
+                fputs("42sh: there are stopped jobs\n", stderr);
+                state->exit_warning = true;
+                state->last_status = 1;
+                handled = true;
+                continue;
+            }
+            state->exit_requested = true;
             break;
+        }
         if (!append_input(&source, &used, line, (size_t)len)) {
             result = SH_PARSE_NOMEM;
             break;
