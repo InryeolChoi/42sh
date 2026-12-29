@@ -47,18 +47,35 @@ void sh_nesting_leave(struct sh_state *state)
     state->nesting_depth--;
 }
 
+static bool interrupt_is_ignored(void)
+{
+    struct sigaction action;
+
+    return sigaction(SIGINT, NULL, &action) == 0 && action.sa_handler == SIG_IGN;
+}
+
+static bool trap_lets_commands_continue(const struct sh_state *state)
+{
+    if (!state->interactive)
+        return sh_trap_is_set(SIGINT);
+    return (sh_trap_is_set(SIGINT) || interrupt_is_ignored())
+        && state->loop_depth == 0 && state->jump != SH_JUMP_INTERRUPT;
+}
+
 void sh_handle_interruption(struct sh_state *state)
 {
     int signal = 0;
 
     if (state->jobs) {
         signal = state->jobs->interruption;
-        if (signal != SIGINT)
+        if (signal == SIGINT && trap_lets_commands_continue(state))
+            signal = 0;
+        if (signal != SIGINT || !state->interactive)
             state->jobs->interruption = 0;
     }
     sh_trap_run_pending(state);
     if (!state->interactive) {
-        if (signal == SIGINT && !sh_trap_is_set(SIGINT)) {
+        if (signal == SIGINT) {
             state->last_status = 128 + SIGINT;
             state->exit_requested = true;
         }
