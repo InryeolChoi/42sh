@@ -525,6 +525,8 @@ static int wait_builtin(struct sh_state *state, char *const argv[])
     sh_jobs_watch_end(&watch);
     if (!signal)
         return status;
+    /* It ends the list or loop around this, as with any other command. */
+    state->jobs->interruption = signal;
     fputc('\n', stderr);
     return 128 + signal;
 }

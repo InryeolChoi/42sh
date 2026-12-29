@@ -41,13 +41,17 @@ void sh_compound_check(struct sh_state *state)
 
     if (state->jobs) {
         signal = state->jobs->interruption;
-        state->jobs->interruption = 0;
+        /* What reads the commands has to know of an interrupt, too. */
+        if (signal != SIGINT)
+            state->jobs->interruption = 0;
     }
     if (!state->interactive)
         return;
     if (sh_editor_take_interrupt()) {
         signal = SIGINT;
         state->last_status = 128 + SIGINT;
+        if (state->jobs)
+            state->jobs->interruption = SIGINT;
         fputc('\n', stderr);
     }
     /* A loop would go on right after its command was stopped. */

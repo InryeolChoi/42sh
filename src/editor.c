@@ -95,9 +95,23 @@ static void receive(char *line)
         rl_callback_handler_remove();
 }
 
-static ssize_t copy_line(char **line, size_t *capacity)
+/*
+ * Text that is pasted, or recalled from the history, can have several lines. Then
+ * the others wait here: next_line is where the next one begins in pasted, or null.
+ */
+static char *pasted;
+static char *next_line;
+
+void sh_editor_discard(void)
 {
-    size_t length = strlen(ready_line);
+    free(pasted);
+    pasted = NULL;
+    next_line = NULL;
+}
+
+static ssize_t copy_line(char **line, size_t *capacity, const char *text)
+{
+    size_t length = strlen(text);
     char *memory;
 
     if (length > (size_t)SSIZE_MAX - 1 || length >= SIZE_MAX - 1) {
@@ -111,10 +125,26 @@ static ssize_t copy_line(char **line, size_t *capacity)
         *line = memory;
         *capacity = length + 2;
     }
-    memcpy(*line, ready_line, length);
+    memcpy(*line, text, length);
     (*line)[length++] = '\n';
     (*line)[length] = '\0';
     return (ssize_t)length;
+}
+
+/* Take the next line of the pasted text, which must have one. */
+static ssize_t take_pasted(char **line, size_t *capacity)
+{
+    char *text = next_line;
+    char *end = strchr(text, '\n');
+    ssize_t result;
+
+    next_line = end ? end + 1 : NULL;
+    if (end)
+        *end = '\0';
+    result = copy_line(line, capacity, text);
+    if (!next_line || result < 0)
+        sh_editor_discard();
+    return result;
 }
 
 static void note_child(int signum)
@@ -242,6 +272,10 @@ ssize_t sh_editor_getline(char **line, size_t *capacity,
     struct child_watch saved;
     ssize_t result = -1;
 
+    if (next_line && !interrupted)
+        return take_pasted(line, capacity);
+    sh_editor_discard();
+
     ready = false;
     ready_line = NULL;
     continuing = purpose != SH_EDITOR_COMMAND;
@@ -279,8 +313,9 @@ ssize_t sh_editor_getline(char **line, size_t *capacity,
         fputc('\n', stderr);
         result = SH_EDITOR_INTERRUPTED;
     } else if (ready_line) {
-        result = copy_line(line, capacity);
+        pasted = ready_line;
+        next_line = pasted;
+        result = take_pasted(line, capacity);
     }
-    free(ready_line);
     return result;
 }
