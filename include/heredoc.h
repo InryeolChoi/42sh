@@ -16,8 +16,12 @@ struct sh_heredocs {
     struct sh_pending_heredoc *tail;
 };
 
+/* Read a line as getline does. Negative at the end or if there is none. */
+typedef ssize_t (*sh_line_reader)(char **line, size_t *capacity, void *context);
+
+/* Read the bodies that are missing in docs. INCOMPLETE if the lines end before. */
 enum sh_parse_result sh_collect_heredocs(struct sh_heredocs *docs,
-    const struct sh_tokens *tokens, FILE *source, bool interactive);
+    const struct sh_tokens *tokens, sh_line_reader read_line, void *context);
 enum sh_parse_result sh_attach_heredocs(struct sh_node *node, const struct sh_heredocs *docs);
 void sh_heredocs_destroy(struct sh_heredocs *docs);
 char *sh_expand_heredoc(struct sh_state *state, const char *source);
