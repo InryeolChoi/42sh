@@ -1,6 +1,8 @@
 #include "shell.h"
 #include "builtins.h"
+#include "compound.h"
 #include "expansion.h"
+#include "function.h"
 #include "hash.h"
 #include "pipeline.h"
 #include "jobs.h"
@@ -208,7 +210,13 @@ static bool copy_state(struct sh_state *copy, const struct sh_state *state)
         .command_begin = state->command_begin,
         .command_end = state->command_end,
         .interactive = state->interactive,
-        .exec_in_place = state->exec_in_place
+        .exec_in_place = state->exec_in_place,
+        .pid = state->pid,
+        .name = state->name,
+        .params = {.items = state->params.items, .count = state->params.count},
+        .loops = state->loops,
+        .functions = state->functions,
+        .depth = state->depth
     };
     for (var = state->vars; var; var = var->next) {
         bool ok = var->has_value ? sh_var_set(copy, var->name, var->value, var->exported)
@@ -312,8 +320,15 @@ static bool expand_words(struct sh_state *state, const struct sh_node *node,
 
 static bool special_builtin(const char *name)
 {
-    return strcmp(name, "exit") == 0 || strcmp(name, "export") == 0
-        || strcmp(name, "set") == 0 || strcmp(name, "unset") == 0;
+    static const char *const names[] = {
+        "break", "continue", "exit", "export", "return", "set", "shift", "unset",
+    };
+
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+        if (strcmp(name, names[i]) == 0)
+            return true;
+    }
+    return false;
 }
 
 static int builtin(struct sh_state *state, struct sh_state *redir_state,
@@ -349,12 +364,59 @@ static bool restore_variable(struct sh_state *state, const struct sh_state *befo
                           : sh_var_export(state, name);
 }
 
+static int call_function(struct sh_state *state, struct sh_function *function,
+                         char **argv)
+{
+    struct sh_state outer = *state;
+    int status;
+
+    if (!sh_compound_enter(state))
+        return 1;
+    state->params = (struct sh_params){.items = argv + 1};
+    while (state->params.items[state->params.count])
+        state->params.count++;
+    state->command_line = function->source;
+    state->exec_in_place = false;
+    state->loops = 0;
+    state->functions++;
+    status = sh_execute(state, function->body);
+    if (state->jump == SH_JUMP_RETURN)
+        state->jump = SH_JUMP_NONE;
+    sh_params_free(&state->params);
+    state->params = outer.params;
+    state->command_line = outer.command_line;
+    state->command_begin = outer.command_begin;
+    state->command_end = outer.command_end;
+    state->exec_in_place = outer.exec_in_place;
+    state->loops = outer.loops;
+    state->functions = outer.functions;
+    sh_compound_leave(state);
+    return status;
+}
+
+static int run_function(struct sh_state *state, char **argv, const struct sh_redir *redirs)
+{
+    struct sh_function *function = sh_function_acquire(argv[0]);
+    struct sh_redir_saved *saved = NULL;
+    int status = fflush(NULL) == EOF ? 1 : sh_redir_begin(state, redirs, &saved);
+
+    if (status != 0) {
+        sh_function_release(function);
+        return redirection_failed(state, status);
+    }
+    status = call_function(state, function, argv);
+    sh_function_release(function);
+    if (fflush(NULL) == EOF && status == 0)
+        status = 1;
+    return sh_redir_end(saved) != 0 && status == 0 ? 1 : status;
+}
+
 /*
- * fc runs commands in this shell, so it cannot get a copy of the state with the
- * assignments. They are made here and taken back afterwards.
+ * fc and functions run commands in this shell, so they cannot get a copy of the
+ * state with the assignments. They are made here and taken back afterwards.
  */
-static int run_fc_with_assignments(struct sh_state *state, const struct sh_node *node,
-                                   char **argv, size_t first)
+static int run_here_with_assignments(struct sh_state *state, const struct sh_node *node,
+                                     char **argv, size_t first)
 {
     struct sh_state before;
     int status;
@@ -362,7 +424,8 @@ static int run_fc_with_assignments(struct sh_state *state, const struct sh_node 
     if (!copy_state(&before, state))
         return 1;
     if (apply_assignments(state, NULL, node, first, true, NULL))
-        status = builtin(state, state, argv, node->redirs);
+        status = sh_function_find(argv[0]) ? run_function(state, argv, node->redirs)
+                                           : builtin(state, state, argv, node->redirs);
     else
         status = expansion_failed(state);
     for (size_t i = 0; i < first; i++) {
@@ -382,6 +445,12 @@ static int run_with_assignments(struct sh_state *state, const struct sh_node *no
     struct sh_state child;
     int status = 1;
 
+    /* Only the special builtins come before functions. */
+    if (!special_builtin(argv[0]) && sh_function_find(argv[0])) {
+        if (first == 0)
+            return run_function(state, argv, node->redirs);
+        return run_here_with_assignments(state, node, argv, first);
+    }
     if (first == 0) {
         if (sh_is_builtin(argv[0]))
             return builtin(state, state, argv, node->redirs);
@@ -393,7 +462,7 @@ static int run_with_assignments(struct sh_state *state, const struct sh_node *no
         return builtin(state, state, argv, node->redirs);
     }
     if (strcmp(argv[0], "fc") == 0)
-        return run_fc_with_assignments(state, node, argv, first);
+        return run_here_with_assignments(state, node, argv, first);
     if (!copy_state(&child, state))
         return 1;
     if (!apply_assignments(&child, state, node, first, true, NULL)) {
@@ -478,19 +547,19 @@ static bool take_right(const struct sh_node *node, int status)
         || (node->kind == SH_IF_OR && status != 0);
 }
 
-static int execute_group(struct sh_state *state, const struct sh_node *node)
+static int execute_compound(struct sh_state *state, const struct sh_node *node)
 {
     struct sh_redir_saved *saved = NULL;
     struct sh_procsub_scope scope;
     int status;
 
-    /* The scope of the process substitutions of this group. */
+    /* The scope of the process substitutions of this command. */
     sh_procsub_scope_begin(&scope, node->redirs);
     status = fflush(NULL) == EOF ? 1 : sh_redir_begin(state, node->redirs, &saved);
     if (status != 0) {
         status = redirection_failed(state, status);
     } else {
-        status = sh_execute(state, node->left);
+        status = sh_compound_run(state, node);
         if (fflush(NULL) == EOF)
             status = 1;
         if (sh_redir_end(saved) != 0)
@@ -528,7 +597,7 @@ static int execute_subshell(struct sh_state *state, const struct sh_node *node)
             sh_jobs_init(&local, -1);
             state->jobs = &local;
             state->interactive = false;
-            _exit(execute_group(state, node));
+            _exit(execute_compound(state, node));
         }
         if (pid < 0) {
             perror("42sh: fork");
@@ -551,8 +620,18 @@ static int execute_leaf(struct sh_state *state, const struct sh_node *node)
         return command(state, node);
     }
     if (node->kind == SH_GROUP)
-        return execute_group(state, node);
+        return execute_compound(state, node);
     state->exit_warning = false;
+    if (node->kind == SH_NOT) {
+        sh_execute(state, node->left);
+        return state->jump == SH_JUMP_NONE && !state->exit_requested
+            ? state->last_status == 0 : state->last_status;
+    }
+    if (node->kind == SH_IF || node->kind == SH_WHILE || node->kind == SH_UNTIL
+        || node->kind == SH_FOR || node->kind == SH_CASE)
+        return execute_compound(state, node);
+    if (node->kind == SH_FUNCTION)
+        return sh_compound_define(state, node);
     if (node->kind == SH_SUBSHELL) {
         state->command_begin = node->begin;
         state->command_end = node->end;
@@ -578,7 +657,7 @@ int sh_execute(struct sh_state *state, const struct sh_node *node)
     size_t used = 0;
     size_t capacity = 0;
 
-    while (node && !state->exit_requested) {
+    while (node && !state->exit_requested && state->jump == SH_JUMP_NONE) {
         if (control_node(node)) {
             if (used == capacity) {
                 size_t next = capacity ? capacity * 2 : 16;
@@ -599,6 +678,7 @@ int sh_execute(struct sh_state *state, const struct sh_node *node)
             continue;
         }
         state->last_status = execute_leaf(state, node);
+        sh_compound_check(state);
         node = NULL;
         while (used && !node) {
             const struct sh_node *parent = parents[--used];

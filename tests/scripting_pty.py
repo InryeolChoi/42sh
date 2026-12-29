@@ -1,0 +1,142 @@
+"""Check compound commands that are typed at the terminal, and stopping them."""
+
+import errno
+import os
+import pty
+import re
+import select
+import signal
+import sys
+import time
+
+
+PROMPT = b"42sh$ "
+shell = os.path.abspath(sys.argv[1])
+pid, terminal = pty.fork()
+if pid == 0:
+    # A background job of a script ignores it, and so would the commands here.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    os.environ.update(TERM="dumb", INPUTRC="/dev/null", HISTFILE="")
+    os.execv(shell, [shell])
+
+
+def until(pattern, seconds=8):
+    result = b""
+    deadline = time.monotonic() + seconds
+    while not re.search(pattern, result):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([terminal], [], [], remaining)[0]:
+            raise AssertionError((pattern, result))
+        try:
+            chunk = os.read(terminal, 4096)
+        except OSError as error:
+            if error.errno != errno.EIO:
+                raise
+            chunk = b""
+        if not chunk:
+            raise AssertionError((pattern, result))
+        result += chunk
+    return result
+
+
+def enter(line, pattern):
+    """Type a line and wait for what it prints."""
+    os.write(terminal, line + b"\r")
+    return until(pattern)
+
+
+def stop(key):
+    """
+    Type a key that stops what runs, and wait for the prompt. A key that comes
+    just as a command starts or ends can be lost, so it is typed again.
+    """
+    time.sleep(0.2)
+    for _ in range(4):
+        os.write(terminal, key)
+        try:
+            return until(END, 2)
+        except AssertionError as error:
+            missed = error
+    raise missed
+
+
+END = rb"\n[^\n]*" + re.escape(PROMPT)
+MORE = rb"\n[^\n]*> "
+try:
+    until(re.escape(PROMPT))
+    # The shell asks for the rest of a compound.
+    enter(b"for i in 1 2", MORE)
+    enter(b"do", MORE)
+    enter(b"echo said$((i+40))", MORE)
+    enter(b"done", rb"\nsaid41\r\nsaid42\r" + END)
+    enter(b"greet() {", MORE)
+    enter(b"case $1 in", MORE)
+    enter(b"a) echo got$((1+1));;", MORE)
+    enter(b"esac; }", END)
+    enter(b"greet a", rb"\ngot2\r" + END)
+
+    # Functions are completed, also behind a reserved word.
+    enter(b"if gree\ta; then gree\ta; fi", rb"\ngot2\r\ngot2\r" + END)
+
+    # Ctrl-C ends a loop, whether a child or the shell itself is at work.
+    enter(b"while true; do echo turn$((1+1)); sleep 30; done; echo no$((1+1))", rb"\nturn2\r\n")
+    out = stop(b"\x03")
+    assert b"turn2" not in out and b"no2" not in out, out
+    enter(b"echo $?", rb"\n130\r" + END)
+    enter(b"echo busy$((1+1)); while test 1 = 1; do x=1; done; echo no$((1+1))", rb"\nbusy2\r\n")
+    out = stop(b"\x03")
+    assert b"no2" not in out, out
+    enter(b"echo $?", rb"\n130\r" + END)
+    enter(b"f() { while true; do sleep 30; done; }; echo in$((1+1)); f; echo no$((1+1))",
+        rb"\nin2\r\n")
+    out = stop(b"\x03")
+    assert b"no2" not in out, out
+    # Nothing is left of the call: a return is outside of any function.
+    enter(b"return; echo out$?", rb"function\r\nout1\r" + END)
+
+    # What is pasted behind it is dropped, whatever was interrupted.
+    for line in (b"while test 1 = 1; do x=1; done", b"sleep 30; /bin/echo no$((1+1))",
+                 b"for i in 1 2; do sleep 30; done", b"sleep 30 & wait; echo no$((1+1))"):
+        enter(b"\x1b[200~echo up$((1+1)); " + line + b"\necho no$((1+1))\x1b[201~",
+              rb"\nup2\r\n")
+        out = stop(b"\x03")
+        out += enter(b"echo then$((1+1))", rb"\nthen2\r" + END)
+        assert b"no2" not in out, (line, out)
+
+    # Ctrl-Z stops the command and ends the loop around it.
+    enter(b"for i in 1 2; do echo round$((i+1)); sleep 30; done", rb"\nround2\r\n")
+    out = stop(b"\x1a")
+    assert b"round3" not in out, out
+    enter(b"jobs", rb"sleep 30\r" + END)
+    enter(b"echo back$((1+1)); fg", rb"\nback2\r\nsleep 30")
+    stop(b"\x03")
+
+    # A command that only reports the status of an interrupt goes on.
+    enter(b"for i in 1 2; do sh -c 'exit 130'; echo next$((i+1)); done",
+        rb"\nnext2\r\nnext3\r" + END)
+    # So does the shell after nesting too deeply.
+    enter(b"deep() { deep; }; deep; echo no$((1+1))", rb"too deeply\r" + END)
+    enter(b"echo still$((1+1))", rb"\nstill2\r" + END)
+    os.write(terminal, b"exit 7\r")
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            pid = 0
+            assert os.waitstatus_to_exitcode(status) == 7, status
+            break
+        if select.select([terminal], [], [], 0.05)[0]:
+            try:
+                os.read(terminal, 4096)
+            except OSError as error:
+                if error.errno != errno.EIO:
+                    raise
+    else:
+        raise AssertionError("exit did not end the shell")
+finally:
+    if pid:
+        os.kill(pid, signal.SIGKILL)
+    os.close(terminal)
+    if pid:
+        os.waitpid(pid, 0)
+print("scripting PTY: all cases passed")

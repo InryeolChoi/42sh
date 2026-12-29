@@ -1,6 +1,8 @@
 #include "completion.h"
 #include "alias.h"
 #include "builtins.h"
+#include "function.h"
+#include "position.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -85,9 +87,8 @@ struct place {
  */
 struct frame {
     char kind;
-    bool command; /* The next word can name a command. */
-    bool operand; /* It belongs to a redirection. */
-    bool no_file; /* And is the end of a here-document. */
+    struct sh_position place;
+    bool no_file; /* The next word is the end of a here-document. */
     bool in_word;
     size_t word;
     size_t parens;
@@ -110,7 +111,7 @@ static bool enter(struct scanner *sc, char kind, size_t length)
 {
     if (sc->depth + 1 == MAX_NESTING)
         return false;
-    sc->frames[++sc->depth] = (struct frame){.kind = kind, .command = true};
+    sc->frames[++sc->depth] = (struct frame){.kind = kind, .place = SH_POSITION_START};
     sc->at += length;
     return true;
 }
@@ -135,14 +136,9 @@ static void end_word(struct scanner *sc)
     if (!frame->in_word)
         return;
     frame->in_word = false;
-    if (frame->operand) {
-        frame->operand = false;
-        frame->no_file = false;
-    } else if (!((next == '<' || next == '>') && strspn(word, "0123456789") >= length)
-        && !(length == 1 && (*word == '{' || *word == '}'))
-        && !assignment_length(word)) {
-        frame->command = false;
-    }
+    frame->no_file = false;
+    sh_position_word(&frame->place, word, length,
+        (next == '<' || next == '>') && strspn(word, "0123456789") >= length);
 }
 
 /* Go past a "$". False if the cursor is in the name of a variable. */
@@ -254,31 +250,39 @@ static bool scan_command(struct scanner *sc)
         break;
     case '<':
     case '>':
-        frame->operand = true;
+        sh_position_operator(&frame->place, SH_OUT);
         frame->no_file = text[0] == '<' && text[1] == '<';
         sc->at += text[1] == *text || text[1] == '&';
         sc->at += frame->no_file && text[2] == '-';
         break;
     case '(':
+        sh_position_operator(&frame->place, SH_OPEN);
+        if (sh_position_in_pattern(&frame->place))
+            break;
         sc->at--;
-        frame->command = false;
         return enter(sc, '(', 1);
     case ')':
-        if (frame->kind == '(')
-            sc->depth--;
-        else
-            frame->command = false;
+        if (frame->kind == '(' && !sh_position_in_pattern(&frame->place))
+            frame = &sc->frames[--sc->depth];
+        if (!frame->in_word)
+            sh_position_operator(&frame->place, SH_CLOSE);
+        break;
+    case ';':
+        sc->at += text[1] == ';';
+        sh_position_operator(&frame->place, text[1] == ';' ? SH_DSEMI : SH_SEMI);
+        break;
+    case '\n':
+        sh_position_operator(&frame->place, SH_NEWLINE);
         break;
     default:
-        frame->command = true;
-        frame->operand = false;
+        sh_position_operator(&frame->place, *text == '|' ? SH_PIPE : SH_AMP);
     }
     return true;
 }
 
 static struct place find_place(const char *text)
 {
-    struct scanner sc = {.text = text, .frames = {{.command = true}}};
+    struct scanner sc = {.text = text, .frames = {{.place = SH_POSITION_START}}};
     const struct frame *frame;
     bool open_end = true;
 
@@ -319,7 +323,8 @@ static struct place find_place(const char *text)
     }
     if (sc.place.subject == WORD) {
         sc.place.begin = frame->in_word ? frame->word : sc.at;
-        sc.place.command = frame->command && !frame->operand;
+        sc.place.command = sh_position_role(&frame->place, text + sc.place.begin,
+            strlen(text + sc.place.begin)) != SH_ROLE_OTHER;
         if (frame->no_file)
             sc.place.subject = NOTHING;
     }
@@ -527,6 +532,10 @@ static void add_commands(struct candidates *list, const char *prefix)
     for (; *names; names++) {
         if (starts_with(*names, prefix))
             add(list, *names, "");
+    }
+    for (size_t i = 0; (name = sh_function_name(i)) != NULL; i++) {
+        if (starts_with(name, prefix))
+            add(list, name, "");
     }
     for (size_t i = 0; (name = sh_alias_name(i)) != NULL; i++) {
         if (starts_with(name, prefix))

@@ -1,10 +1,11 @@
 #include "builtins.h"
 #include "alias.h"
-#include "editor.h"
+#include "compound.h"
 #include "hash.h"
 #include "test_builtin.h"
 #include "jobs.h"
 #include "editor.h"
+#include "function.h"
 #include "sh_history.h"
 
 #include <errno.h>
@@ -336,7 +337,10 @@ static int list_variables(const struct sh_state *state, bool exported_only)
     return 0;
 }
 
-/* The options are the two editing modes, and one of them is always on. */
+/*
+ * The options are the two editing modes, and one of them is always on. Other
+ * operands become the positional parameters.
+ */
 static int set_builtin(struct sh_state *state, char *const argv[])
 {
     bool vi = sh_editor_is_vi();
@@ -344,8 +348,14 @@ static int set_builtin(struct sh_state *state, char *const argv[])
 
     if (!argv[1])
         return list_variables(state, false);
+    if (strcmp(argv[1], "--") == 0 || (*argv[1] != '-' && *argv[1] != '+')) {
+        if (sh_params_set(&state->params, argv + 1 + (*argv[1] == '-')))
+            return 0;
+        return diagnostic("set", "out of memory");
+    }
     if (strcmp(argv[1], "-o") != 0 && strcmp(argv[1], "+o") != 0) {
-        fputs("usage: set [-o|+o [vi|emacs|readline]]\n", stderr);
+        fputs("usage: set [-o|+o [vi|emacs|readline]]\n"
+              "       set [--] [argument ...]\n", stderr);
         return 2;
     }
     on = argv[1][0] == '-';
@@ -394,11 +404,16 @@ static int unset_builtin(struct sh_state *state, char *const argv[])
 {
     size_t i = 1;
     int status = 0;
+    bool functions = argv[1] && strcmp(argv[1], "-f") == 0;
 
-    if (argv[1] && strcmp(argv[1], "--") == 0)
+    if (functions || (argv[1] && strcmp(argv[1], "-v") == 0))
+        i++;
+    if (argv[i] && strcmp(argv[i], "--") == 0)
         i++;
     for (; argv[i]; i++) {
-        if (sh_name_valid(argv[i]))
+        if (functions)
+            sh_function_unset(argv[i]);
+        else if (sh_name_valid(argv[i]))
             sh_var_unset(state, argv[i]);
         else
             status = diagnostic("unset", "invalid name");
@@ -421,6 +436,9 @@ static int type_builtin(const struct sh_state *state, char *const argv[])
 
         if (alias) {
             if (dprintf(STDOUT_FILENO, "%s is aliased to `%s'\n", argv[i], alias) < 0)
+                return 1;
+        } else if (sh_function_find(argv[i])) {
+            if (dprintf(STDOUT_FILENO, "%s is a function\n", argv[i]) < 0)
                 return 1;
         } else if (sh_is_builtin(argv[i])) {
             if (dprintf(STDOUT_FILENO, "%s is a shell builtin\n", argv[i]) < 0)
@@ -507,8 +525,8 @@ static int wait_builtin(struct sh_state *state, char *const argv[])
     sh_jobs_watch_end(&watch);
     if (!signal)
         return status;
-    if (signal == SIGINT)
-        sh_editor_discard();
+    /* It ends the list or loop around this, as with any other command. */
+    state->jobs->interruption = signal;
     fputc('\n', stderr);
     return 128 + signal;
 }
@@ -605,7 +623,7 @@ static int run_history(struct sh_state *state, const char *source)
 
 const char *const *sh_builtin_names(void)
 {
-    static const char *const names[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test", "wait", "fc", "alias", "unalias", "hash", NULL};
+    static const char *const names[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test", "wait", "fc", "alias", "unalias", "hash", "break", "continue", "return", "shift", NULL};
 
     return names;
 }
@@ -647,6 +665,12 @@ int sh_run_builtin(struct sh_state *state, char *const argv[])
         return sh_unalias_builtin(argv);
     if (strcmp(argv[0], "hash") == 0)
         return sh_hash_builtin(state, argv);
+    if (strcmp(argv[0], "break") == 0 || strcmp(argv[0], "continue") == 0)
+        return sh_break_builtin(state, argv);
+    if (strcmp(argv[0], "return") == 0)
+        return sh_return_builtin(state, argv);
+    if (strcmp(argv[0], "shift") == 0)
+        return sh_shift_builtin(state, argv);
     if (strcmp(argv[0], "fc") == 0)
         return sh_history_fc(state, argv, run_history);
     return unset_builtin(state, argv);

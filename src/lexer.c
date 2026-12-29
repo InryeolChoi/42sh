@@ -1,5 +1,6 @@
 #include "shell.h"
 #include "heredoc.h"
+#include "position.h"
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -20,6 +21,10 @@ struct lex_frame {
     char kind;
     bool quoted; /* Governed by double quotes, so ' is an ordinary byte. */
     size_t begin;
+    /* For a list of commands, whose ")" may also be that of a case. */
+    struct sh_position position;
+    bool in_word;
+    size_t word;
 };
 
 /* A here-document of a substitution whose body has not been reached yet. */
@@ -97,6 +102,7 @@ static enum sh_parse_result lex_push(struct lexer *lx, char kind, size_t begin)
     if (!lex_reserve(&frames, &lx->frame_cap, lx->depth, sizeof *lx->frames))
         return lex_fail(lx, begin, SH_PARSE_NOMEM);
     lx->frames = frames;
+    lx->frames[lx->depth] = (struct lex_frame){.position = SH_POSITION_START};
     lx->frames[lx->depth].kind = kind;
     lx->frames[lx->depth].quoted = kind == '"' || (kind == '{' && outer);
     lx->frames[lx->depth].begin = begin;
@@ -324,6 +330,39 @@ static enum sh_parse_result lex_take_bodies(struct lexer *lx)
     return result;
 }
 
+/*
+ * Follow the commands of a list inside a word up to the byte at the current
+ * place, which is not part of a comment.
+ */
+static void lex_follow(struct lexer *lx, struct lex_frame *frame)
+{
+    const char *at = lx->source + lx->pos;
+    size_t length = lx->pos - frame->word;
+    const char *word = lx->source + frame->word;
+    /* The second byte of an operator like ">&". */
+    bool joined = lx->pos > 0 && (at[-1] == '<' || at[-1] == '>');
+
+    if (!lex_is_delimiter(*at) || lex_procsub(lx, *at)) {
+        if (!frame->in_word && !(at[0] == '\\' && at[1] == '\n')) {
+            frame->in_word = true;
+            frame->word = lx->pos;
+        }
+        return;
+    }
+    if (frame->in_word)
+        sh_position_word(&frame->position, word, length,
+            (*at == '<' || *at == '>') && strspn(word, "0123456789") >= length);
+    frame->in_word = false;
+    if (*at == '\n')
+        sh_position_operator(&frame->position, SH_NEWLINE);
+    else if (*at == '<' || *at == '>')
+        sh_position_operator(&frame->position, SH_OUT);
+    else if (*at == ';')
+        sh_position_operator(&frame->position, at[1] == ';' ? SH_DSEMI : SH_SEMI);
+    else if ((*at == '&' || *at == '|') && !joined)
+        sh_position_operator(&frame->position, *at == '|' ? SH_PIPE : SH_AMP);
+}
+
 static enum sh_parse_result lex_take_word(struct lexer *lx, bool stop_at_close)
 {
     enum sh_parse_result result = SH_PARSE_OK;
@@ -331,7 +370,7 @@ static enum sh_parse_result lex_take_word(struct lexer *lx, bool stop_at_close)
 
     lx->text_len = 0;
     while (result == SH_PARSE_OK) {
-        const struct lex_frame *top =
+        struct lex_frame *top =
             lx->depth > 0 ? &lx->frames[lx->depth - 1] : NULL;
         char mode = top ? top->kind : '\0';
         bool list = mode == '(' || mode == 'A';
@@ -349,6 +388,8 @@ static enum sh_parse_result lex_take_word(struct lexer *lx, bool stop_at_close)
         if (!top && lex_is_delimiter(c) && !lex_procsub(lx, c))
             break;
         boundary = list && lex_is_delimiter(c);
+        if (mode == '(' && !(c == '#' && comment))
+            lex_follow(lx, top);
         if (c == '\\') {
             if (lx->source[lx->pos + 1] == '\0')
                 return lex_fail(lx, lx->pos, SH_PARSE_INCOMPLETE);
@@ -357,6 +398,8 @@ static enum sh_parse_result lex_take_word(struct lexer *lx, bool stop_at_close)
             result = lex_take(lx, 2);
         } else if (mode == '(' && c == '<' && lx->source[lx->pos + 1] == '<') {
             result = lex_take_heredoc(lx);
+            /* It has taken the operand, too. */
+            top->position.operand = false;
             boundary = false;
         } else if ((!top || mode == '(') && lex_procsub(lx, c)) {
             /* The '<' or '>' and the list are one word. */
@@ -377,11 +420,20 @@ static enum sh_parse_result lex_take_word(struct lexer *lx, bool stop_at_close)
             result = mode == '"' ? lex_pop(lx) : lex_push(lx, c, lx->pos);
         } else if (mode == '(' && c == '\n') {
             result = lex_take_bodies(lx);
+        } else if (mode == '(' && c == ';' && lx->source[lx->pos + 1] == ';') {
+            result = lex_take(lx, 2);
+        } else if (mode == '(' && (c == '(' || c == ')')
+            && sh_position_in_pattern(&top->position)) {
+            sh_position_operator(&top->position, c == '(' ? SH_OPEN : SH_CLOSE);
+            result = lex_take(lx, 1);
         } else if ((c == '}' && mode == '{')
             || (c == ')' && list)) {
             result = lex_pop(lx);
             if (stop_at_close && lx->depth == 0)
                 break;
+            /* The end of a subshell or of the "()" of a function. */
+            if (lx->depth > 0 && !lx->frames[lx->depth - 1].in_word)
+                sh_position_operator(&lx->frames[lx->depth - 1].position, SH_CLOSE);
         } else if (c == '(' && list) {
             /* Inside an expression the parentheses are no command list. */
             result = lex_push(lx, mode, lx->pos);
@@ -431,13 +483,13 @@ static enum sh_parse_result lex_operator(struct lexer *lx)
         {'|', '|', SH_OR}, {'|', '\0', SH_PIPE},
         {'<', '<', SH_HEREDOC}, {'<', '&', SH_DUP_IN}, {'<', '\0', SH_IN},
         {'>', '>', SH_APPEND}, {'>', '&', SH_DUP_OUT}, {'>', '\0', SH_OUT},
-        {';', '\0', SH_SEMI}, {'\n', '\0', SH_NEWLINE},
+        {';', ';', SH_DSEMI}, {';', '\0', SH_SEMI}, {'\n', '\0', SH_NEWLINE},
         {'(', '\0', SH_OPEN}, {')', '\0', SH_CLOSE},
     };
     size_t begin = lx->pos;
     char first = lx->source[lx->pos++];
 
-    if (first != ';' && first != '\n' && first != '(' && first != ')') {
+    if (first != '\n' && first != '(' && first != ')') {
         enum sh_parse_result result = lex_skip_continuations(lx);
 
         if (result != SH_PARSE_OK)
