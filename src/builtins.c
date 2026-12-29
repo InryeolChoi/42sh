@@ -638,7 +638,7 @@ static int jobs_builtin(const struct sh_state *state, char *const argv[])
     return status;
 }
 
-static int fg_or_bg_builtin(const struct sh_state *state, bool foreground, char *const argv[])
+static int fg_or_bg_builtin(struct sh_state *state, bool foreground, char *const argv[])
 {
     const char *name = foreground ? "fg" : "bg";
     size_t first = sh_first_operand(argv);
@@ -649,6 +649,7 @@ static int fg_or_bg_builtin(const struct sh_state *state, bool foreground, char 
     sh_jobs_reap(state->jobs);
     do {
         struct sh_job *job;
+        bool stopped;
 
         if (find_job_or_report(state->jobs, name, argv[first], &job) != 0)
             return 1;
@@ -658,10 +659,14 @@ static int fg_or_bg_builtin(const struct sh_state *state, bool foreground, char 
             dprintf(STDERR_FILENO, "%s\n", job->command);
             return sh_job_foreground(state->jobs, job, true);
         }
-        if (sh_job_background(state->jobs, job, true) != 0)
+        stopped = sh_job_state(job) == SH_JOB_STOPPED;
+        if (sh_job_background(state->jobs, job, true) != 0) {
             status = 1;
-        else
-            dprintf(STDERR_FILENO, "[%d] %s\n", job->id, job->command);
+            continue;
+        }
+        if (stopped)
+            state->last_pid = job->processes[job->count - 1].pid;
+        dprintf(STDERR_FILENO, "[%d] %s\n", job->id, job->command);
     } while (argv[first] && argv[++first]);
     return status;
 }

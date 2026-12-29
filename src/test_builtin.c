@@ -71,6 +71,36 @@ static int test_one_operand(const char *op, const char *operand)
     return test_file(op[1], operand);
 }
 
+static bool is_modified_later(const struct stat *later, const struct stat *earlier)
+{
+#ifdef __APPLE__
+    long later_part = later->st_mtimensec;
+    long earlier_part = earlier->st_mtimensec;
+#else
+    long later_part = later->st_mtim.tv_nsec;
+    long earlier_part = earlier->st_mtim.tv_nsec;
+#endif
+
+    if (later->st_mtime != earlier->st_mtime)
+        return later->st_mtime > earlier->st_mtime;
+    return later_part > earlier_part;
+}
+
+static int test_two_files(const char *left, const char *op, const char *right)
+{
+    struct stat left_info;
+    struct stat right_info;
+    bool has_left = stat(left, &left_info) == 0;
+    bool has_right = stat(right, &right_info) == 0;
+
+    if (strcmp(op, "-ef") == 0)
+        return !(has_left && has_right && left_info.st_dev == right_info.st_dev
+            && left_info.st_ino == right_info.st_ino);
+    if (strcmp(op, "-nt") == 0)
+        return !(has_left && (!has_right || is_modified_later(&left_info, &right_info)));
+    return !(has_right && (!has_left || is_modified_later(&right_info, &left_info)));
+}
+
 static int test_two_operands(const char *left, const char *op, const char *right)
 {
     intmax_t a;
@@ -80,6 +110,12 @@ static int test_two_operands(const char *left, const char *op, const char *right
         return strcmp(left, right) != 0;
     if (strcmp(op, "!=") == 0)
         return strcmp(left, right) == 0;
+    if (strcmp(op, "<") == 0)
+        return strcoll(left, right) >= 0;
+    if (strcmp(op, ">") == 0)
+        return strcoll(left, right) <= 0;
+    if (strcmp(op, "-ef") == 0 || strcmp(op, "-nt") == 0 || strcmp(op, "-ot") == 0)
+        return test_two_files(left, op, right);
     if (!read_integer(left, &a) || !read_integer(right, &b))
         return 2;
     if (strcmp(op, "-eq") == 0)
@@ -100,7 +136,7 @@ static int test_two_operands(const char *left, const char *op, const char *right
 static bool is_binary_operator(const char *op)
 {
     static const char *const operators[] = {
-        "=", "!=", "-eq", "-ne", "-gt", "-ge", "-lt", "-le",
+        "=", "!=", "<", ">", "-eq", "-ne", "-gt", "-ge", "-lt", "-le", "-ef", "-nt", "-ot",
     };
 
     for (size_t i = 0; i < sizeof(operators) / sizeof(operators[0]); i++) {

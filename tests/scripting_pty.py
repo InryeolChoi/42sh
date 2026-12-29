@@ -180,7 +180,7 @@ try:
     os.write(terminal, b"\x03")
     out = until(rb"T6\r" + END)
     assert b"no2" not in out, out
-    enter(b"trap - INT; kill $!; wait $!; echo gone$?", rb"\ngone143\r\n[^$]*" + END)
+    enter(b"trap - INT; kill $!; wait $!; echo gone$?", rb"\ngone143\r" + END)
     start(b"while test 1; do test 1; done; echo no$((1+1))")
     out = stop(b"\x03")
     assert b"no2" not in out, out

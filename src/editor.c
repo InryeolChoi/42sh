@@ -226,10 +226,60 @@ static int read_key(FILE *stream)
     return EOF;
 }
 
+static const int signals_ending_shell[] = {
+    SIGHUP, SIGQUIT, SIGPIPE, SIGALRM, SIGTERM, SIGUSR1, SIGUSR2,
+    SIGXCPU, SIGXFSZ, SIGVTALRM, SIGPROF,
+};
+#define ENDING_SIGNAL_COUNT (sizeof signals_ending_shell / sizeof *signals_ending_shell)
+
+static struct termios settings_before_editing;
+static volatile sig_atomic_t marks_pasted_text;
+
+static void restore_terminal_and_end(int signal)
+{
+    static const char stop_marking[] = "\033[?2004l\r";
+    struct sigaction standard = {.sa_handler = SIG_DFL};
+
+    if (marks_pasted_text)
+        (void)!write(STDERR_FILENO, stop_marking, sizeof stop_marking - 1);
+    tcsetattr(STDIN_FILENO, TCSANOW, &settings_before_editing);
+    sigemptyset(&standard.sa_mask);
+    sigaction(signal, &standard, NULL);
+    raise(signal);
+}
+
+static void replace_signal_action(void (*from)(int), void (*to)(int))
+{
+    struct sigaction replacing = {.sa_handler = to};
+
+    sigfillset(&replacing.sa_mask);
+    for (size_t i = 0; i < ENDING_SIGNAL_COUNT; i++) {
+        struct sigaction current;
+
+        if (sigaction(signals_ending_shell[i], NULL, &current) == 0
+            && !(current.sa_flags & SA_SIGINFO) && current.sa_handler == from)
+            sigaction(signals_ending_shell[i], &replacing, NULL);
+    }
+}
+
+static void guard_terminal(void)
+{
+    if (tcgetattr(STDIN_FILENO, &settings_before_editing) == 0)
+        replace_signal_action(SIG_DFL, restore_terminal_and_end);
+}
+
+static void stop_guarding_terminal(void)
+{
+    replace_signal_action(restore_terminal_and_end, SIG_DFL);
+    marks_pasted_text = 0;
+}
+
 static void prepare_terminal(int meta)
 {
+    const char *marking = rl_variable_value("enable-bracketed-paste");
     struct termios settings;
 
+    marks_pasted_text = marking && strcmp(marking, "on") == 0;
     rl_prep_terminal(meta);
     if (tcgetattr(STDIN_FILENO, &settings) == 0) {
         settings.c_cc[VMIN] = 0;
@@ -333,6 +383,7 @@ ssize_t sh_editor_getline(char **line, size_t *capacity,
     rl_getc_function = read_key;
     rl_prep_term_function = prepare_terminal;
     marked = mark_invisible_sequences(prompt);
+    guard_terminal();
     rl_callback_handler_install(marked ? marked : prompt, receive_finished_line);
     free(marked);
     watch_children(&saved);
@@ -343,6 +394,7 @@ ssize_t sh_editor_getline(char **line, size_t *capacity,
         rl_callback_sigcleanup();
         rl_callback_handler_remove();
     }
+    stop_guarding_terminal();
     unwatch_children(&saved);
     rl_inhibit_completion = inhibited;
     if (sh_editor_take_interrupt()) {
