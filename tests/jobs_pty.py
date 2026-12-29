@@ -53,8 +53,9 @@ try:
     send(b"bg\r")
     resumed = read_until(PROMPT)
     assert b"[1]" in resumed, resumed
+    assert b"| cat\r\n" in resumed, resumed
     send(b"fg\r")
-    read_until(b"sleep 20' | cat")
+    read_until(b"sleep 20' | cat\r\n")
     time.sleep(0.15)
     send(b"\x03")
     read_until(PROMPT)

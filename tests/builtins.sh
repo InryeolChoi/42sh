@@ -98,6 +98,27 @@ status=0
 "$shell" -c "exit 7 >'$work/no-such/out'; echo BAD" >"$work/exit" 2>"$work/error" || status=$?
 test "$status" = 1
 test ! -s "$work/exit"
+# The colon builtin succeeds whatever its arguments, and it accepts redirections.
+test "$("$shell" -c ':; echo $?')" = 0
+test "$("$shell" -c 'false; : a b c; echo $?')" = 0
+test "$("$shell" -c 'false; : $((1/1)) x; echo $?')" = 0
+test "$("$shell" -c 'type :')" = ': is a shell builtin'
+"$shell" -c ": >'$work/colon-file'"
+test -f "$work/colon-file"
+# The tests below change directory, so they need the shell's absolute path.
+case $shell in
+    /*) ;;
+    *) shell=$PWD/$shell ;;
+esac
+# With no PWD in the environment, the shell finds the current directory.
+expected=$(cd "$work" && pwd -P)
+test "$(cd "$work" && env -i "$shell" -c 'printf "%s" "$PWD"')" = "$expected"
+# A PWD that does not name the current directory is replaced.
+test "$(cd "$work" && env -i PWD=/nonexistent "$shell" -c 'printf "%s" "$PWD"')" = "$expected"
+test "$(cd "$work" && env -i PWD=relative "$shell" -c 'printf "%s" "$PWD"')" = "$expected"
+test "$(cd "$work" && env -i PWD=/ "$shell" -c 'printf "%s" "$PWD"')" = "$expected"
+# A PWD that names the current directory is kept.
+test "$(cd "$work" && env -i PWD="$work" "$shell" -c 'printf "%s" "$PWD"')" = "$work"
 
 # The editing modes, which also a shell without a terminal knows, among the options.
 modes() {
@@ -123,3 +144,60 @@ test "$("$shell" -c '(set -o nothing) 2>/dev/null; echo "${?}"; (set -Z) 2>/dev/
 2'
 test "$("$shell" -c '(set -o vi); x=$(set -o vi); set +o vi; set +o' | modes)" = 'set -o emacs
 set +o vi'
+# true, false, pwd, umask, times and ulimit, compared with Bash where Bash is POSIX.
+nonzero() {
+    if "$shell" -c "$1" >/dev/null 2>&1; then
+        printf 'Expected a failure for %s\n' "$1" >&2
+        exit 1
+    fi
+}
+compare() {
+    theirs=0 ours=0
+    bash --posix -c "$1" >/dev/null 2>&1 || theirs=$?
+    "$shell" -c "$1" >/dev/null 2>&1 || ours=$?
+    if [ "$ours" -ne "$theirs" ]; then
+        printf 'Unexpected status %s, expected %s for %s\n' "$ours" "$theirs" "$1" >&2
+        exit 1
+    fi
+}
+compare_out() {
+    theirs=$(bash --posix -c "$1" 2>/dev/null) && theirs_status=0 || theirs_status=$?
+    ours=$("$shell" -c "$1" 2>/dev/null) && ours_status=0 || ours_status=$?
+    if [ "$ours" != "$theirs" ] || [ "$ours_status" -ne "$theirs_status" ]; then
+        printf 'Unexpected output or status for %s\n' "$1" >&2
+        exit 1
+    fi
+}
+test "$("$shell" -c 'true; echo $?; false; echo $?; true x y; echo $?; false a; echo $?')" = '0
+1
+0
+1'
+mkdir "$work/real"
+ln -s real "$work/alias"
+test "$(cd "$work/alias" && "$shell" -c 'pwd')" = "$work/alias"
+test "$(cd "$work/alias" && "$shell" -c 'pwd -L')" = "$work/alias"
+test "$(cd "$work/alias" && "$shell" -c 'pwd -P')" = "$(cd "$work/real" && pwd -P)"
+nonzero 'pwd -x'
+compare_out 'umask; umask -S; umask 027; umask; umask -S; umask u=rwx,g=rx,o=; umask; umask g+w; umask; umask a=r; umask'
+test "$("$shell" -c 'umask 0777; umask u=r,g=,o=u; umask -S')" = 'u=r,g=,o='
+compare 'umask 9'
+compare 'umask -x'
+compare 'umask u=q'
+test "$("$shell" -c 'times' | grep -c -E '^[0-9]+m[0-9]+\.[0-9]{3}s [0-9]+m[0-9]+\.[0-9]{3}s$')" = 2
+compare 'times'
+compare_out 'ulimit -n 100; ulimit -n; ulimit -Sn; ulimit -Hn'
+compare_out 'ulimit -S -n 50; ulimit -n; ulimit -Hn'
+compare_out 'ulimit -c 0; ulimit -c'
+# -x is a real option of Linux Bash (file locks), so use a letter that no Bash has.
+compare 'ulimit -@'
+compare 'ulimit -n 99999999999'
+test "$("$shell" -c 'ulimit -a' | grep -c '(')" -ge 6
+# A shell started in a directory that was removed still runs its command or script.
+test "$(mkdir "$work/gone" && cd "$work/gone" && rmdir "$work/gone" && "$shell" -c 'echo ran')" = ran
+test "$(mkdir "$work/gone2" && cd "$work/gone2" && rmdir "$work/gone2" && echo 'echo ran-stdin' | "$shell")" = ran-stdin
+# A write that fails in umask, times or ulimit does not spoil the redirections after it.
+for builtin in umask times 'ulimit -n'; do
+    rm -f "$work/after"
+    "$shell" -c "trap '' PIPE; { sleep 0.2; $builtin; echo one >'$work/after'; } | true" >/dev/null 2>&1 || true
+    test -f "$work/after"
+done

@@ -1,4 +1,5 @@
 #include "shell.h"
+#include "builtins.h"
 #include "alias.h"
 #include "completion.h"
 #include "editor.h"
@@ -67,7 +68,7 @@ int main(int argc, char **argv, char **envp)
         state.params.count++;
     state.interactive = start.interactive
         || (!text && isatty(STDIN_FILENO) && isatty(STDERR_FILENO));
-    if (!sh_startup_variables(&state)) {
+    if (!sh_init_pwd(&state) || !sh_startup_variables(&state)) {
         fputs("42sh: cannot initialize variables\n", stderr);
         sh_state_destroy(&state);
         free(script);
