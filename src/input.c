@@ -1,10 +1,14 @@
 #include "shell.h"
 #include "alias.h"
 #include "completion.h"
+#include "compound.h"
 #include "heredoc.h"
 #include "editor.h"
 #include "jobs.h"
+#include "options.h"
+#include "prompt.h"
 #include "sh_history.h"
+#include "trap.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -13,13 +17,29 @@
 #include <string.h>
 #include <unistd.h>
 
+/* A terminal that is gone also reads as an end, again and again. */
+#define ENDS_IGNORED 10
+
 /* Where the text of here-documents comes from. */
 struct text_source {
     FILE *input;
-    struct sh_jobs *jobs;
+    struct sh_state *state;
+    size_t *lines; /* Counts what is read. */
     bool editing;
+    bool verbose;
     bool interrupted;
 };
+
+static ssize_t read_typed(struct sh_state *state, char **line, size_t *capacity,
+                          enum sh_editor_purpose purpose)
+{
+    char *prompt = sh_prompt(state, purpose == SH_EDITOR_COMMAND ? "PS1" : "PS2");
+    ssize_t length = sh_editor_getline(line, capacity, purpose, prompt ? prompt : "",
+        state->jobs);
+
+    free(prompt);
+    return length;
+}
 
 /*
  * What is typed ahead is in the terminal as the line editor wants it, so only that
@@ -30,17 +50,26 @@ static ssize_t read_text(char **line, size_t *capacity, void *context)
     struct text_source *source = context;
     ssize_t length;
 
-    if (!source->editing)
-        return getline(line, capacity, source->input);
-    length = sh_editor_getline(line, capacity, SH_EDITOR_TEXT, source->jobs);
-    source->interrupted = length == SH_EDITOR_INTERRUPTED;
+    if (source->editing)
+        length = read_typed(source->state, line, capacity, SH_EDITOR_TEXT);
+    else
+        length = getline(line, capacity, source->input);
+    source->interrupted = source->editing && length == SH_EDITOR_INTERRUPTED;
+    *source->lines += length >= 0;
+    if (source->verbose && length >= 0)
+        fputs(*line, stderr);
     return length;
+}
+
+static bool is_verbose(const struct sh_state *state)
+{
+    return sh_option_on(state, SH_VERBOSE) && !state->echoed;
 }
 
 /* source is what was typed after alias expansion. */
 static enum sh_parse_result process_text(struct sh_state *state, const char *source,
                                     const char *typed, size_t *error, FILE *input, struct sh_heredocs *docs,
-                                    bool editing, bool *handled)
+                                    bool editing, size_t *lines, bool *handled)
 {
     struct sh_tokens tokens = {0};
     struct sh_node *root = NULL;
@@ -50,7 +79,8 @@ static enum sh_parse_result process_text(struct sh_state *state, const char *sou
         result = sh_parse(&tokens, &root, error);
         if (result == SH_PARSE_OK || result == SH_PARSE_INCOMPLETE) {
             struct text_source text = {
-                .input = input, .jobs = state->jobs, .editing = editing,
+                .input = input, .state = state, .editing = editing, .lines = lines,
+                .verbose = is_verbose(state),
             };
             enum sh_parse_result collected = sh_collect_heredocs(docs, &tokens, read_text,
                                                                  &text);
@@ -78,10 +108,15 @@ static enum sh_parse_result process_text(struct sh_state *state, const char *sou
     if (editing && (result == SH_PARSE_OK || result == SH_PARSE_SYNTAX))
         sh_history_add(typed);
     if (result == SH_PARSE_OK && root) {
+        const char *outer = state->command_line;
+
         *handled = true;
         state->command_line = source;
         sh_execute(state, root);
-        state->command_line = NULL;
+        state->command_line = outer;
+        /* Whatever it left has come to its end here. */
+        if (editing)
+            state->jump = SH_JUMP_NONE;
     }
     if (result != SH_PARSE_INCOMPLETE)
         sh_heredocs_destroy(docs);
@@ -92,7 +127,7 @@ static enum sh_parse_result process_text(struct sh_state *state, const char *sou
 
 static enum sh_parse_result process(struct sh_state *state, const char *typed,
                                     size_t *error, FILE *input, struct sh_heredocs *docs,
-                                    bool editing, bool *handled)
+                                    bool editing, size_t *lines, bool *handled)
 {
     enum sh_parse_result result;
     char *expanded;
@@ -107,7 +142,7 @@ static enum sh_parse_result process(struct sh_state *state, const char *typed,
         return SH_PARSE_OK;
     }
     result = process_text(state, expanded ? expanded : typed, typed, error, input, docs,
-                          editing, handled);
+                          editing, lines, handled);
     free(expanded);
     return result;
 }
@@ -198,7 +233,9 @@ static enum sh_history_result expand_line(struct sh_state *state, char **source,
     return result;
 }
 
-bool sh_eval_stream(struct sh_state *state, FILE *input)
+/* The first line has the given number. Returns whether there were any commands. */
+static bool evaluate(struct sh_state *state, FILE *input, size_t first_line,
+                     enum sh_parse_result *outcome)
 {
     /* An interactive shell also evaluates text that nobody typed, for fc. */
     bool editing = state->interactive && input == stdin;
@@ -207,11 +244,13 @@ bool sh_eval_stream(struct sh_state *state, FILE *input)
     char *source = NULL;
     size_t used = 0;
     size_t error = 0;
+    size_t lines = 0;
+    unsigned ends = 0;
     struct sh_heredocs docs = {0};
     bool handled = false;
     enum sh_parse_result result = SH_PARSE_OK;
 
-    while (!state->exit_requested) {
+    while (!state->exit_requested && state->jump == SH_JUMP_NONE) {
         ssize_t len;
 
         if (state->jobs) {
@@ -220,8 +259,8 @@ bool sh_eval_stream(struct sh_state *state, FILE *input)
         }
         if (editing) {
             sh_completion_context(used ? source : "");
-            len = sh_editor_getline(&line, &capacity,
-                used ? SH_EDITOR_CONTINUATION : SH_EDITOR_COMMAND, state->jobs);
+            len = read_typed(state, &line, &capacity,
+                used ? SH_EDITOR_CONTINUATION : SH_EDITOR_COMMAND);
         } else {
             len = getline(&line, &capacity, input);
         }
@@ -231,9 +270,15 @@ bool sh_eval_stream(struct sh_state *state, FILE *input)
             used = 0;
             state->last_status = 130;
             handled = true;
+            sh_trap_run(state);
             continue;
         }
         if (len < 0) {
+            if (editing && sh_option_on(state, SH_IGNOREEOF) && ends++ < ENDS_IGNORED) {
+                fputs("42sh: use \"exit\" to leave the shell\n", stderr);
+                handled = true;
+                continue;
+            }
             if (editing && state->jobs
                 && sh_jobs_have_stopped(state->jobs)) {
                 if (state->exit_warning) {
@@ -248,6 +293,15 @@ bool sh_eval_stream(struct sh_state *state, FILE *input)
             }
             break;
         }
+        ends = 0;
+        if (!used) {
+            state->line = first_line + lines;
+            /* What came while the shell waited for the line. */
+            sh_trap_run(state);
+        }
+        lines++;
+        if (is_verbose(state))
+            fputs(line, stderr);
         if (editing) {
             enum sh_history_result expansion = expand_line(state, &source, &used, line);
 
@@ -262,7 +316,7 @@ bool sh_eval_stream(struct sh_state *state, FILE *input)
             result = SH_PARSE_NOMEM;
             break;
         }
-        result = process(state, source, &error, input, &docs, editing, &handled);
+        result = process(state, source, &error, input, &docs, editing, &lines, &handled);
         if (result != SH_PARSE_INCOMPLETE) {
             report(state, result, error);
             if (result != SH_PARSE_OK)
@@ -292,14 +346,24 @@ bool sh_eval_stream(struct sh_state *state, FILE *input)
     sh_heredocs_destroy(&docs);
     free(source);
     free(line);
+    *outcome = result;
     return handled;
 }
 
+bool sh_eval_stream(struct sh_state *state, FILE *input)
+{
+    enum sh_parse_result outcome;
 
-bool sh_eval_text(struct sh_state *state, const char *text)
+    return evaluate(state, input, 1, &outcome);
+}
+
+static bool evaluate_text(struct sh_state *state, const char *text, size_t first_line,
+                          enum sh_parse_result *outcome)
 {
     FILE *commands;
     bool handled;
+
+    *outcome = SH_PARSE_OK;
 
     if (!*text)
         return false;
@@ -309,7 +373,36 @@ bool sh_eval_text(struct sh_state *state, const char *text)
         state->last_status = 1;
         return true;
     }
-    handled = sh_eval_stream(state, commands);
+    handled = evaluate(state, commands, first_line, outcome);
     fclose(commands);
     return handled;
+}
+
+bool sh_eval_text(struct sh_state *state, const char *text)
+{
+    enum sh_parse_result outcome;
+
+    return evaluate_text(state, text, sh_line_number(state), &outcome);
+}
+
+bool sh_eval_source(struct sh_state *state, const char *text, size_t first_line, bool echoed)
+{
+    struct sh_state outer = *state;
+    enum sh_parse_result outcome;
+
+    if (!sh_compound_enter(state))
+        return true;
+    /* This may be all that is left to do here, but its commands are more. */
+    state->exec_in_place = false;
+    state->echoed = echoed;
+    if (!evaluate_text(state, text, first_line, &outcome))
+        state->last_status = 0;
+    state->exec_in_place = outer.exec_in_place;
+    state->command_line = outer.command_line;
+    state->command_begin = outer.command_begin;
+    state->command_end = outer.command_end;
+    state->line = outer.line;
+    state->echoed = outer.echoed;
+    sh_compound_leave(state);
+    return outcome == SH_PARSE_OK;
 }

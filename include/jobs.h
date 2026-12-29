@@ -56,12 +56,13 @@ struct sh_job {
     unsigned long recency;
     char *command;
     bool remember_status; /* Keep this job's last process status. */
+    bool pipefail; /* Its status is the last one that is not 0. */
     size_t capacity;
     size_t count;
     struct sh_process processes[];
 };
 
-#define SH_JOBS_SIGNALS 5
+#define SH_JOBS_SIGNALS 6
 
 struct sh_completed {
     struct sh_completed *next;
@@ -69,18 +70,28 @@ struct sh_completed {
     int status;
 };
 
+/* Signals that also end a wait. Their handlers note them for pending. */
+struct sh_jobs_traps {
+    sigset_t signals;
+    int (*pending)(void); /* One that has come, or 0. */
+};
+
 struct sh_jobs {
     struct sh_job *first; /* Ascending id. */
+    struct sh_job *inherited; /* Those of the shell that this one is a child of. */
     struct sh_completed *completed; /* Finished background statuses, newest first. */
     size_t completed_count;
     unsigned long recency;
     bool control;
     bool child;
+    bool own_signals; /* original is valid: the shell has set its own. */
+    bool notify_now; /* Report changes also while a line is being typed. */
     /*
      * The signal that ended or stopped the last foreground job. SIGINT stays, also
      * after other jobs, until the owner has set this to 0.
      */
     int interruption;
+    const struct sh_jobs_traps *traps; /* Null if no other signal ends a wait. */
     int terminal;
     pid_t shell_pgid;
     pid_t original_pgid;
@@ -107,6 +118,22 @@ bool sh_jobs_init(struct sh_jobs *jobs, int terminal);
  */
 void sh_jobs_destroy(struct sh_jobs *jobs);
 
+/*
+ * Turn job control on or off for new jobs. A shell that did not begin with it only
+ * needs process groups; it uses the terminal if it is in its foreground. False if
+ * that is not possible.
+ */
+bool sh_jobs_set_control(struct sh_jobs *jobs, bool on);
+
+/* Is there anything for sh_jobs_notify to print? */
+bool sh_jobs_have_news(const struct sh_jobs *jobs);
+
+/* Hand back only the terminal and signals, to run a program in place of the shell. */
+void sh_jobs_release(struct sh_jobs *jobs);
+
+/* Take them again after that failed. */
+void sh_jobs_retake(struct sh_jobs *jobs);
+
 /* Create a job able to hold capacity processes. Null when out of memory. */
 struct sh_job *sh_job_new(struct sh_jobs *jobs, const char *command,
     size_t capacity);
@@ -124,6 +151,20 @@ bool sh_job_add(struct sh_job *job, pid_t pid);
  */
 void sh_jobs_child(struct sh_jobs *jobs, const struct sh_job *job,
     bool foreground);
+
+/*
+ * fork with SIGINT held back. The child sets its signals and then restores the mask in
+ * before. A Ctrl-C that comes during the fork may miss the child; with pass, the shell
+ * hands it on, or it would wait for a child that nothing has told to stop.
+ */
+pid_t sh_fork(bool pass, sigset_t *before);
+
+/*
+ * sh_fork, and sh_jobs_child in the child. A SIGINT that comes meanwhile waits until the
+ * child has its own signals, or the handler of the shell would take it there. A
+ * background job never sees it.
+ */
+pid_t sh_jobs_fork(struct sh_jobs *jobs, const struct sh_job *job, bool foreground);
 
 /* Forget a job without waiting, normally one with no processes. */
 void sh_job_discard(struct sh_jobs *jobs, struct sh_job *job);
@@ -158,13 +199,21 @@ void sh_jobs_notify(struct sh_jobs *jobs, FILE *output);
 void sh_jobs_print(struct sh_jobs *jobs, struct sh_job *job,
     enum sh_job_format format, FILE *output);
 
+/*
+ * Begin the registry of a child, which keeps the jobs of the shell, without discard, only
+ * to show or signal them. sh_jobs_visible gives them as a registry while the child has
+ * none of its own; otherwise it returns jobs.
+ */
+void sh_jobs_inherit(struct sh_jobs *jobs, struct sh_jobs *shell, struct sh_job *discard);
+struct sh_jobs *sh_jobs_visible(struct sh_jobs *jobs, struct sh_jobs *view);
+
 /* Resolve %n, %%, %+, %-, %, %prefix or %?substring; null means current. */
 enum sh_job_lookup sh_jobs_find(const struct sh_jobs *jobs, const char *spec,
     struct sh_job **job);
 
 enum sh_job_state sh_job_state(const struct sh_job *job);
 
-/* Shell status of a stopped or completed job, from its last process. */
+/* Shell status of a stopped or completed job: from its last process, or see pipefail. */
 int sh_job_status(const struct sh_job *job);
 
 /* True when at least one registered job is stopped. */
@@ -191,7 +240,7 @@ void sh_jobs_watch_end(const struct sh_jobs_watch *watch);
 
 /*
  * These return zero once there is a status, which may well be 130 if a child
- * ended with it. Otherwise they return the signal, SIGINT or SIGTSTP, that told
+ * ended with it. Otherwise they return the signal, SIGINT, SIGTSTP or a trap, that told
  * the shell to stop waiting; the job is as it was and *status is not set.
  * Under job control a process that stops, or was stopped, ends the wait for it
  * with 128 + its stop signal.
@@ -201,7 +250,7 @@ void sh_jobs_watch_end(const struct sh_jobs_watch *watch);
 int sh_jobs_wait_pid(struct sh_jobs *jobs, pid_t pid,
     const struct sh_jobs_watch *watch, int *status);
 
-/* Wait for all processes in a job; its status is that of the last one. */
+/* Wait for all processes in a job; for its status see sh_job_status. */
 int sh_jobs_wait_job(struct sh_jobs *jobs, struct sh_job *job,
     const struct sh_jobs_watch *watch, int *status);
 

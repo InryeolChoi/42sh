@@ -316,6 +316,15 @@ static int inhibit_expansion(char *line, int index)
     return line[index + 1] == '(';
 }
 
+/* A character device such as /dev/null is not a history file: nothing is
+   loaded from it and nothing is saved to it. */
+static bool is_character_device(const char *path)
+{
+    struct stat status;
+
+    return stat(path, &status) == 0 && S_ISCHR(status.st_mode);
+}
+
 bool sh_history_init(const struct sh_state *state)
 {
     sh_history_destroy();
@@ -328,6 +337,10 @@ bool sh_history_init(const struct sh_state *state)
     session.active = true;
     session.owner = getpid();
     session.path = history_path(state);
+    if (session.path && is_character_device(session.path)) {
+        free(session.path);
+        session.path = NULL;
+    }
     if (session.path && !load_file(session.path)) {
         /* It may be something else, so leave it alone. */
         free(session.path);
@@ -344,6 +357,11 @@ void sh_history_destroy(void)
     history_base = 1;
     free(session.path);
     memset(&session, 0, sizeof session);
+}
+
+int sh_history_next(void)
+{
+    return history_base + history_length;
 }
 
 void sh_history_add(const char *command)
@@ -382,30 +400,33 @@ static void remove_current(void)
 
 /* Expansion */
 
-/* The quote left open at the end of text, or 0. */
-static char open_quote(const char *text)
+/* The quote left open at the end of text, or "". */
+static const char *open_quote(const char *text)
 {
-    char quote = 0;
+    const char *quote = "";
     bool word_start = true;
 
     for (; *text; text++) {
         bool blank = strchr(" \t\n;&|()<>", *text) != NULL;
 
-        if (*text == '\\' && quote != '\'') {
+        if (*text == '\\' && *quote != '\'') {
             if (!*++text)
                 break;
-        } else if (quote) {
-            if (*text == quote)
-                quote = 0;
+        } else if (*quote) {
+            if (*text == quote[strlen(quote) - 1])
+                quote = "";
+        } else if (*text == '$' && text[1] == '\'') {
+            quote = "$'";
+            text++;
         } else if (*text == '\'' || *text == '"') {
-            quote = *text;
+            quote = *text == '"' ? "\"" : "'";
         } else if (*text == '#' && word_start) {
             text += strcspn(text, "\n");
             if (!*text)
                 break;
             blank = true;
         }
-        word_start = blank && !quote;
+        word_start = blank && !*quote;
     }
     return quote;
 }
@@ -413,7 +434,7 @@ static char open_quote(const char *text)
 enum sh_history_result sh_history_expand(const char *before, const char *line,
     char **expanded)
 {
-    char quote = before ? open_quote(before) : 0;
+    const char *quote = before ? open_quote(before) : "";
     size_t length = strlen(line);
     bool newline = length > 0 && line[length - 1] == '\n';
     struct text input = {0};
@@ -424,7 +445,7 @@ enum sh_history_result sh_history_expand(const char *before, const char *line,
 
     *expanded = NULL;
     /* History takes one line, so repeat the quote that is still open. */
-    ok = (!quote || add_text(&input, &quote, 1))
+    ok = add_string(&input, quote)
         && add_text(&input, line, length - newline);
     if (ok) {
         using_history();
@@ -436,7 +457,7 @@ enum sh_history_result sh_history_expand(const char *before, const char *line,
         free(result);
         return SH_HISTORY_ERROR;
     }
-    ok = ok && result && add_string(&output, result + (quote && *result))
+    ok = ok && result && add_string(&output, result + (strncmp(result, quote, strlen(quote)) == 0 ? strlen(quote) : 0))
         && (!newline || add_text(&output, "\n", 1));
     free(result);
     if (!ok) {

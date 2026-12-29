@@ -1,10 +1,13 @@
 #include "expansion.h"
+#include "options.h"
+#include "pathname.h"
 #include "arithmetic.h"
 #include "heredoc.h"
 #include "procsub.h"
+#include "quote.h"
 
+#include <errno.h>
 #include <fnmatch.h>
-#include <glob.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <pwd.h>
@@ -27,7 +30,9 @@ enum origin {
     LITERAL, /* Unquoted in the word itself: can be a pattern. */
     RESULT,  /* From an unquoted expansion: can also be split. */
     QUOTED,  /* Stands for itself. */
-    EMPTY    /* No byte, but quotes were here, so the field exists. */
+    EMPTY,   /* No byte, but quotes were here, so the field exists. */
+    BREAK,   /* No byte. The field ends here, whatever is quoted. */
+    NOTHING  /* No byte, for a "$@" without any: quotes make no field. */
 };
 
 struct cell {
@@ -55,6 +60,7 @@ struct expansion {
     int *status; /* For that of the last command substitution, or null. */
     struct cells cells;
     bool assignment; /* A tilde may follow an unquoted colon. */
+    bool fields; /* The result is split, so $@ can make several. */
     unsigned skipping; /* Parsing a word whose value is not needed. */
     unsigned depth;
 };
@@ -137,7 +143,7 @@ static char *cells_to_string(const struct cell *cells, size_t count)
         return NULL;
     }
     for (size_t i = 0; i < count; i++) {
-        if (cells[i].origin != EMPTY)
+        if (cells[i].origin < EMPTY)
             text[length++] = cells[i].byte;
     }
     text[length] = '\0';
@@ -148,32 +154,44 @@ static char *cells_to_string(const struct cell *cells, size_t count)
 static char *make_pattern(const struct cell *cells, size_t count)
 {
     char *text = count < SIZE_MAX / 2 ? malloc(count * 2 + 1) : NULL;
+    char *escaped_pattern = text ? malloc(count * 2 + 1) : NULL;
     size_t length = 0;
 
-    if (!text) {
+    if (!escaped_pattern) {
+        free(text);
         out_of_memory();
         return NULL;
     }
     for (size_t i = 0; i < count; i++) {
-        if (cells[i].origin == EMPTY)
+        if (cells[i].origin >= EMPTY)
             continue;
-        /* The last three only matter inside brackets. */
+        /* The last ones only matter inside brackets, as in [[:alpha:]]. */
         if (cells[i].origin == QUOTED && cells[i].byte != '\0'
-            && strchr("\\*?[]!^-", cells[i].byte))
+            && strchr("\\*?[]!^-:.=", cells[i].byte))
             text[length++] = '\\';
         text[length++] = cells[i].byte;
     }
     text[length] = '\0';
-    return text;
+    sh_escape_unclosed_brackets(text, escaped_pattern);
+    free(text);
+    return escaped_pattern;
 }
 
 /* Parameters */
 
 struct parameter {
     char *name;
-    const char *value; /* Null if unset. May point to status or a variable. */
-    char status[32];
+    const char *value; /* Null if unset. May point to a member or a variable. */
+    char status[32]; /* Also holds the letters of $-. */
+    char *joined;
+    char list; /* '@' or '*' for all positional parameters. */
 };
+
+static void free_parameter(struct parameter *parameter)
+{
+    free(parameter->name);
+    free(parameter->joined);
+}
 
 static bool name_char(char c, bool first)
 {
@@ -186,7 +204,7 @@ static size_t parameter_length(const char *text)
 {
     size_t length = 0;
 
-    if (*text == '?' || *text == '!')
+    if (*text && strchr("?!#@*$-", *text))
         return 1;
     if (*text >= '0' && *text <= '9') {
         while (text[length] >= '0' && text[length] <= '9')
@@ -198,36 +216,113 @@ static size_t parameter_length(const char *text)
     return length;
 }
 
-/* Take a name from the input and look it up. The caller frees the name. */
-static bool read_parameter(struct expansion *ex, struct parameter *parameter)
+/* The positional parameters in one string, as for "$*". */
+static char *join_params(const struct sh_state *state, char list)
 {
-    size_t length = parameter_length(ex->input);
+    const struct sh_var *ifs = sh_var_find(state, "IFS");
+    char separator = list == '*' && ifs && ifs->has_value ? *ifs->value : ' ';
+    size_t size = 1;
+    size_t length = 0;
+    char *text;
+
+    for (size_t i = 0; i < state->params.count; i++)
+        size += strlen(state->params.items[i]) + 1;
+    text = malloc(size);
+    if (!text)
+        return NULL;
+    for (size_t i = 0; i < state->params.count; i++) {
+        size_t part = strlen(state->params.items[i]);
+
+        if (i > 0 && separator)
+            text[length++] = separator;
+        memcpy(text + length, state->params.items[i], part);
+        length += part;
+    }
+    text[length] = '\0';
+    return text;
+}
+
+/* The parameters that are no variables. False if out of memory. */
+static bool special_value(const struct sh_state *state, struct parameter *parameter)
+{
+    const char *name = parameter->name;
+    long number = -1;
+
+    switch (*name) {
+    case '?':
+        number = state->last_status;
+        break;
+    case '#':
+        number = (long)state->params.count;
+        break;
+    case '$':
+        number = (long)state->pid;
+        break;
+    case '!':
+        number = state->last_pid > 0 ? (long)state->last_pid : -1;
+        break;
+    case '-':
+        sh_option_letters(state, parameter->status);
+        parameter->value = parameter->status;
+        break;
+    case '@':
+    case '*':
+        parameter->list = *name;
+        if (state->params.count == 0)
+            break;
+        parameter->joined = join_params(state, *name);
+        if (!parameter->joined)
+            return out_of_memory();
+        parameter->value = parameter->joined;
+        break;
+    default:
+        errno = 0;
+        number = strtol(name, NULL, 10);
+        if (number == 0)
+            parameter->value = state->name;
+        else if (errno == 0 && (unsigned long)number <= state->params.count)
+            parameter->value = state->params.items[number - 1];
+        return true;
+    }
+    if (number >= 0) {
+        snprintf(parameter->status, sizeof parameter->status, "%ld", number);
+        parameter->value = parameter->status;
+    }
+    return true;
+}
+
+/*
+ * Take a name of the given length from the input and look it up. The caller frees
+ * the parameter after success.
+ */
+static bool read_parameter(struct expansion *ex, struct parameter *parameter,
+    size_t length)
+{
     const struct sh_var *var;
 
     parameter->value = NULL;
+    parameter->joined = NULL;
+    parameter->list = '\0';
     parameter->name = malloc(length + 1);
     if (!parameter->name)
         return out_of_memory();
     memcpy(parameter->name, ex->input, length);
     parameter->name[length] = '\0';
     ex->input += length;
-    if (strcmp(parameter->name, "?") == 0) {
-        snprintf(parameter->status, sizeof parameter->status, "%d",
-            ex->state->last_status);
-        parameter->value = parameter->status;
-        return true;
-    }
-    if (strcmp(parameter->name, "!") == 0) {
-        if (ex->state->last_pid > 0) {
-            snprintf(parameter->status, sizeof parameter->status, "%ld",
-                (long)ex->state->last_pid);
-            parameter->value = parameter->status;
-        }
-        return true;
+    if (!name_char(*parameter->name, true)) {
+        bool ok = special_value(ex->state, parameter);
+
+        if (!ok)
+            free_parameter(parameter);
+        return ok;
     }
     var = sh_var_find(ex->state, parameter->name);
-    if (var && var->has_value)
+    if (var && var->has_value) {
         parameter->value = var->value;
+    } else if (!var && strcmp(parameter->name, "LINENO") == 0) {
+        snprintf(parameter->status, sizeof parameter->status, "%zu", sh_line_number(ex->state));
+        parameter->value = parameter->status;
+    }
     return true;
 }
 
@@ -236,6 +331,37 @@ static bool append_value(struct expansion *ex, const char *value,
 {
     return !value || append(ex, value, strlen(value),
         quoting == UNQUOTED ? RESULT : QUOTED);
+}
+
+/* With nounset, using an unset parameter is an error. */
+static bool is_set(const struct expansion *ex, const struct parameter *parameter)
+{
+    if (parameter->value || parameter->list || ex->skipping
+        || !sh_option_on(ex->state, SH_NOUNSET))
+        return true;
+    return fail("%s: parameter not set", parameter->name);
+}
+
+/* Each positional parameter becomes a field of its own where that is possible. */
+static bool append_parameter(struct expansion *ex, const struct parameter *parameter,
+    enum quoting quoting)
+{
+    const struct sh_params *params = &ex->state->params;
+    bool quoted = quoting != UNQUOTED;
+    bool ok = true;
+
+    if (!is_set(ex, parameter))
+        return false;
+    if (!parameter->list || !ex->fields || (quoted && parameter->list == '*'))
+        return append_value(ex, parameter->value, quoting);
+    if (quoted && params->count == 0)
+        return append(ex, "", 1, NOTHING);
+    for (size_t i = 0; ok && i < params->count; i++) {
+        ok = i == 0 || append(ex, "", 1, BREAK);
+        ok = ok && (!quoted || append_empty(ex));
+        ok = ok && append_value(ex, params->items[i], quoting);
+    }
+    return ok;
 }
 
 static bool skip_word(struct expansion *ex, enum quoting quoting)
@@ -253,13 +379,16 @@ static char *separate_word(struct expansion *ex, enum quoting quoting,
     char *(*convert)(const struct cell *, size_t))
 {
     struct cells outer = ex->cells;
+    bool fields = ex->fields;
     char *text = NULL;
 
     ex->cells = (struct cells){0};
+    ex->fields = false;
     if (scan_text(ex, quoting, true))
         text = convert(ex->cells.items, ex->cells.count);
     free(ex->cells.items);
     ex->cells = outer;
+    ex->fields = fields;
     return text;
 }
 
@@ -273,6 +402,8 @@ static bool assign_default(struct expansion *ex, const char *name,
         return fail("%s: cannot assign in this way", name);
     if (!ex->assignable)
         return fail("%s: cannot assign in this context", name);
+    if (!sh_var_writable(ex->state, name))
+        return false;
     value = separate_word(ex, quoting, cells_to_string);
     if (!value)
         return false;
@@ -309,7 +440,7 @@ static bool expand_conditional(struct expansion *ex,
     if (operator == '+')
         return present ? scan_text(ex, quoting, true) : skip_word(ex, quoting);
     if (present || ex->skipping)
-        return append_value(ex, parameter->value, quoting)
+        return append_parameter(ex, parameter, quoting)
             && skip_word(ex, quoting);
     if (operator == '-')
         return scan_text(ex, quoting, true);
@@ -357,6 +488,8 @@ static bool expand_trimmed(struct expansion *ex,
     bool ok;
 
     ex->input += longest;
+    if (!is_set(ex, parameter))
+        return false;
     if (!parameter->value || ex->skipping)
         return skip_word(ex, UNQUOTED);
     /* The pattern might assign to the variable that owns the value. */
@@ -379,12 +512,13 @@ static bool expand_length(struct expansion *ex, enum quoting quoting)
     bool ok;
 
     ex->input++;
-    if (!read_parameter(ex, &parameter))
+    if (!read_parameter(ex, &parameter, parameter_length(ex->input)))
         return false;
     snprintf(length, sizeof length, "%zu",
-        parameter.value ? strlen(parameter.value) : (size_t)0);
-    ok = append_value(ex, length, quoting);
-    free(parameter.name);
+        parameter.list ? ex->state->params.count
+                       : parameter.value ? strlen(parameter.value) : (size_t)0);
+    ok = is_set(ex, &parameter) && append_value(ex, length, quoting);
+    free_parameter(&parameter);
     return ok;
 }
 
@@ -394,7 +528,7 @@ static bool expand_operator(struct expansion *ex,
     const char *operator = ex->input;
 
     if (*operator == '}')
-        return append_value(ex, parameter->value, quoting);
+        return append_parameter(ex, parameter, quoting);
     if (*operator == '%' || *operator == '#')
         return expand_trimmed(ex, parameter, quoting);
     if (*operator == ':')
@@ -412,13 +546,14 @@ static bool expand_braced(struct expansion *ex, enum quoting quoting)
     struct parameter parameter;
     bool ok;
 
+    /* "${#}" is the number of parameters, and so is it in "${#:-word}". */
     if (*ex->input == '#' && parameter_length(ex->input + 1) > 0) {
         ok = expand_length(ex, inner);
     } else if (parameter_length(ex->input) > 0) {
-        if (!read_parameter(ex, &parameter))
+        if (!read_parameter(ex, &parameter, parameter_length(ex->input)))
             return false;
         ok = expand_operator(ex, &parameter, inner);
-        free(parameter.name);
+        free_parameter(&parameter);
     } else {
         ok = fail("${%.1s: bad substitution", ex->input);
     }
@@ -704,6 +839,7 @@ static bool scan_dollar(struct expansion *ex, enum quoting quoting,
     enum origin origin)
 {
     struct parameter parameter;
+    size_t length;
     bool ok;
 
     ex->input++;
@@ -711,13 +847,16 @@ static bool scan_dollar(struct expansion *ex, enum quoting quoting,
         ex->input++;
         return expand_braced(ex, quoting);
     }
-    /* Positional parameters do not exist yet. */
-    if (*ex->input != '?' && *ex->input != '!' && !name_char(*ex->input, true))
+    length = parameter_length(ex->input);
+    if (length == 0)
         return append(ex, "$", 1, origin);
-    if (!read_parameter(ex, &parameter))
+    /* Without braces, only one digit belongs to it. */
+    if (*ex->input >= '0' && *ex->input <= '9')
+        length = 1;
+    if (!read_parameter(ex, &parameter, length))
         return false;
-    ok = append_value(ex, parameter.value, quoting);
-    free(parameter.name);
+    ok = append_parameter(ex, &parameter, quoting);
+    free_parameter(&parameter);
     return ok;
 }
 
@@ -748,6 +887,23 @@ static bool scan_single_quotes(struct expansion *ex)
         return fail("unterminated quote");
     ex->input = end + 1;
     return append_empty(ex) && append(ex, start, (size_t)(end - start), QUOTED);
+}
+
+static bool scan_dollar_quotes(struct expansion *ex)
+{
+    char byte;
+
+    ex->input += 2;
+    if (!append_empty(ex))
+        return false;
+    while (sh_dollar_quote_next(&ex->input, &byte)) {
+        if (!append(ex, &byte, 1, QUOTED))
+            return false;
+    }
+    if (!*ex->input)
+        return fail("unterminated quote");
+    ex->input++;
+    return true;
 }
 
 static bool scan_double_quotes(struct expansion *ex)
@@ -791,6 +947,8 @@ static bool scan_text(struct expansion *ex, enum quoting quoting, bool braced)
             ok = scan_arithmetic(ex, quoting);
         } else if (at_substitution(ex->input)) {
             ok = scan_substitution(ex, quoting);
+        } else if (c == '$' && ex->input[1] == '\'' && quoting == UNQUOTED) {
+            ok = scan_dollar_quotes(ex);
         } else if (c == '$') {
             ok = scan_dollar(ex, quoting, origin);
         } else if (c == '\'' && quoting == UNQUOTED) {
@@ -830,6 +988,17 @@ static char *expand_to_string(const struct sh_state *state,
 char *sh_expand_word(const struct sh_state *state, const char *raw)
 {
     return expand_to_string(state, NULL, raw, UNQUOTED, false, NULL, 0);
+}
+
+char *sh_expand_pattern(struct sh_state *state, const char *raw)
+{
+    struct expansion ex = {.state = state, .assignable = state, .input = raw};
+    char *pattern = NULL;
+
+    if (scan_text(&ex, UNQUOTED, false))
+        pattern = make_pattern(ex.cells.items, ex.cells.count);
+    free(ex.cells.items);
+    return pattern;
 }
 
 char *sh_expand_heredoc(struct sh_state *state, const char *source)
@@ -882,7 +1051,7 @@ void sh_fields_destroy(struct sh_fields *fields)
 static bool has_pattern(const struct cell *cells, size_t count)
 {
     for (size_t i = 0; i < count; i++) {
-        if (cells[i].origin == QUOTED || cells[i].origin == EMPTY)
+        if (cells[i].origin >= QUOTED)
             continue;
         if (cells[i].byte == '\\')
             i++;
@@ -892,61 +1061,42 @@ static bool has_pattern(const struct cell *cells, size_t count)
     return false;
 }
 
-/*
- * Did a pattern, rather than literal text, match "." or ".."? glob may return
- * them for ".*", which is hardly ever wanted.
- */
-static bool matches_dots(const char *pattern, const char *path)
-{
-    while (*path) {
-        size_t length;
-        size_t pattern_length;
-
-        path += strspn(path, "/");
-        pattern += strspn(pattern, "/");
-        length = strcspn(path, "/");
-        pattern_length = strcspn(pattern, "/");
-        if (length && length <= 2 && strspn(path, ".") >= length
-            && strcspn(pattern, "*?[") < pattern_length)
-            return true;
-        path += length;
-        pattern += pattern_length;
-    }
-    return false;
-}
-
 /* Append matching pathnames. *matched stays false if there are none. */
 static bool expand_pathnames(struct sh_fields *fields, const char *pattern,
     bool *matched)
 {
-    glob_t found = {0};
-    int result;
-    bool ok = true;
+    struct sh_pathnames found;
+    bool ok = sh_pathnames_find(pattern, &found) || out_of_memory();
 
-    *matched = false;
-    /* Some implementations silently cut longer patterns short. */
-    if (strlen(pattern) >= PATH_MAX)
-        return true;
-    result = glob(pattern, 0, NULL, &found);
-    if (result == GLOB_NOSPACE)
-        ok = out_of_memory();
-    for (size_t i = 0; ok && result == 0 && i < found.gl_pathc; i++) {
-        char *path;
+    *matched = found.count > 0;
+    for (size_t i = 0; ok && i < found.count; i++) {
+        char *path = strdup(found.items[i]);
 
-        if (matches_dots(pattern, found.gl_pathv[i]))
-            continue;
-        *matched = true;
-        path = strdup(found.gl_pathv[i]);
         ok = path ? add_field(fields, path) : out_of_memory();
     }
-    globfree(&found);
+    sh_pathnames_destroy(&found);
     return ok;
 }
 
-static bool finish_field(struct sh_fields *fields, const struct cell *cells,
-    size_t count)
+/* Is there nothing but quotes around a "$@" without parameters? */
+static bool vanishes(const struct cell *cells, size_t count)
 {
-    if (has_pattern(cells, count)) {
+    bool nothing = false;
+
+    for (size_t i = 0; i < count; i++) {
+        if (cells[i].origin < EMPTY)
+            return false;
+        nothing = nothing || cells[i].origin == NOTHING;
+    }
+    return nothing;
+}
+
+static bool finish_field(struct sh_fields *fields, const struct cell *cells,
+    size_t count, bool pathnames)
+{
+    if (vanishes(cells, count))
+        return true;
+    if (pathnames && has_pattern(cells, count)) {
         char *pattern = make_pattern(cells, count);
         bool matched = false;
         bool ok = pattern && expand_pathnames(fields, pattern, &matched);
@@ -969,7 +1119,7 @@ static bool is_separator(const struct cell *cell, const char *separators)
  * with the white space around it. Only the latter can make an empty field.
  */
 static bool split_fields(struct sh_fields *fields, const struct cells *cells,
-    const char *separators)
+    const char *separators, bool pathnames)
 {
     size_t start = 0;
     bool open = false;     /* cells from start on belong to a field. */
@@ -979,6 +1129,13 @@ static bool split_fields(struct sh_fields *fields, const struct cells *cells,
         const struct cell *cell = &cells->items[i];
         bool space;
 
+        if (cell->origin == BREAK) {
+            if (open && !finish_field(fields, cells->items + start, i - start, pathnames))
+                return false;
+            open = false;
+            absorbed = false;
+            continue;
+        }
         if (!is_separator(cell, separators)) {
             if (!open)
                 start = i;
@@ -988,7 +1145,7 @@ static bool split_fields(struct sh_fields *fields, const struct cells *cells,
         }
         space = strchr(" \t\n", cell->byte) != NULL;
         if (open || (!space && !absorbed)) {
-            if (!finish_field(fields, cells->items + start, open ? i - start : 0))
+            if (!finish_field(fields, cells->items + start, open ? i - start : 0, pathnames))
                 return false;
             absorbed = space;
         } else if (!space) {
@@ -997,21 +1154,22 @@ static bool split_fields(struct sh_fields *fields, const struct cells *cells,
         open = false;
     }
     return !open || finish_field(fields, cells->items + start,
-        cells->count - start);
+        cells->count - start, pathnames);
 }
 
 bool sh_expand_fields(struct sh_state *state, const char *raw,
     struct sh_fields *fields, int *status)
 {
     struct expansion ex = {.state = state, .assignable = state, .input = raw,
-        .status = status};
+        .status = status, .fields = true};
     const struct sh_var *ifs;
     bool ok = scan_text(&ex, UNQUOTED, false);
 
     if (ok) {
         ifs = sh_var_find(state, "IFS");
         ok = split_fields(fields, &ex.cells,
-            ifs && ifs->has_value ? ifs->value : " \t\n");
+            ifs && ifs->has_value ? ifs->value : " \t\n",
+            !sh_option_on(state, SH_NOGLOB));
     }
     free(ex.cells.items);
     return ok;

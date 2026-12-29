@@ -132,12 +132,12 @@ alias a='echo 1'
 a)
 a
 E1
-check 'the builtins' "alias a='1'
+check 'the builtins' "a='1'
 0
-alias b='it'\\''s'
+b='it'\\''s'
 1
-alias a='1'
-alias b='it'\\''s'
+a='1'
+b='it'\\''s'
 1
 1
 2
@@ -178,11 +178,11 @@ alias -- -c='1
 alias
 E1
 {
-    cat out
+    sed "/^[^ ']*='/s/^/alias -- /" out
     echo alias
 } | "$shell" >again
 cmp out again
-test "$(grep -c alias out)" = 3
+test "$(grep -c "='" out)" = 3
 
 # Text that doubles again and again ends with a diagnostic, and a long chain, too.
 {

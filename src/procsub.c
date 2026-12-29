@@ -1,6 +1,10 @@
 #include "procsub.h"
 #include "alias.h"
+#include "function.h"
 #include "jobs.h"
+#include "position.h"
+#include "trap.h"
+#include "quote.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -105,7 +109,7 @@ static void reset_signals(void)
  * keeps a pipe open and the reader sees the end of the file.
  */
 static void run_list(const struct sh_state *state, const char *list,
-    int ends[2], bool output)
+    int ends[2], bool output, const sigset_t *before)
 {
     struct sh_state copy = *state;
     struct sh_jobs jobs;
@@ -126,14 +130,20 @@ static void run_list(const struct sh_state *state, const char *list,
     close(ends[0]);
     close(ends[1]);
     reset_signals();
+    sigprocmask(SIG_SETMASK, before, NULL);
+    if (state->interactive)
+        signal(SIGTERM, SIG_DFL);
+    sh_trap_enter_child();
     /* The list waits for its own children only. */
-    sh_jobs_init(&jobs, -1);
+    sh_jobs_inherit(&jobs, state->jobs, NULL);
     copy.jobs = &jobs;
     copy.interactive = false;
     copy.exec_in_place = false;
     copy.exit_requested = false;
+    copy.echoed = true;
     if (!sh_eval_text(&copy, list))
         copy.last_status = 0;
+    copy.last_status = sh_trap_finish(&copy, copy.last_status);
     if (fflush(NULL) == EOF && copy.last_status == 0)
         copy.last_status = 1;
     _exit(copy.last_status);
@@ -353,6 +363,10 @@ static bool word_refers(const char *text, const char *name)
     while (*text) {
         if (*text == '\\' && text[1]) {
             text += 2;
+        } else if (text[0] == '$' && text[1] == '\'' && !quoted) {
+            text = sh_dollar_quote_end(text + 2);
+            if (!text)
+                return true;
         } else if (*text == '\'' && !quoted) {
             text = strchr(text + 1, '\'');
             if (!text)
@@ -425,7 +439,8 @@ static bool is_export(const char *text)
 static bool is_redirection(enum sh_token_kind kind)
 {
     return kind == SH_IN || kind == SH_OUT || kind == SH_APPEND
-        || kind == SH_DUP_IN || kind == SH_DUP_OUT;
+        || kind == SH_DUP_IN || kind == SH_DUP_OUT
+        || kind == SH_CLOBBER || kind == SH_READ_WRITE;
 }
 
 /* The 7 of 7>file: digits with the operator right behind them, as the parser
@@ -444,7 +459,7 @@ static bool is_io_number(const struct sh_tokens *tokens, size_t i)
 static bool refers(const char *source, const char *name)
 {
     struct sh_tokens tokens;
-    bool leading = true; /* Can the next word be the name of a command? */
+    struct sh_position place = SH_POSITION_START;
     bool exporting = false;
     bool result = false;
 
@@ -457,21 +472,26 @@ static bool refers(const char *source, const char *name)
             /* The body is not a word. */
             result = may_refer(source, name);
         } else if (token->kind == SH_WORD) {
+            size_t length = strlen(token->text);
+            bool number = is_io_number(&tokens, i);
+            enum sh_role role = sh_position_role(&place, token->text, length);
+
+            sh_position_word(&place, token->text, length, number);
             result = word_refers(token->text, name)
                 || (exporting && exports(token->text, name));
-            if (i > 0 && is_redirection(tokens.items[i - 1].kind))
-                continue;
-            if (!leading || is_io_number(&tokens, i) || is_assignment(token->text)
-                || strcmp(token->text, "{") == 0)
+            if (role == SH_ROLE_RESERVED)
+                exporting = false;
+            if (role != SH_ROLE_NAME || number || is_assignment(token->text))
                 continue;
             /* The name of the command. An expanded one may be an export. */
-            leading = false;
             exporting = is_export(token->text);
-            result = result || is_dynamic(token->text) || sh_alias_find(token->text);
+            result = result || is_dynamic(token->text) || sh_alias_find(token->text)
+                || sh_function_find(token->text);
         } else if (!is_redirection(token->kind)) {
-            leading = true;
             exporting = false;
         }
+        if (token->kind != SH_WORD)
+            sh_position_operator(&place, token->kind);
     }
     sh_tokens_free(&tokens);
     return result;
@@ -518,6 +538,12 @@ static bool reachable(const struct sh_state *state, const char *source,
     for (const struct sh_var *var = state->vars; var; var = var->next) {
         if (var->value && strstr(var->value, path)
             && (var->exported || source_refers(source, var->name)))
+            return true;
+    }
+    /* It can be a positional parameter, which a function might read. */
+    for (size_t i = 0; i < state->params.count; i++) {
+        if (strstr(state->params.items[i], path)
+            && (strchr(source, '$') || sh_function_name(0)))
             return true;
     }
     return false;
@@ -634,15 +660,16 @@ char *sh_procsub_create(const struct sh_state *state, const char *list,
     pid_t child;
     int keep;
     char *path;
+    sigset_t before;
 
     /* The child must not inherit output that is still in a buffer. */
     if (fflush(NULL) == EOF)
         return NULL;
     if (!make_pipe(ends))
         return NULL;
-    child = fork();
+    child = sh_fork(state->interactive || !sh_trap_is_set(SIGINT), &before);
     if (child == 0) {
-        run_list(state, list, ends, output);
+        run_list(state, list, ends, output, &before);
         _exit(127);
     }
     if (child < 0) {

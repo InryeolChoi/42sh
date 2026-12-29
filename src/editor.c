@@ -265,9 +265,57 @@ static void prepare_terminal(int meta)
     }
 }
 
-ssize_t sh_editor_getline(char **line, size_t *capacity,
-                          enum sh_editor_purpose purpose, struct sh_jobs *jobs)
+/*
+ * Tell Readline which bytes take no place: a sequence of the terminal, such as for a
+ * colour. Without that it would be wrong about where the cursor is.
+ */
+static char *mark_sequences(const char *prompt)
 {
+    char *marked = malloc(strlen(prompt) * 3 + 1);
+    char *end = marked;
+
+    if (!marked)
+        return NULL;
+    while (*prompt) {
+        size_t length = 0;
+
+        if (prompt[0] == '\033' && prompt[1] == '[') {
+            length = 2 + strspn(prompt + 2, "0123456789;:?");
+            length += prompt[length] != '\0';
+        }
+        if (length == 0) {
+            *end++ = *prompt++;
+            continue;
+        }
+        *end++ = RL_PROMPT_START_IGNORE;
+        memcpy(end, prompt, length);
+        end += length;
+        prompt += length;
+        *end++ = RL_PROMPT_END_IGNORE;
+    }
+    *end = '\0';
+    return marked;
+}
+
+/* With -i the input can be something else than a terminal. */
+static ssize_t read_plain(char **line, size_t *capacity, const char *prompt)
+{
+    ssize_t length;
+
+    if (sh_editor_take_interrupt()) {
+        fputc('\n', stderr);
+        return SH_EDITOR_INTERRUPTED;
+    }
+    fputs(prompt, stderr);
+    length = getline(line, capacity, stdin);
+    return length;
+}
+
+ssize_t sh_editor_getline(char **line, size_t *capacity,
+                          enum sh_editor_purpose purpose, const char *prompt,
+                          struct sh_jobs *jobs)
+{
+    char *marked;
     int inhibited = rl_inhibit_completion;
     struct child_watch saved;
     ssize_t result = -1;
@@ -275,6 +323,8 @@ ssize_t sh_editor_getline(char **line, size_t *capacity,
     if (next_line && !interrupted)
         return take_pasted(line, capacity);
     sh_editor_discard();
+    if (!isatty(STDIN_FILENO))
+        return read_plain(line, capacity, prompt);
 
     ready = false;
     ready_line = NULL;
@@ -286,7 +336,9 @@ ssize_t sh_editor_getline(char **line, size_t *capacity,
     rl_outstream = stderr;
     rl_getc_function = read_key;
     rl_prep_term_function = prepare_terminal;
-    rl_callback_handler_install(continuing ? "> " : "42sh$ ", receive);
+    marked = mark_sequences(prompt);
+    rl_callback_handler_install(marked ? marked : prompt, receive);
+    free(marked);
     watch_children(&saved);
     watch = &saved;
     while (!interrupted && !ready) {
@@ -295,6 +347,12 @@ ssize_t sh_editor_getline(char **line, size_t *capacity,
             notify_owner(&saved);
             if (jobs)
                 sh_jobs_reap(jobs);
+            if (jobs && jobs->notify_now && sh_jobs_have_news(jobs)) {
+                rl_clear_visible_line();
+                sh_jobs_notify(jobs, stderr);
+                rl_on_new_line();
+                rl_redisplay();
+            }
         }
         if (wait_for_input(&saved) > 0)
             rl_callback_read_char();

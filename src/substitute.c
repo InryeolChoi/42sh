@@ -1,6 +1,7 @@
 #include "shell.h"
 #include "jobs.h"
 #include "procsub.h"
+#include "trap.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -38,7 +39,8 @@ static bool capture_append(struct captured *output, const char *text, size_t len
     return true;
 }
 
-static void evaluate_child(struct sh_state state, const char *source, const int pipefd[2])
+static void evaluate_child(struct sh_state state, const char *source, const int pipefd[2],
+    const sigset_t *before)
 {
     struct sigaction standard = {.sa_handler = SIG_DFL};
     struct sh_jobs jobs;
@@ -53,13 +55,19 @@ static void evaluate_child(struct sh_state state, const char *source, const int 
     sigemptyset(&standard.sa_mask);
     sigaction(SIGINT, &standard, NULL);
     sigaction(SIGQUIT, &standard, NULL);
-    sh_jobs_init(&jobs, -1);
+    sigprocmask(SIG_SETMASK, before, NULL);
+    if (state.interactive)
+        sigaction(SIGTERM, &standard, NULL);
+    sh_trap_enter_child();
+    sh_jobs_inherit(&jobs, state.jobs, NULL);
     state.jobs = &jobs;
     state.interactive = false;
     state.exec_in_place = false;
     state.exit_requested = false;
+    state.echoed = true;
     if (!sh_eval_text(&state, source))
         state.last_status = 0;
+    state.last_status = sh_trap_finish(&state, state.last_status);
     if (fflush(NULL) == EOF && state.last_status == 0)
         state.last_status = 1;
     sh_jobs_destroy(&jobs);
@@ -90,15 +98,18 @@ static char *read_capture(int fd)
 char *sh_capture_subshell(const struct sh_state *state, const char *source, int *result)
 {
     int pipefd[2];
+    sigset_t before;
     pid_t child;
     int status;
     char *output;
 
     if (fflush(NULL) == EOF || pipe(pipefd) != 0)
         return NULL;
-    child = fork();
+    if (state->jobs && state->jobs->first)
+        sh_jobs_reap(state->jobs);
+    child = sh_fork(state->interactive || !sh_trap_is_set(SIGINT), &before);
     if (child == 0)
-        evaluate_child(*state, source, pipefd);
+        evaluate_child(*state, source, pipefd, &before);
     close(pipefd[1]);
     if (child < 0) {
         close(pipefd[0]);

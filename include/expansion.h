@@ -38,7 +38,10 @@ void sh_fields_destroy(struct sh_fields *fields);
 /* One string without splitting or pathnames, as for a redirection operand. */
 char *sh_expand_string(struct sh_state *state, const char *raw);
 
-/* The same for the part of an assignment after =, with a tilde also allowed
+/* The pattern of a case item, for fnmatch: quoted bytes are escaped. */
+char *sh_expand_pattern(struct sh_state *state, const char *raw);
+
+/* As sh_expand_string for the part of an assignment after =, with a tilde also allowed
  * after each unquoted colon. */
 char *sh_expand_assignment(struct sh_state *state, const char *raw,
     int *status);

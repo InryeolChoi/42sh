@@ -181,12 +181,12 @@ def inputrc(home):
                    "$if 42sh\n\"\\C-g\": \"show macro\"\n$endif\n\"\\C-t\": complete\n")
     session = Session(home, inputrc=home + "/inputrc")
     try:
-        assert "vi\ton" in session.run("set -o")
+        assert re.search(r"\nvi +\ton", session.run("set -o"))
         assert session.line(TEXT + ESC + "^x") == "oo bar-baz qux"
         assert "<macro>" in session.run("\x07")
         assert "<inputrc>" in session.run("show inp\x14")
         session.run("set -o emacs")
-        assert "emacs\ton" in session.run("set -o")
+        assert re.search(r"\nemacs +\ton", session.run("set -o"))
     finally:
         session.close()
 

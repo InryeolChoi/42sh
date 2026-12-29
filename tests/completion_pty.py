@@ -1,84 +1,13 @@
 """Complete commands, files and variables at the terminal, by context."""
 
-import errno
 import os
-import pty
 import re
-import select
-import signal
-import sys
 import tempfile
-import time
+
+from completion_session import PROMPT, Session, write
 
 
-PROMPT = b"42sh$ "
-SEQUENCE = re.compile(rb"\x1b\[\?2004[hl]\r?|\x07")
-shell = os.path.abspath(sys.argv[1])
-LOCALE = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
 NASTY = "q 'u\"o$t!`e\\"
-
-
-class Session:
-    def __init__(self, home, inputrc="/dev/null", term="dumb"):
-        self.pid, self.tty = pty.fork()
-        if self.pid == 0:
-            os.chdir(home)
-            os.execve(shell, [shell], {
-                "HOME": home, "PWD": home, "PATH": home + "/bin", "HISTFILE": "",
-                "INPUTRC": inputrc, "TERM": term, "LC_ALL": LOCALE,
-                "COLUMNS": "200", "LINES": "100", "ZED_ONE": "one", "ZEBRA": "stripes",
-            })
-        self.pending = b""
-        self.until(re.escape(PROMPT))
-
-    def until(self, pattern, seconds=8):
-        deadline = time.monotonic() + seconds
-        while True:
-            self.pending = SEQUENCE.sub(b"", self.pending)
-            found = re.search(pattern, self.pending)
-            if found:
-                result = self.pending[:found.end()]
-                self.pending = self.pending[found.end():]
-                return result
-            left = deadline - time.monotonic()
-            if left <= 0 or not select.select([self.tty], [], [], left)[0]:
-                raise AssertionError((pattern, self.pending))
-            try:
-                chunk = os.read(self.tty, 4096)
-            except OSError as error:
-                if error.errno != errno.EIO:
-                    raise
-                chunk = b""
-            if not chunk:
-                raise AssertionError((pattern, self.pending, "closed"))
-            self.pending += chunk
-
-    def run(self, keys):
-        """Type keys and Enter. Returns the output up to the next prompt."""
-        os.write(self.tty, keys.encode() + b"\recho end$((1+1))\r")
-        return self.until(rb"\nend2\r\n[^\n]*" + re.escape(PROMPT)).decode()
-
-    def listing(self, keys):
-        """The candidates that a second Tab shows. The line is dropped."""
-        os.write(self.tty, keys.encode() + b"\t\t")
-        output = self.until(rb"\n[^\n]*\r?\n(?:[^\n]*\n)*?[^\n]*" + re.escape(PROMPT))
-        os.write(self.tty, b"\x01\x0b\r")
-        self.until(rb"\n[^\n]*" + re.escape(PROMPT))
-        lines = output.decode().split("\r\n")[1:-1]
-        return " ".join(lines).split()
-
-    def close(self):
-        os.kill(self.pid, signal.SIGKILL)
-        # On macOS it only ends once nobody can read its output any more.
-        os.close(self.tty)
-        os.waitpid(self.pid, 0)
-
-
-def write(path, text="", mode=0o644):
-    with open(path, "w", encoding="utf-8") as file:
-        file.write(text)
-    os.chmod(path, mode)
-
 
 ARGUMENTS = [
     ("show al\t", "<alpha>"),
@@ -131,6 +60,22 @@ VARIABLES = [
     ("show $(show ${ZED\t)", "<<one>>"),
     ("show $((${ZED\t:-1}+1))", None),
 ]
+# "!" would stand for an event of the history if it were left as it is typed.
+EVENTS = [
+    ("show !b\t", "<!bang>"),
+    ("show e!\t e!v\t", "<e!vent><e!vent>"),
+    ("show \"e!\t", "<e!vent>"),
+    ("show \"e\"!v\t", "<e!vent>"),
+    ("show 'e!\t", "<e!vent>"),
+    ("show e\\!\t", "<e!vent>"),
+    ("show d!r/\t", "<d!r/x!!y>"),
+    ("show \"d!r/x!!\t", "<d!r/x!!y>"),
+    ("show two!\t1", "<two!o1>"),
+    ("show A=!b\t", "<A=!bang>"),
+    ("show $HOME/!b\tx", "<{home}/!bang><x>"),
+    ("show 'a\ral' 가!\t", "<a\nal><가!나>"),
+    ("show one\r!!\t", "<one>"),
+]
 COMMANDS = [
     ("sho\t1", "<1>"),
     ("zedt\t1", "<tool><1>"),
@@ -162,11 +107,13 @@ with tempfile.TemporaryDirectory() as directory:
     os.mkdir(home + "/bin")
     os.mkdir(home + "/sub")
     os.mkdir(home + "/other")
+    os.mkdir(home + "/d!r")
     os.mkdir(home + "/many")
     for number in range(100, 250):
         write(home + "/many/%d" % number)
     for name in ("alpha", "my file", NASTY, ".hidden", "common1", "common2",
-                 "x가", "x각", "tofile", "sub/inner", "sub/second"):
+                 "x가", "x각", "tofile", "sub/inner", "sub/second",
+                 "!bang", "e!vent", "d!r/x!!y", "two!on", "two!off", "가!나"):
         write(home + "/" + name)
     script = "#!/bin/sh\nprintf '%s'\nfor a; do printf '<%%s>' \"$a\"; done\necho\n"
     write(home + "/bin/show", script % "", 0o755)
@@ -181,7 +128,7 @@ with tempfile.TemporaryDirectory() as directory:
 
     session = Session(home)
     try:
-        for keys, expected in ARGUMENTS + VARIABLES + COMMANDS:
+        for keys, expected in ARGUMENTS + VARIABLES + EVENTS + COMMANDS:
             output = session.run(keys).replace("\r\n", "\n")
             if expected is not None:
                 expected = expected.replace("{home}", home)
@@ -194,8 +141,8 @@ with tempfile.TemporaryDirectory() as directory:
             ("show \"${ZE", ["ZEBRA", "ZED_ONE"]),
             ("zed", ["zedalias", "zedtool"]),
             ("un", ["unalias", "unset"]),
-            ("e", ["echo", "exit", "export"]),
-            ("./", ["bin/", "many/", "other/", "sub/", "tool"]),
+            ("e", ["echo", "eval", "exec", "exit", "export"]),
+            ("./", ["bin/", "d!r/", "many/", "other/", "sub/", "tool"]),
         ):
             found = session.listing(keys)
             assert found == expected, (keys, found)

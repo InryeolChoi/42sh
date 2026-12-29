@@ -1,8 +1,10 @@
 #include "shell.h"
+#include "options.h"
 
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static bool name_start(unsigned char c)
 {
@@ -74,10 +76,17 @@ bool sh_var_set(struct sh_state *state, const char *name, const char *value, boo
 
     if (!sh_name_valid(name))
         return false;
+    exported = exported || sh_option_on(state, SH_ALLEXPORT);
     copy = strdup(value);
     if (!copy)
         return false;
     link = var_link(state, name);
+    if (*link && (*link)->readonly) {
+        free(copy);
+        return false;
+    }
+    if (strcmp(name, "OPTIND") == 0)
+        state->option_offset = 0;
     if (*link) {
         free((*link)->value);
         (*link)->value = copy;
@@ -91,21 +100,58 @@ bool sh_var_set(struct sh_state *state, const char *name, const char *value, boo
     return false;
 }
 
-bool sh_var_export(struct sh_state *state, const char *name)
+/* The variable, which is made without a value if there is none. */
+static struct sh_var *declare(struct sh_state *state, const char *name)
 {
     struct sh_var **link;
 
     if (!sh_name_valid(name))
-        return false;
+        return NULL;
     link = var_link(state, name);
-    if (*link) {
-        (*link)->exported = true;
-        return true;
+    if (!*link) {
+        if (!sh_var_set(state, name, "", false))
+            return NULL;
+        (*link)->has_value = false;
     }
-    if (!sh_var_set(state, name, "", true))
-        return false;
-    (*link)->has_value = false;
-    return true;
+    return *link;
+}
+
+bool sh_var_export(struct sh_state *state, const char *name)
+{
+    struct sh_var *var = declare(state, name);
+
+    if (var)
+        var->exported = true;
+    return var != NULL;
+}
+
+bool sh_var_lock(struct sh_state *state, const char *name)
+{
+    struct sh_var *var = declare(state, name);
+
+    if (var)
+        var->readonly = true;
+    return var != NULL;
+}
+
+bool sh_var_writable(const struct sh_state *state, const char *name)
+{
+    const struct sh_var *var = sh_var_find(state, name);
+
+    if (!var || !var->readonly)
+        return true;
+    fprintf(stderr, "42sh: %s: readonly variable\n", name);
+    return false;
+}
+
+size_t sh_line_number(const struct sh_state *state)
+{
+    const char *text = state->command_line;
+    size_t line = state->line ? state->line : 1;
+
+    for (size_t i = 0; text && text[i] && i < state->command_begin; i++)
+        line += text[i] == '\n';
+    return line;
 }
 
 void sh_var_unset(struct sh_state *state, const char *name)
@@ -113,7 +159,7 @@ void sh_var_unset(struct sh_state *state, const char *name)
     struct sh_var **link = var_link(state, name);
     struct sh_var *var = *link;
 
-    if (var) {
+    if (var && !var->readonly) {
         *link = var->next;
         var_free(var);
     }
@@ -121,9 +167,10 @@ void sh_var_unset(struct sh_state *state, const char *name)
 
 bool sh_state_init(struct sh_state *state, char *const envp[])
 {
+    char parent[32];
     size_t i;
 
-    *state = (struct sh_state){0};
+    *state = (struct sh_state){.pid = getpid(), .name = "42sh"};
     for (i = 0; envp && envp[i]; i++) {
         const char *equals = strchr(envp[i], '=');
         char *name;
@@ -139,6 +186,12 @@ bool sh_state_init(struct sh_state *state, char *const envp[])
         if (!ok)
             goto failure;
     }
+    /* Not those of another shell. */
+    snprintf(parent, sizeof parent, "%ld", (long)getppid());
+    sh_var_unset(state, "OPTIND");
+    sh_var_unset(state, "PPID");
+    if (!sh_var_set(state, "OPTIND", "1", false) || !sh_var_set(state, "PPID", parent, false))
+        goto failure;
     return true;
 
 failure:
@@ -153,7 +206,38 @@ void sh_state_destroy(struct sh_state *state)
         var_free(state->vars);
         state->vars = next;
     }
+    sh_params_free(&state->params);
     *state = (struct sh_state){0};
+}
+
+void sh_params_free(struct sh_params *params)
+{
+    for (char **item = params->owned; item && *item; item++)
+        free(*item);
+    free(params->owned);
+    *params = (struct sh_params){0};
+}
+
+bool sh_params_set(struct sh_params *params, char *const items[])
+{
+    struct sh_params copy = {0};
+
+    while (items[copy.count])
+        copy.count++;
+    copy.owned = calloc(copy.count + 1, sizeof *copy.owned);
+    if (!copy.owned)
+        return false;
+    copy.items = copy.owned;
+    for (size_t i = 0; i < copy.count; i++) {
+        copy.owned[i] = strdup(items[i]);
+        if (!copy.owned[i]) {
+            sh_params_free(&copy);
+            return false;
+        }
+    }
+    sh_params_free(params);
+    *params = copy;
+    return true;
 }
 
 static char *env_entry(const struct sh_var *var)

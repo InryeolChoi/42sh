@@ -42,6 +42,9 @@ bool sh_history_persist(void);
 /* Forget everything without saving. */
 void sh_history_destroy(void);
 
+/* The number that the next command will have. */
+int sh_history_next(void);
+
 /*
  * Record a complete command, possibly of several lines, just before it runs.
  * Trailing newlines are dropped and blank commands skipped.
