@@ -112,7 +112,7 @@ bool sh_eval_stream(struct sh_state *state, FILE *input)
             sh_jobs_notify(state->jobs, state->interactive ? stderr : NULL);
         }
         if (state->interactive)
-            len = sh_editor_getline(&line, &capacity, used != 0);
+            len = sh_editor_getline(&line, &capacity, used != 0, state->jobs);
         else
             len = getline(&line, &capacity, input);
         if (len == SH_EDITOR_INTERRUPTED) {
