@@ -47,7 +47,8 @@ static void parse_skip_newlines(struct parser *ps)
 static bool parse_is_redir(enum sh_token_kind kind)
 {
     return kind == SH_IN || kind == SH_OUT || kind == SH_APPEND
-        || kind == SH_HEREDOC || kind == SH_DUP_IN || kind == SH_DUP_OUT;
+        || kind == SH_HEREDOC || kind == SH_HEREDOC_STRIP
+        || kind == SH_DUP_IN || kind == SH_DUP_OUT;
 }
 
 /*
@@ -125,8 +126,9 @@ static enum sh_parse_result parse_redir(struct parser *ps,
         return parse_fail(ps, SH_PARSE_NOMEM);
     **tail = redir;
     *tail = &redir->next;
-    redir->kind = kind;
+    redir->kind = kind == SH_HEREDOC_STRIP ? SH_HEREDOC : kind;
     redir->fd = fd;
+    redir->heredoc_strip = kind == SH_HEREDOC_STRIP;
     redir->word = parse_copy(ps->items[ps->pos].text);
     if (!redir->word)
         return parse_fail(ps, SH_PARSE_NOMEM);
