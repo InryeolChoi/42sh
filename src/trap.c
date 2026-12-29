@@ -1,7 +1,9 @@
 #include "trap.h"
 #include "builtins.h"
 #include "editor.h"
+#include "fatal_signal.h"
 #include "jobs.h"
+#include "redir.h"
 #include "signals.h"
 
 #include <signal.h>
@@ -25,6 +27,9 @@ static volatile sig_atomic_t any_arrived;
 /* The process that the handler is for, and whether a user is at its terminal. */
 static pid_t owner;
 static bool interactive;
+
+static struct sh_state *shell_state;
+static sigset_t mask_before_fatal_signals;
 
 static void note_signal(int signal)
 {
@@ -85,8 +90,15 @@ static void clear(struct trap *trap)
     trap->inherited = false;
 }
 
-void sh_trap_enter_child(void)
+void sh_trap_set_shell(struct sh_state *state)
 {
+    shell_state = state;
+}
+
+void sh_trap_enter_child(struct sh_state *state)
+{
+    shell_state = state;
+    sh_fatal_signals_release();
     any_arrived = 0;
     interactive = false;
     for (int i = 0; i < SH_SIGNAL_LIMIT; i++) {
@@ -128,6 +140,31 @@ void sh_trap_destroy(void)
         clear(&traps[i]);
 }
 
+static void end_shell_by_signal(int signal)
+{
+    struct sigaction standard = {.sa_handler = SIG_DFL};
+
+    sh_fatal_signals_release();
+    sigprocmask(SIG_SETMASK, &mask_before_fatal_signals, NULL);
+    sh_redir_restore_all();
+    sh_trap_finish(shell_state, shell_state->last_status);
+    fflush(NULL);
+    sigemptyset(&standard.sa_mask);
+    sigaction(signal, &standard, NULL);
+    raise(signal);
+    _exit(128 + signal);
+}
+
+static void update_fatal_signals(const struct sh_state *state)
+{
+    if (!sh_trap_is_set(0) || state->interactive) {
+        sh_fatal_signals_release();
+        return;
+    }
+    sigprocmask(SIG_SETMASK, NULL, &mask_before_fatal_signals);
+    sh_fatal_signals_catch(end_shell_by_signal);
+}
+
 /* Running actions */
 
 static void run_action(struct sh_state *state, int signal)
@@ -156,6 +193,8 @@ void sh_trap_run(struct sh_state *state)
 {
     bool later = false;
 
+    if (sh_fatal_signal_received())
+        end_shell_by_signal(sh_fatal_signal_received());
     if (!any_arrived)
         return;
     any_arrived = 0;
@@ -184,6 +223,7 @@ int sh_trap_finish(struct sh_state *state, int status)
     sh_trap_run(state);
     if (!traps[0].action || traps[0].inherited)
         return state->last_status;
+    sh_fatal_signals_release();
     action = traps[0].action;
     traps[0].action = NULL;
     status = state->last_status;
@@ -230,6 +270,8 @@ static bool set_trap(const struct sh_state *state, int signal, const char *actio
         return false;
     if (signal > 0 && !trap->known) {
         sigaction(signal, NULL, &trap->before);
+        if (sh_fatal_signal_is_caught(signal))
+            trap->before = (struct sigaction){.sa_handler = SIG_DFL};
         trap->known = true;
     }
     /* What was ignored before the shell began is not up to a script. */
@@ -281,6 +323,7 @@ static int change(const struct sh_state *state, char *const conditions[], const 
             status = 1;
         }
     }
+    update_fatal_signals(state);
     return status;
 }
 

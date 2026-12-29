@@ -76,6 +76,7 @@ int main(int argc, char **argv, char **envp)
     }
     sh_jobs_init(&jobs, state.interactive && isatty(STDIN_FILENO) ? STDIN_FILENO : -1);
     state.jobs = &jobs;
+    sh_trap_set_shell(&state);
     jobs.notify_now = sh_option_on(&state, SH_NOTIFY);
     if (sh_option_on(&state, SH_MONITOR))
         sh_jobs_set_control(&jobs, true);

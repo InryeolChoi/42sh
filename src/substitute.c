@@ -1,6 +1,8 @@
 #include "shell.h"
+#include "fatal_signal.h"
 #include "jobs.h"
 #include "procsub.h"
+#include "redir.h"
 #include "trap.h"
 
 #include <errno.h>
@@ -58,7 +60,8 @@ static void evaluate_child(struct sh_state state, const char *source, const int 
     sigprocmask(SIG_SETMASK, before, NULL);
     if (state.interactive)
         sigaction(SIGTERM, &standard, NULL);
-    sh_trap_enter_child();
+    sh_trap_enter_child(&state);
+    sh_redir_enter_child();
     sh_jobs_inherit(&jobs, state.jobs, NULL);
     state.jobs = &jobs;
     state.interactive = false;
@@ -82,7 +85,9 @@ static char *read_capture(int fd)
 
     do {
         do {
+            sh_fatal_signal_wait_begin();
             length = read(fd, chunk, sizeof(chunk));
+            sh_fatal_signal_wait_end();
         } while (length < 0 && errno == EINTR);
         if (length < 0 || !capture_append(&output, chunk, (size_t)length)) {
             free(output.text);
