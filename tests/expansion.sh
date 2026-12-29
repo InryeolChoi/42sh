@@ -62,6 +62,27 @@ compare 'A=${B:=x} echo hi; printf "<%s><%s>" "$A" "$B"'
 compare 'A=${n:=x} n=y echo hi; printf "<%s><%s>" "$A" "$n"'
 compare 'B=; A=${B:=x} echo hi; /bin/sh -c "printf \"<%s>\" \"\$B\""'
 
+# Command substitution
+compare 'printf "<%s>" $(printf "a  b\\nc") "$(printf "a  b\\nc\\n\\n")" x`echo y z`'
+compare 'printf "<%s>" $(echo "*.c") "$(echo "*.c")" $()'
+compare 'v=$(echo "a  *"); printf "<%s>" "$v" ${v#$(echo a)} "${u:-$(echo "x  y")}"'
+compare 'printf "<%s>" "${v:=$(echo set)}" "$v" ${v:-$(echo no >&2; echo no)}'
+compare '$(echo printf "<%s>") a b'
+compare '$(exit 3); printf "<%s>" "$?"'
+compare 'false; $(); printf "<%s>" "$?"'
+compare '$(exit 3) $none; printf "<%s>" "$?"'
+compare 'A=$(exit 3) $(exit 4); printf "<%s>" "$?"'
+compare 'A=1 $(exit 4); printf "<%s><%s>" "$?" "$A"'
+compare 'A=$(exit 3) B=2; printf "<%s><%s>" "$?" "$B"'
+compare 'A=$(exit 3) true; printf "<%s>" "$?"'
+compare 'false; A=$none; printf "<%s>" "$?"'
+compare 'export A=$(echo a b; exit 3); printf "<%s><%s>" "$?" "$A"'
+compare 'A=${B:=$(echo d e)} /usr/bin/env true; printf "<%s>" "$B"'
+compare 'printf "<%s>" "$(X=in; echo ${X} ${Y:=y})" "$X$Y"'
+
+# Groups and subshells
+compare '(printf "<%s>" *.c ${X:=in}); printf "<%s>" "$X"; { : ${X:=out}; } 2>/dev/null; printf "<%s>" "$X"'
+
 # Errors end the shell, or only the pipeline stage they are in.
 compare_error 'printf before; printf %s ${x:?message}; printf after'
 compare_error 'printf %s ${x:?message} || printf after'
@@ -72,6 +93,8 @@ compare_error 'A=${x:?message} export B=1; printf after'
 compare_error 'export A=${x:?message}; printf after'
 compare_error 'A=${x:?message} $none; printf after'
 compare 'printf %s ${x:?message} | cat; printf after'
+compare '(printf %s ${x:?message}; printf no) || printf after'
+compare 'v=$(printf %s ${x:?message}; printf no); printf "<%s>after" "$v"'
 compare 'true | printf %s ${x:?message} || printf after'
 status=0
 printf 'echo ${x:?message}\necho after\n' | "$shell" >"$results/ours" 2>"$results/ours.err" || status=$?

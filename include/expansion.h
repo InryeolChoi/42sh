@@ -13,6 +13,10 @@
  *
  * sh_expand_word and sh_expand_heredoc do the same as sh_expand_string for a
  * read-only state: there, a ${name:=word} that has to assign fails.
+ *
+ * Command substitutions run in a child, so they never change the state. Where
+ * there is a status argument, it receives the status of the last one unless it
+ * is null; without any substitution it is left alone.
  */
 
 struct sh_fields {
@@ -27,7 +31,7 @@ struct sh_fields {
  * vector and destroy it after success or failure.
  */
 bool sh_expand_fields(struct sh_state *state, const char *raw,
-    struct sh_fields *fields);
+    struct sh_fields *fields, int *status);
 void sh_fields_destroy(struct sh_fields *fields);
 
 /* One string without splitting or pathnames, as for a redirection operand. */
@@ -35,7 +39,8 @@ char *sh_expand_string(struct sh_state *state, const char *raw);
 
 /* The same for the part of an assignment after =, with a tilde also allowed
  * after each unquoted colon. */
-char *sh_expand_assignment(struct sh_state *state, const char *raw);
+char *sh_expand_assignment(struct sh_state *state, const char *raw,
+    int *status);
 
 /* An argument name=word of export: appends one field, its value expanded as an
  * assignment. raw must contain an equals sign after a plain name. */

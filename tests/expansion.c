@@ -1,10 +1,12 @@
 /*
- *   cc -std=c11 -Iinclude -D_POSIX_C_SOURCE=200809L tests/expansion.c src/vars.c
+ *   cc -std=c11 -Iinclude -D_POSIX_C_SOURCE=200809L tests/expansion.c src/vars.c \
+ *      src/lexer.c
  *   ./a.out DIRECTORY
  *
  * Includes src/expand.c, so do not link it too: its allocations are counted
  * and made to fail. DIRECTORY receives a fixed set of fixture files, which are
- * reused and never removed.
+ * reused and never removed. Command substitutions are not run here but
+ * replaced by their own text; tests/expansion.sh and tests/groups.sh run them.
  */
 #include "expansion.h"
 #include "heredoc.h"
@@ -17,6 +19,7 @@
 #include <unistd.h>
 
 static size_t live_blocks;
+static unsigned captures;
 static size_t fail_at; /* Fail the nth allocation from now; 0 disables. */
 
 static void *test_realloc(void *old, size_t size)
@@ -68,6 +71,27 @@ static void test_free(void *block)
 #define strndup test_strndup
 #define free test_free
 #include "../src/expand.c"
+
+/* The output is the command after its first byte, a digit for the status. */
+char *sh_capture_expansion(const struct sh_state *read_only, const char **raw,
+    int *status)
+{
+    bool backtick = **raw == '`';
+    const char *start = *raw + (backtick ? 1 : 2);
+    const char *close = backtick ? strchr(start, '`') : sh_substitution_end(*raw);
+
+    (void)read_only;
+    captures++;
+    if (!close)
+        return NULL;
+    *raw = backtick ? close + 1 : close;
+    if (!backtick)
+        close--;
+    if (status)
+        *status = *start - '0';
+    return strndup(start + 1, (size_t)(close - start) - 1);
+}
+
 #undef malloc
 #undef realloc
 #undef strdup
@@ -112,7 +136,7 @@ static void fields(const char *raw, const char *expected)
     char text[2048] = "";
     size_t length = 0;
 
-    if (!sh_expand_fields(&state, raw, &result)) {
+    if (!sh_expand_fields(&state, raw, &result, NULL)) {
         strcpy(text, "!");
     } else {
         for (size_t i = 0; i < result.count; i++)
@@ -282,6 +306,9 @@ static void test_tilde(void)
     const struct passwd *root = getpwnam("root");
     char expected[1024];
 
+    /* Later lookups may overwrite the entry. */
+    if (root)
+        snprintf(expected, sizeof expected, "[%s/x]", root->pw_dir);
     reset();
     fields("~", "[/home/me]");
     fields("~/a", "[/home/me/a]");
@@ -294,16 +321,14 @@ static void test_tilde(void)
     fields("a:~", "[a:~]");
     set("HOME", "/a b/*");
     fields("~/c", "[/a b/*/c]");
-    if (root) {
-        snprintf(expected, sizeof expected, "[%s/x]", root->pw_dir);
+    if (root)
         fields("~root/x", expected);
-    }
     set("HOME", "/h");
-    string(sh_expand_assignment(&state, "~/a:~:b~:~/c"), "/h/a:/h:b~:/h/c",
+    string(sh_expand_assignment(&state, "~/a:~:b~:~/c", NULL), "/h/a:/h:b~:/h/c",
         "assignment");
-    string(sh_expand_assignment(&state, "a:'~':\\~\":~\""), "a:~:~:~",
+    string(sh_expand_assignment(&state, "a:'~':\\~\":~\"", NULL), "a:~:~:~",
         "quoted assignment");
-    string(sh_expand_assignment(&state, "$sp*"), " a  b *", "assignment");
+    string(sh_expand_assignment(&state, "$sp*", NULL), " a  b *", "assignment");
     string(sh_expand_string(&state, "~/a:~"), "/h/a:~", "string");
 }
 
@@ -372,6 +397,49 @@ static void test_read_only(void)
     string(sh_expand_heredoc(&state, "${x"), NULL, "heredoc error");
 }
 
+static void test_substitution(void)
+{
+    struct sh_fields result = {0};
+    int status = 7;
+
+    reset();
+    fields("$(0 a  b )c", "[a][b][c]");
+    fields("\"$(0 a  b )\"", "[ a  b ]");
+    fields("`0a b`\"`0a b`\"", "[a][ba b]");
+    fields("$(0*.c)", "[a.c][b.c]");
+    fields("\"$(0*.c)\"", "[*.c]");
+    fields("$(0)", "");
+    fields("\"$(0)\"", "[]");
+    fields("$(0$x ')' \"~\")", "[$x][')'][\"~\"]");
+    fields("${u:-$(0a b)}", "[a][b]");
+    fields("\"${u:-`0a b`}\"", "[a b]");
+    fields("${path%$(0.gz)}", "[/usr/local/lib.tar]");
+    fields("${u:=$(0a}b)}$u", "[a}ba}b]");
+    fields("$((1+2))", "[$((1+2))]");
+    fields("\\$(0a)", "[$(0a)]");
+    fields("a:~$(0a)", "[a:~a]");
+    fields("$(0", "!");
+    fields("`0", "!");
+
+    /* Words that are not needed are not run. */
+    captures = 0;
+    fields("${x:-$(0a}b)c}", "[value]");
+    fields("${x:-`0a}\\`b`c}\"${e:+$(0})}\"", "[value]");
+    check(captures == 0, "skipped substitution", "${x:-$(...)}");
+
+    string(sh_expand_word(&state, "$(0 a )"), " a ", "word substitution");
+    string(sh_expand_heredoc(&state, "\"$(0\"a\")\" `0b`"), "\"\"a\"\" b",
+        "heredoc substitution");
+    string(sh_expand_assignment(&state, "$(3a  *)$(5):~", &status),
+        "a  *:/home/me", "assignment substitution");
+    check(status == 5, "status of the last substitution", "$(3a)$(5)");
+    string(sh_expand_assignment(&state, "$x", &status), "value", "no substitution");
+    check(status == 5, "status without substitution", "$x");
+    check(sh_expand_fields(&state, "$(4)", &result, &status) && !result.count
+        && status == 4, "status of fields", "$(4)");
+    sh_fields_destroy(&result);
+}
+
 static void test_vector(void)
 {
     struct sh_fields result = {0};
@@ -379,12 +447,12 @@ static void test_vector(void)
     size_t used = 0;
 
     reset();
-    check(sh_expand_fields(&state, "$u", &result) && result.count == 0
-        && sh_expand_fields(&state, "a", &result)
-        && sh_expand_fields(&state, "$sp", &result) && result.count == 3
+    check(sh_expand_fields(&state, "$u", &result, NULL) && result.count == 0
+        && sh_expand_fields(&state, "a", &result, NULL)
+        && sh_expand_fields(&state, "$sp", &result, NULL) && result.count == 3
         && strcmp(result.items[2], "b") == 0 && !result.items[3],
         "append to vector", "a $sp");
-    check(!sh_expand_fields(&state, "${u:?}", &result) && result.count == 3,
+    check(!sh_expand_fields(&state, "${u:?}", &result, NULL) && result.count == 3,
         "failure keeps earlier fields", "${u:?}");
     sh_fields_destroy(&result);
     check(!result.items && !result.count && !live_blocks, "destroy", "");
@@ -398,10 +466,10 @@ static void test_vector(void)
         used += 5;
     }
     deep[used] = '\0';
-    check(!sh_expand_fields(&state, deep, &result), "nesting", "${u:-...");
+    check(!sh_expand_fields(&state, deep, &result, NULL), "nesting", "${u:-...");
     sh_fields_destroy(&result);
     memset(deep, '*', used);
-    check(sh_expand_fields(&state, deep, &result) && result.count == 1
+    check(sh_expand_fields(&state, deep, &result, NULL) && result.count == 1
         && strlen(result.items[0]) == used, "long pattern", "***...");
     sh_fields_destroy(&result);
     free(deep);
@@ -412,7 +480,7 @@ static void test_allocation_failures(void)
 {
     static const char *const raws[] = {
         "a", "$sp\"${u:-$x}\"", "~/x~root", "${path%%.*}${#x}", "${n:=$sp}*.c",
-        "${u:?a}",
+        "${u:?a}", "$(0a b)\"${u:-`0c`}\"",
     };
 
     for (size_t i = 0; i < sizeof raws / sizeof *raws; i++) {
@@ -425,7 +493,7 @@ static void test_allocation_failures(void)
 
             reset();
             fail_at = ++nth;
-            ok = sh_expand_fields(&state, raws[i], &result);
+            ok = sh_expand_fields(&state, raws[i], &result, NULL);
             injected = fail_at == 0;
             fail_at = 0;
             check(!injected || !ok, "allocation failure reported", raws[i]);
@@ -471,6 +539,7 @@ int main(int argc, char **argv)
     test_tilde();
     test_pathnames();
     test_read_only();
+    test_substitution();
     test_vector();
     test_allocation_failures();
     sh_state_destroy(&state);

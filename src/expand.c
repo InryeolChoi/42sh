@@ -47,6 +47,7 @@ struct expansion {
     const struct sh_state *state;
     struct sh_state *assignable; /* The same state, or null if read-only. */
     const char *input;
+    int *status; /* For that of the last command substitution, or null. */
     struct cells cells;
     bool assignment; /* A tilde may follow an unquoted colon. */
     unsigned skipping; /* Parsing a word whose value is not needed. */
@@ -465,6 +466,44 @@ static bool expand_tilde(struct expansion *ex, bool braced, enum origin origin)
 
 /* Scanning */
 
+static bool at_substitution(const char *text)
+{
+    /* Arithmetic expansion does not exist yet and stays as it is. */
+    return *text == '`' || (text[0] == '$' && text[1] == '(' && text[2] != '(');
+}
+
+static bool skip_substitution(struct expansion *ex)
+{
+    const char *end = ex->input;
+
+    if (*end == '$') {
+        end = sh_substitution_end(end);
+    } else {
+        for (end++; *end && *end != '`'; end++)
+            end += *end == '\\' && end[1];
+        end = *end ? end + 1 : NULL;
+    }
+    if (!end)
+        return fail("command substitution failed");
+    ex->input = end;
+    return true;
+}
+
+static bool scan_substitution(struct expansion *ex, enum quoting quoting)
+{
+    char *output;
+    bool ok;
+
+    if (ex->skipping)
+        return skip_substitution(ex);
+    output = sh_capture_expansion(ex->state, &ex->input, ex->status);
+    if (!output)
+        return fail("command substitution failed");
+    ok = append_value(ex, output, quoting);
+    free(output);
+    return ok;
+}
+
 static bool scan_dollar(struct expansion *ex, enum quoting quoting,
     enum origin origin)
 {
@@ -476,7 +515,7 @@ static bool scan_dollar(struct expansion *ex, enum quoting quoting,
         ex->input++;
         return expand_braced(ex, quoting);
     }
-    /* Positional parameters and substitutions do not exist yet. */
+    /* Positional parameters do not exist yet. */
     if (*ex->input != '?' && !name_char(*ex->input, true))
         return append(ex, "$", 1, origin);
     if (!read_parameter(ex, &parameter))
@@ -552,6 +591,8 @@ static bool scan_text(struct expansion *ex, enum quoting quoting, bool braced)
             break;
         if (c == '\\') {
             ok = scan_backslash(ex, quoting, braced, origin);
+        } else if (at_substitution(ex->input)) {
+            ok = scan_substitution(ex, quoting);
         } else if (c == '$') {
             ok = scan_dollar(ex, quoting, origin);
         } else if (c == '\'' && quoting == UNQUOTED) {
@@ -572,10 +613,10 @@ static bool scan_text(struct expansion *ex, enum quoting quoting, bool braced)
 
 static char *expand_to_string(const struct sh_state *state,
     struct sh_state *assignable, const char *raw, enum quoting quoting,
-    bool assignment)
+    bool assignment, int *status)
 {
     struct expansion ex = {.state = state, .assignable = assignable,
-        .input = raw, .assignment = assignment};
+        .input = raw, .assignment = assignment, .status = status};
     char *text = NULL;
 
     if (scan_text(&ex, quoting, false))
@@ -586,22 +627,23 @@ static char *expand_to_string(const struct sh_state *state,
 
 char *sh_expand_word(const struct sh_state *state, const char *raw)
 {
-    return expand_to_string(state, NULL, raw, UNQUOTED, false);
+    return expand_to_string(state, NULL, raw, UNQUOTED, false, NULL);
 }
 
 char *sh_expand_heredoc(const struct sh_state *state, const char *source)
 {
-    return expand_to_string(state, NULL, source, HEREDOC_BODY, false);
+    return expand_to_string(state, NULL, source, HEREDOC_BODY, false, NULL);
 }
 
 char *sh_expand_string(struct sh_state *state, const char *raw)
 {
-    return expand_to_string(state, state, raw, UNQUOTED, false);
+    return expand_to_string(state, state, raw, UNQUOTED, false, NULL);
 }
 
-char *sh_expand_assignment(struct sh_state *state, const char *raw)
+char *sh_expand_assignment(struct sh_state *state, const char *raw,
+    int *status)
 {
-    return expand_to_string(state, state, raw, UNQUOTED, true);
+    return expand_to_string(state, state, raw, UNQUOTED, true, status);
 }
 
 /* Fields */
@@ -730,9 +772,10 @@ static bool split_fields(struct sh_fields *fields, const struct cells *cells,
 }
 
 bool sh_expand_fields(struct sh_state *state, const char *raw,
-    struct sh_fields *fields)
+    struct sh_fields *fields, int *status)
 {
-    struct expansion ex = {.state = state, .assignable = state, .input = raw};
+    struct expansion ex = {.state = state, .assignable = state, .input = raw,
+        .status = status};
     const struct sh_var *ifs;
     bool ok = scan_text(&ex, UNQUOTED, false);
 
@@ -749,7 +792,7 @@ bool sh_expand_declaration(struct sh_state *state, const char *raw,
     struct sh_fields *fields)
 {
     size_t prefix = (size_t)(strchr(raw, '=') - raw) + 1;
-    char *value = sh_expand_assignment(state, raw + prefix);
+    char *value = sh_expand_assignment(state, raw + prefix, NULL);
     size_t size;
     char *text;
 

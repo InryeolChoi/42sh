@@ -3,6 +3,6 @@
 
 #include "shell.h"
 
-int sh_run_pipeline(struct sh_state *state, const struct sh_node *node);
+int sh_run_pipeline(struct sh_state *state, const struct sh_node *node, bool foreground);
 
 #endif

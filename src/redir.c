@@ -17,7 +17,10 @@ struct sh_redir_saved {
     int copy;  /* Duplicate of the original, or -1 if fd was closed. */
     int flags; /* Original descriptor flags. */
     struct sh_redir_saved *next;
+    struct sh_redir_saved *outer;
 };
+
+static struct sh_redir_saved *active_scope;
 
 static int redir_error(const char *subject, const char *reason)
 {
@@ -100,9 +103,11 @@ static bool redir_number(const char *text, int *number)
  */
 static bool redir_hidden(const struct sh_redir_saved *saved, int fd)
 {
-    for (; saved; saved = saved->next) {
-        if (saved->copy == fd)
-            return true;
+    for (const struct sh_redir_saved *scope = saved; scope; scope = scope->outer) {
+        for (const struct sh_redir_saved *entry = scope; entry; entry = entry->next) {
+            if (entry->copy == fd)
+                return true;
+        }
     }
     return false;
 }
@@ -245,11 +250,6 @@ static int redir_list(const struct sh_state *state,
     return 0;
 }
 
-int sh_redir_apply(const struct sh_state *state, const struct sh_redir *redirs)
-{
-    return redir_list(state, redirs, NULL);
-}
-
 static bool redir_targets(const struct sh_redir *redirs, int fd)
 {
     for (; redirs; redirs = redirs->next) {
@@ -273,6 +273,33 @@ static int redir_copy(const struct sh_redir *redirs, int fd)
     return copy;
 }
 
+static bool relocate_hidden(const struct sh_redir *redirs)
+{
+    for (struct sh_redir_saved *scope = active_scope; scope; scope = scope->outer) {
+        for (struct sh_redir_saved *entry = scope; entry; entry = entry->next) {
+            int fd;
+
+            if (entry->copy < 0 || !redir_targets(redirs, entry->copy))
+                continue;
+            fd = redir_copy(redirs, entry->copy);
+            if (fd < 0) {
+                redir_fd_error(entry->fd, errno);
+                return false;
+            }
+            close(entry->copy);
+            entry->copy = fd;
+        }
+    }
+    return true;
+}
+
+int sh_redir_apply(const struct sh_state *state, const struct sh_redir *redirs)
+{
+    if (!relocate_hidden(redirs))
+        return 1;
+    return redir_list(state, redirs, active_scope);
+}
+
 /* A repeated fd is saved again; restoring both copies is harmless. */
 static int redir_save(const struct sh_redir *redirs, int fd,
     struct sh_redir_saved **saved)
@@ -294,6 +321,7 @@ static int redir_save(const struct sh_redir *redirs, int fd,
         }
     }
     entry->next = *saved;
+    entry->outer = NULL;
     *saved = entry;
     return 0;
 }
@@ -304,10 +332,17 @@ int sh_redir_begin(const struct sh_state *state, const struct sh_redir *redirs,
     int result = 0;
 
     *saved = NULL;
+    if (!relocate_hidden(redirs))
+        return 1;
     for (const struct sh_redir *r = redirs; r && result == 0; r = r->next)
         result = redir_save(redirs, r->fd, saved);
-    if (result == 0)
-        result = redir_list(state, redirs, *saved);
+    if (result == 0) {
+        if (*saved) {
+            (*saved)->outer = active_scope;
+            active_scope = *saved;
+        }
+        result = redir_list(state, redirs, active_scope);
+    }
     if (result != 0) {
         sh_redir_end(*saved);
         *saved = NULL;
@@ -319,6 +354,8 @@ int sh_redir_end(struct sh_redir_saved *saved)
 {
     int result = 0;
 
+    if (saved && saved == active_scope)
+        active_scope = saved->outer;
     while (saved) {
         struct sh_redir_saved *next = saved->next;
 
