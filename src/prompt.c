@@ -6,7 +6,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* In PS1 an exclamation mark is the number of the next command and two are one. */
 static char *number_commands(const char *text)
 {
     char number[32];
@@ -52,7 +51,6 @@ char *sh_prompt(struct sh_state *state, const char *name)
     text = sh_expand_heredoc(state, raw);
     state->options = options;
     state->last_status = status;
-    /* After an error, which was reported, it is still a prompt. */
     if (!text)
         return raw;
     free(raw);

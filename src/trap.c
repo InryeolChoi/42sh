@@ -11,20 +11,18 @@
 #include <string.h>
 #include <unistd.h>
 
-/* Entry 0 is for the end of the shell. */
 struct trap {
-    char *action;            /* Null if there is none, empty to ignore the signal. */
-    bool inherited;          /* Only to be listed: it belongs to the parent. */
-    bool running;            /* The action, which is not to interrupt itself. */
-    bool known;              /* before is valid. */
-    struct sigaction before; /* What the shell itself does at the signal. */
+    char *action;
+    bool inherited;
+    bool running;
+    bool known;
+    struct sigaction before;
 };
 
 static struct trap traps[SH_SIGNAL_LIMIT];
 static volatile sig_atomic_t arrived[SH_SIGNAL_LIMIT];
 static volatile sig_atomic_t any_arrived;
 
-/* The process that the handler is for, and whether a user is at its terminal. */
 static pid_t owner;
 static bool interactive;
 
@@ -35,7 +33,6 @@ static sigset_t mask_before_fatal_signals;
 static void note_signal(int signal)
 {
     if (getpid() != owner) {
-        /* A new child has not come to its own signals yet: it must not be lost. */
         struct sigaction standard = {.sa_handler = SIG_DFL};
 
         sigaction(signal, &standard, NULL);
@@ -50,7 +47,6 @@ static void note_signal(int signal)
 
 static void set_handler(int signal, void (*handler)(int))
 {
-    /* Reading and waiting go on; what is to stop for a signal looks for it. */
     struct sigaction action = {.sa_handler = handler, .sa_flags = SA_RESTART};
 
     sigemptyset(&action.sa_mask);
@@ -62,7 +58,6 @@ bool sh_trap_is_set(int signal)
     return traps[signal].action && *traps[signal].action && !traps[signal].inherited;
 }
 
-/* A signal that ends a wait. That of a child is what it waits for. */
 static int pending_signal(void)
 {
     for (int i = 1; any_arrived && i < SH_SIGNAL_LIMIT; i++) {
@@ -112,7 +107,6 @@ void sh_trap_enter_child(struct sh_state *state)
 
         arrived[i] = 0;
         trap->running = false;
-        /* The shell itself did something else at the signal than the child does. */
         trap->known = false;
         if (!trap->action || trap->inherited)
             continue;
@@ -123,7 +117,6 @@ void sh_trap_enter_child(struct sh_state *state)
         } else if (i > 0) {
             struct sigaction action;
 
-            /* A background job already ignores some of them. */
             sigaction(i, NULL, &action);
             if (action.sa_handler == note_signal)
                 set_handler(i, SIG_DFL);
@@ -171,14 +164,12 @@ static void update_fatal_signals(const struct sh_state *state)
     sh_fatal_signals_catch(end_shell_by_signal);
 }
 
-/* Running actions */
-
 static void run_action(struct sh_state *state, int signal)
 {
     int status = state->last_status;
     enum sh_jump jump = state->jump;
     unsigned count = state->jump_count;
-    char *action = strdup(traps[signal].action); /* It can set another one. */
+    char *action = strdup(traps[signal].action);
 
     if (!action) {
         fputs("42sh: trap: out of memory\n", stderr);
@@ -187,7 +178,6 @@ static void run_action(struct sh_state *state, int signal)
     state->jump = SH_JUMP_NONE;
     sh_eval_source(state, action, sh_line_number(state), true);
     free(action);
-    /* It can leave what it came into the middle of, too. */
     if (state->jump != SH_JUMP_NONE || state->exit_requested)
         return;
     state->last_status = status;
@@ -244,9 +234,6 @@ int sh_trap_finish(struct sh_state *state, int status)
     return state->last_status;
 }
 
-/* The builtin */
-
-/* 0 for the end of the shell, or -1 after a diagnostic. */
 static int condition(const char *text)
 {
     int signal = strcmp(text, "0") == 0 || strcmp(text, "EXIT") == 0 ? 0 : sh_signal_number(text);
@@ -276,7 +263,6 @@ static bool print_even_if_default(int signal)
     return dprintf(STDOUT_FILENO, "trap -- %s %s\n", action, name) >= 0;
 }
 
-/* Set or, with a null action, reset one. False if out of memory. */
 static bool set_trap(const struct sh_state *state, int signal, const char *action)
 {
     struct trap *trap = &traps[signal];
@@ -290,7 +276,6 @@ static bool set_trap(const struct sh_state *state, int signal, const char *actio
             trap->before = (struct sigaction){.sa_handler = SIG_DFL};
         trap->known = true;
     }
-    /* What was ignored before the shell began is not up to a script. */
     if (signal > 0 && trap->before.sa_handler == SIG_IGN && !state->interactive) {
         free(copy);
         return true;
@@ -315,7 +300,6 @@ static int print_all(bool even_if_default)
     return 0;
 }
 
-/* From the first change on, a subshell has traps of its own. */
 static void drop_inherited(void)
 {
     for (int i = 0; i < SH_SIGNAL_LIMIT; i++) {
@@ -362,7 +346,6 @@ int sh_trap_builtin(struct sh_state *state, char *const argv[])
         }
         return status;
     }
-    /* With a number first there is no action. */
     if (argv[0][strspn(argv[0], "0123456789")] == '\0' && *argv[0])
         return change(state, argv, NULL);
     if (!argv[1]) {

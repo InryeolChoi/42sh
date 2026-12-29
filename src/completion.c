@@ -35,7 +35,6 @@ static size_t name_length(const char *text)
     return length;
 }
 
-/* The length of the "name=" that a word begins with, or 0. */
 static size_t assignment_length(const char *word)
 {
     size_t length = name_length(word);
@@ -43,41 +42,34 @@ static size_t assignment_length(const char *word)
     return length > 0 && word[length] == '=' ? length + 1 : 0;
 }
 
-/* Where the cursor is */
-
 enum subject { NOTHING, WORD, VARIABLE };
 
 struct word {
     size_t begin;
-    size_t length; /* 0 if there is none. */
+    size_t length;
 };
 
-/* The words of the command up to the cursor, as far as they matter there. */
 struct words {
     struct word command;
-    struct word operand;  /* The first that is no option. */
-    struct word previous; /* The last one, if that is not the command. */
+    struct word operand;
+    struct word previous;
     bool options_ended;
 };
 
 struct place {
     enum subject subject;
-    size_t begin;  /* Of the word, or its last part, or of the name of the variable. */
-    char quote;    /* The one that is open at the cursor, or 0. */
-    bool command;  /* The word names a command. */
+    size_t begin;
+    char quote;
+    bool command;
     bool braced;
     struct words before;
 };
 
-/*
- * An open construct: 0 for the text itself, '(' for a subshell or substitution
- * and '`', which hold commands; '"', '{' for ${ and 'A' for arithmetic.
- */
 struct frame {
     char kind;
     struct sh_position place;
     struct words words;
-    bool no_file; /* The next word is the end of a here-document. */
+    bool no_file;
     bool in_word;
     size_t word;
     size_t parens;
@@ -87,7 +79,7 @@ struct scanner {
     const char *text;
     size_t at;
     struct frame frames[MAX_NESTING];
-    size_t depth; /* The index of the innermost frame. */
+    size_t depth;
     struct place place;
 };
 
@@ -115,7 +107,6 @@ static void begin_word(struct scanner *sc)
     }
 }
 
-/* Note a word that ends in front of the cursor, with its role. */
 static void note_word(struct words *words, const char *text, struct word word,
     enum sh_role role)
 {
@@ -133,7 +124,6 @@ static void note_word(struct words *words, const char *text, struct word word,
         } else if (words->operand.length == 0 && (*data != '-' || words->options_ended)) {
             char *command = strndup(text + words->command.begin, words->command.length);
 
-            /* That of "env a=b command" is the command. */
             if (command && sh_argument_runs_command(command)) {
                 if (assignment_length(data) == 0)
                     *words = (struct words){.command = word};
@@ -163,7 +153,6 @@ static void end_word(struct scanner *sc)
     sh_position_word(&frame->place, word, length, number);
 }
 
-/* Go past a "$". False if the cursor is in the name of a variable. */
 static bool scan_dollar(struct scanner *sc)
 {
     const char *text = sc->text + sc->at;
@@ -188,20 +177,17 @@ static bool scan_dollar(struct scanner *sc)
     if (braced)
         return enter(sc, '{', name + length);
     sc->at += name + length;
-    /* A special or positional parameter. */
     if (length == 0 && strchr("0123456789?!$#@*-", *(sc->text + sc->at)))
         sc->at++;
     return true;
 }
 
-/* Go past an operator that ends a command. */
 static void end_command(struct frame *frame, enum sh_token_kind kind)
 {
     frame->words = (struct words){0};
     sh_position_operator(&frame->place, kind);
 }
 
-/* What means the same in every construct. False ends the scan. */
 static bool scan_inside(struct scanner *sc, bool single_quotes)
 {
     const char *text = sc->text + sc->at;
@@ -209,7 +195,6 @@ static bool scan_inside(struct scanner *sc, bool single_quotes)
 
     switch (*text) {
     case '\\':
-        /* The cursor is behind a backslash: what it quotes is not there yet. */
         if (!text[1])
             return false;
         sc->at += 2;
@@ -217,7 +202,6 @@ static bool scan_inside(struct scanner *sc, bool single_quotes)
     case '$':
         if (!single_quotes || text[1] != '\'')
             return scan_dollar(sc);
-        /* Names are not completed in such quotes. */
         end = sh_dollar_quote_end(text + 2);
         if (!end)
             return false;
@@ -366,7 +350,6 @@ static struct place find_place(const char *text)
         sc.place.begin = frame->in_word ? frame->word : sc.at;
         sc.place.command = sh_position_role(&frame->place, text + sc.place.begin,
             strlen(text + sc.place.begin)) != SH_ROLE_OTHER;
-        /* The file of a redirection is not for the command. */
         if (!frame->place.operand)
             sc.place.before = frame->words;
         if (frame->no_file)
@@ -374,8 +357,6 @@ static struct place find_place(const char *text)
     }
     return sc.place;
 }
-
-/* What a word stands for */
 
 static const char *value_of(const char *name, size_t length)
 {
@@ -386,7 +367,6 @@ static const char *value_of(const char *name, size_t length)
     return var && var->has_value ? var->value : NULL;
 }
 
-/* Go past the user of a "~/" or "~user/" and append the directory. */
 static bool add_home(struct sh_text *out, const char **word)
 {
     size_t length = strcspn(*word + 1, "/");
@@ -407,12 +387,6 @@ static bool add_home(struct sh_text *out, const char **word)
     return found && home;
 }
 
-/*
- * Remove the quotes from a word and replace its variables. False if it has other
- * expansions, which must not be run for a completion. The text after the last
- * unquoted separator is what counts; cut receives where that begins in the result,
- * and part, unless null, where in the word.
- */
 static bool interpret(const char *word, const char *separators, struct sh_text *out,
     size_t *cut, const char **part)
 {
@@ -478,16 +452,13 @@ static bool interpret(const char *word, const char *separators, struct sh_text *
     return !out->failed;
 }
 
-/* Candidates */
-
 enum files {
     ANY_FILE,
-    PATH_TO_PROGRAM, /* Also directories, on the way to one. */
+    PATH_TO_PROGRAM,
     PROGRAM,
     DIRECTORY
 };
 
-/* The entries of a directory, with a slash if they are directories themselves. */
 static void add_files(struct sh_candidates *list, const char *directory,
     const char *prefix, enum files wanted)
 {
@@ -566,9 +537,6 @@ static void add_commands(struct sh_candidates *list, const char *prefix)
     }
 }
 
-/* The line */
-
-/* Append text so that the shell reads it as it is behind an open quote. */
 static void add_quoted(struct sh_text *out, const char *data, size_t length, char quote)
 {
     for (size_t i = 0; i < length; i++) {
@@ -580,7 +548,6 @@ static void add_quoted(struct sh_text *out, const char *data, size_t length, cha
             else
                 sh_text_append(out, &c, 1);
         } else if (quote == '"') {
-            /* A backslash would hide "!" from the history but stay itself. */
             if (c == '!') {
                 sh_text_append(out, "\"'!'\"", 5);
                 continue;
@@ -598,7 +565,6 @@ static void add_quoted(struct sh_text *out, const char *data, size_t length, cha
     }
 }
 
-/* Insert what is to stand at the cursor once, also if it stands there. */
 static void insert_once(char c)
 {
     if (rl_point < rl_end && rl_line_buffer[rl_point] == c) {
@@ -621,10 +587,6 @@ static bool insert(const char *data, size_t length, char quote)
     return !text.failed;
 }
 
-/*
- * Quote each "!" that is typed in the word from begin on: it belongs to a name,
- * and the history would take it for an event. Earlier lines are through with that.
- */
 static void quote_typed(const char *text, size_t begin)
 {
     size_t line = strlen(earlier);
@@ -648,7 +610,6 @@ static void quote_typed(const char *text, size_t begin)
         } else if (!quote && (c == '\'' || c == '"')) {
             quote = c;
         } else if (c == '!' && quote != '\'' && i >= line) {
-            /* What is behind it stays as long as it is. */
             int behind = left - (int)(i - line);
 
             rl_point -= behind;
@@ -692,7 +653,6 @@ static void show(struct sh_candidates *list)
             return;
         }
     }
-    /* Readline wants the common part first and a null at the end. */
     memmove(list->words + 1, list->words, list->count * sizeof *list->words);
     list->words[0] = "";
     list->words[list->count + 1] = NULL;
@@ -710,7 +670,6 @@ static bool is_on(const char *variable)
     return value && strcmp(value, "on") == 0;
 }
 
-/* The value of a word before the cursor, or null if that is not known. */
 static char *word_value(const char *text, struct word word)
 {
     struct sh_text value = {0};
@@ -728,10 +687,8 @@ static char *word_value(const char *text, struct word word)
     return value.data;
 }
 
-/* The command that an alias stands for, as far as its value begins with one. */
 static char *command_behind(char *command)
 {
-    /* Aliases can lead to each other in a circle. */
     for (int i = 0; command && i < 16; i++) {
         const char *value = sh_alias_find(command);
         size_t length = value ? strcspn(value, " \t\n;&|<>()$`\"'\\") : 0;
@@ -746,7 +703,6 @@ static char *command_behind(char *command)
     return command;
 }
 
-/* Add what the command takes as an argument. */
 static enum sh_argument_kind add_arguments(struct sh_candidates *list, const char *text,
     const struct words *before, const char *word)
 {
@@ -755,7 +711,6 @@ static enum sh_argument_kind add_arguments(struct sh_candidates *list, const cha
     char *operand = word_value(text, before->operand);
     char *previous = word_value(text, before->previous);
 
-    /* What a function takes is not known. */
     if (command && !sh_function_find(command))
         kind = sh_argument_complete(shell, &(struct sh_argument){
             .command = command, .operand = operand, .previous = previous, .word = word,
@@ -766,7 +721,6 @@ static enum sh_argument_kind add_arguments(struct sh_candidates *list, const cha
     return kind;
 }
 
-/* The files and commands that word can stand for. */
 static void add_kind(struct sh_candidates *list, enum sh_argument_kind kind,
     const char *word)
 {
@@ -788,10 +742,6 @@ static void add_kind(struct sh_candidates *list, enum sh_argument_kind kind,
     }
 }
 
-/*
- * Collect the candidates. Returns the part of them that is typed already, and in
- * place where in the text the word that they stand for begins.
- */
 static char *collect(const char *text, struct place *place, struct sh_candidates *list)
 {
     const char *word = text + place->begin;
@@ -823,7 +773,6 @@ static char *collect(const char *text, struct place *place, struct sh_candidates
     if (kind == SH_ARGUMENT_FILE && !*separators && place->before.command.length > 0)
         kind = add_arguments(list, text, &place->before, value.data);
     add_kind(list, kind, value.data + cut);
-    /* As in --file=name. */
     if (list->count == 0 && kind == SH_ARGUMENT_FILE && !*separators) {
         free(value.data);
         value = (struct sh_text){0};
@@ -842,13 +791,11 @@ static char *collect(const char *text, struct place *place, struct sh_candidates
     return typed;
 }
 
-/* Does more belong to the word behind this candidate? */
 static bool goes_on(const char *candidate)
 {
     size_t length = strlen(candidate);
     char last = length > 0 ? candidate[length - 1] : 0;
 
-    /* A directory, or an option like --file=. */
     return last == '/' || (last == '=' && *candidate == '-');
 }
 
@@ -906,7 +853,6 @@ static int complete(bool only_show)
     return 0;
 }
 
-/* Where completion is off, its key stands for itself. */
 static int insert_key(int count, int key)
 {
     if (rl_get_keymap() == vi_movement_keymap)
@@ -925,7 +871,6 @@ static int complete_key(int count, int key)
 {
     static char *line;
     static int point;
-    /* The second time at the same place, show what there is. */
     bool again = rl_last_func == complete_key && line && point == rl_point
         && strcmp(line, rl_line_buffer) == 0;
     int result;

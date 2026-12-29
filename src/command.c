@@ -23,7 +23,6 @@ char *sh_standard_path_find(const char *name)
     return found;
 }
 
-/* The alias as input that defines it. */
 static bool print_alias(const char *name, const char *value)
 {
     return dprintf(STDOUT_FILENO, "alias %s=", name) >= 0 && sh_print_quoted(value)
@@ -35,10 +34,6 @@ static bool print_kind(const char *name, const char *kind, bool brief)
     return dprintf(STDOUT_FILENO, brief ? "%s\n" : "%s is %s\n", name, kind) >= 0;
 }
 
-/*
- * Tell what a command name stands for: brief is what would run it, otherwise it is
- * for people. False if it is nothing, or if it cannot be written.
- */
 static bool describe(const struct sh_state *state, const char *name, bool brief,
     bool standard)
 {
@@ -79,7 +74,6 @@ int sh_type_builtin(const struct sh_state *state, char *const argv[])
     return status;
 }
 
-/* The options of command, and the index of what follows them. */
 struct options {
     bool standard;
     bool brief;

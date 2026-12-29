@@ -11,7 +11,6 @@
 #include <string.h>
 #include <sys/stat.h>
 
-/* What the operands of a command are. */
 enum operand {
     FILES, DIRECTORIES, COMMANDS, VARIABLES, FUNCTIONS, ALIASES, JOBS, SET_OPTIONS,
     SIGNALS, SUBCOMMANDS, TARGETS, NONE
@@ -19,7 +18,7 @@ enum operand {
 
 struct rule {
     const char *command;
-    const char *options; /* Of a builtin, with spaces between. Null: see its manual. */
+    const char *options;
     enum operand operand;
 };
 
@@ -43,7 +42,6 @@ static const struct rule rules[] = {
     {"time", NULL, COMMANDS}, {"which", NULL, COMMANDS}, {"xargs", NULL, COMMANDS},
 };
 
-/* The argument of an option, which decides more than the command does. */
 static const struct {
     const char *command;
     const char *option;
@@ -98,7 +96,6 @@ static void add_listed_options(struct sh_candidates *list, const char *options,
     }
 }
 
-/* By number, or by name if a letter is typed. */
 static void add_jobs(struct sh_candidates *list, const struct sh_jobs *jobs,
     const char *prefix)
 {
@@ -125,7 +122,6 @@ static void add_jobs(struct sh_candidates *list, const struct sh_jobs *jobs,
     }
 }
 
-/* The targets in one line of a makefile, if it is a rule. */
 static void add_rule_targets(struct sh_candidates *list, char *line, const char *prefix)
 {
     char *colon = strchr(line, ':');
@@ -136,7 +132,6 @@ static void add_rule_targets(struct sh_candidates *list, char *line, const char 
         return;
     *colon = '\0';
     for (char *name = strtok_r(line, " \t", &rest); name; name = strtok_r(NULL, " \t", &rest)) {
-        /* Not a pattern, a variable or something like .PHONY. */
         if (!strpbrk(name, "%$()") && (*name != '.' || strchr(name, '/'))
             && sh_starts_with(name, prefix))
             sh_candidates_add(list, name, "");
@@ -154,7 +149,6 @@ static void add_targets(struct sh_candidates *list, const char *prefix)
     for (size_t i = 0; !file && i < sizeof names / sizeof *names; i++) {
         struct stat info;
 
-        /* To open a pipe that nobody writes to would take for ever. */
         if (stat(names[i], &info) == 0 && S_ISREG(info.st_mode))
             file = fopen(names[i], "re");
     }
@@ -235,7 +229,6 @@ static enum sh_argument_kind add_operands(const struct sh_state *state, enum ope
     return SH_ARGUMENT_LISTED;
 }
 
-/* What the word before asks for. False if that is nothing special. */
 static bool find_option_rule(const struct sh_argument *argument, enum operand *operand)
 {
     if (!argument->previous || argument->options_ended)
@@ -266,9 +259,7 @@ enum sh_argument_kind sh_argument_complete(const struct sh_state *state,
                 argument->word, list);
         if (list->count > 0)
             return SH_ARGUMENT_LISTED;
-        /* An operand can begin like this, too. */
     }
-    /* The other form of the option that completion helps with. */
     if (strcmp(argument->command, "set") == 0 && *argument->word == '+') {
         sh_candidates_add_matching(list, (const char *const[]){"+o", NULL}, argument->word);
         return SH_ARGUMENT_LISTED;

@@ -11,13 +11,12 @@ struct arguments {
     size_t count;
 };
 
-/* What was found, for the variables. */
 struct finding {
-    char name;            /* The option, '?' or ':'. */
-    const char *argument; /* For OPTARG, or null to unset it. */
-    size_t length;        /* Of that. */
-    size_t index;         /* For OPTIND, from 1 on. */
-    size_t offset;        /* Of the next option in that argument, or 0. */
+    char name;
+    const char *argument;
+    size_t length;
+    size_t index;
+    size_t offset;
     bool ended;
 };
 
@@ -29,7 +28,6 @@ static size_t current_index(const struct sh_state *state)
     return value > 0 && value <= INT_MAX ? (size_t)value : 1;
 }
 
-/* An option without what the specification asks for, or one that it does not have. */
 static void find_error(struct finding *found, bool quiet, bool missing, const char *option)
 {
     if (quiet) {
@@ -61,7 +59,6 @@ static struct finding find_option(const char *options, const struct arguments *a
         found.ended = true;
         return found;
     }
-    /* The arguments can be others than at the last call. */
     option = word + (offset > 0 && offset < strlen(word) ? offset : 1);
     known = *option == ':' ? NULL : strchr(options + quiet, *option);
     if (option[1])
@@ -106,7 +103,6 @@ static bool set_variables(struct sh_state *state, const char *name,
     snprintf(text, sizeof text, "%zu", found->index);
     ok = ok && sh_var_set(state, "OPTIND", text, false)
         && sh_var_writable(state, name) && sh_var_set(state, name, (char[]){found->name, '\0'}, false);
-    /* Only now: an assignment to OPTIND starts with a new argument. */
     state->option_offset = found->offset;
     return ok;
 }

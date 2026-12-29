@@ -91,7 +91,6 @@ int main(int argc, char **argv, char **envp)
         sigemptyset(&quit.sa_mask);
         sigaction(SIGINT, &interrupt, NULL);
         sigaction(SIGQUIT, &quit, NULL);
-        /* First the file, which can set HISTFILE. */
         sh_startup_file(&state);
         state.jump = SH_JUMP_NONE;
         if (!text) {

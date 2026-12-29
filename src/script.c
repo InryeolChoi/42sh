@@ -58,7 +58,6 @@ char *sh_script_read(const char *path, int *status)
     return text;
 }
 
-/* Run the text as if it stood here. What is wrong with it ends some shells. */
 static int run_text(struct sh_state *state, const char *text, size_t first_line, bool echoed)
 {
     return sh_eval_source(state, text, first_line, echoed) ? state->last_status
@@ -99,7 +98,6 @@ static bool readable_file(const char *path)
     return stat(path, &info) == 0 && !S_ISDIR(info.st_mode) && access(path, R_OK) == 0;
 }
 
-/* The path to read: a name without a slash is searched in PATH. Null if there is none. */
 static char *find_script(const struct sh_state *state, const char *name)
 {
     const struct sh_var *variable = sh_var_find(state, "PATH");
@@ -131,7 +129,6 @@ int sh_source_file(struct sh_state *state, const char *path)
 
     if (!text)
         return 1 | SH_SPECIAL_ERROR;
-    /* A return ends the script as it does a function. */
     state->functions++;
     status = run_text(state, text, 1, false);
     state->functions--;
@@ -157,7 +154,6 @@ int sh_source_builtin(struct sh_state *state, char *const argv[])
         fprintf(stderr, "42sh: .: %s: not found\n", argv[first]);
         return 1 | SH_SPECIAL_ERROR;
     }
-    /* Without arguments it sees, and can set, those of its caller. */
     if (argv[first + 1]) {
         state->params = (struct sh_params){.items = (char **)argv + first + 1};
         while (state->params.items[state->params.count])

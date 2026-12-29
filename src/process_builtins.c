@@ -20,8 +20,6 @@ static int diagnostic(const char *name, const char *message)
     return 1;
 }
 
-/* Output goes straight to the descriptor, not through stdio, so that a failed
-   write does not stay in a buffer and spoil later redirections. */
 static bool emit(const char *format, ...)
 {
     va_list args;
@@ -48,8 +46,6 @@ static mode_t class_bits(char who)
     }
 }
 
-/* Apply one symbolic clause such as "u=rwx", "g+w" or "o=u" to the
-   permissions that the mask allows. Returns false if the clause is malformed. */
 static bool apply_clause(mode_t *allowed, mode_t original, const char *clause)
 {
     mode_t who = 0;
@@ -67,7 +63,6 @@ static bool apply_clause(mode_t *allowed, mode_t original, const char *clause)
         return false;
     op = *p++;
     if (*p && strchr("ugo", *p) && p[1] == '\0') {
-        /* Copy the permissions that another class had before this mode. */
         mode_t source = (original >> class_shift(*p)) & 7;
 
         bits = source * 0111 & who;
@@ -134,7 +129,6 @@ static bool octal_mask(const char *text, mode_t *mask)
     return true;
 }
 
-/* The permissions of one class as the letters r, w and x. */
 static const char *class_letters(mode_t allowed, mode_t shift)
 {
     static const char *const names[] = {"", "x", "w", "wx", "r", "rx", "rw", "rwx"};
@@ -189,7 +183,6 @@ int sh_umask_builtin(char *const argv[])
     return diagnostic("umask", "invalid mode");
 }
 
-/* A resource that ulimit can report or change, with the unit of its values. */
 struct limit_info {
     char option;
     int resource;

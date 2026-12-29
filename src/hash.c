@@ -14,9 +14,7 @@ struct entry {
     struct entry *next;
 };
 
-/* Sorted by name. */
 static struct entry *entries;
-/* The value of PATH the entries were found with. */
 static char *searched;
 
 static const char *path_value(const struct sh_state *state)
@@ -84,7 +82,6 @@ void sh_hash_destroy(void)
     searched = NULL;
 }
 
-/* Forget everything if PATH is another one now. */
 static void follow_path(const struct sh_state *state)
 {
     if (searched && strcmp(searched, path_value(state)) != 0)
@@ -107,7 +104,6 @@ static struct entry *find(const char *name)
     return entry && strcmp(entry->name, name) == 0 ? entry : NULL;
 }
 
-/* Remember name, which is not in the table, and take over the path. */
 static struct entry *add(const struct sh_state *state, const char *name, char *path)
 {
     struct entry **link = find_link(name);
@@ -128,7 +124,6 @@ static struct entry *add(const struct sh_state *state, const char *name, char *p
     return entry;
 }
 
-/* The entry of a name, new if need be. Null if there is no path to remember. */
 static struct entry *lookup(const struct sh_state *state, const char *name)
 {
     struct entry *entry;
@@ -207,7 +202,6 @@ int sh_hash_builtin(const struct sh_state *state, char *const argv[])
 
         if (strchr(*argv, '/') || sh_is_builtin(*argv))
             continue;
-        /* Asked for by name, it is searched again. */
         if (find(*argv))
             remove_at(find_link(*argv));
         entry = lookup(state, *argv);

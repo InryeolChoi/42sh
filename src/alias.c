@@ -8,7 +8,6 @@
 #include <string.h>
 #include <unistd.h>
 
-/* What aliases may add to a source, and how often one may lead to another. */
 #define MAX_GROWTH ((size_t)1 << 20)
 #define MAX_NESTED 10000
 
@@ -18,7 +17,6 @@ struct alias {
     struct alias *next;
 };
 
-/* Sorted by name. */
 static struct alias *aliases;
 
 static struct alias **find_link(const char *name)
@@ -94,12 +92,9 @@ static bool set(const char *name, size_t length, const char *value)
     return true;
 }
 
-/* Expansion */
-
-/* A value put into the text. It reaches up to where the rest begins. */
 struct region {
-    const char *name; /* Borrowed: the table does not change meanwhile. */
-    size_t rest;      /* The length of the text behind the value. */
+    const char *name;
+    size_t rest;
     bool blank_end;
 };
 
@@ -113,7 +108,7 @@ struct expansion {
     size_t region_capacity;
     size_t nested;
     struct sh_position place;
-    bool forced; /* The next word is looked up wherever it stands. */
+    bool forced;
     bool changed;
 };
 
@@ -131,12 +126,10 @@ static bool is_active(const struct expansion *ex, const char *name)
     return false;
 }
 
-/* Leave the values that end before the token. */
 static void leave_regions(struct expansion *ex, size_t begin)
 {
     while (ex->region_count > 0
         && ex->length - begin <= ex->regions[ex->region_count - 1].rest) {
-        /* After a value that ends with a blank the next word counts, too. */
         ex->forced |= ex->regions[--ex->region_count].blank_end;
     }
 }
@@ -146,7 +139,6 @@ static bool replace(struct expansion *ex, const struct alias *alias,
 {
     size_t value = strlen(alias->value);
     size_t rest = ex->length - end;
-    /* An operator behind the name must not become one with the end of the value. */
     bool space = value > 0 && ex->text[end] && strchr("<>&|", ex->text[end]);
     size_t length;
     char *text;
@@ -186,13 +178,11 @@ static bool replace(struct expansion *ex, const struct alias *alias,
         .rest = rest,
         .blank_end = value > 0 && is_blank(alias->value[value - 1]),
     };
-    /* The value starts where the name stood. */
     ex->forced = true;
     ex->changed = true;
     return true;
 }
 
-/* Go past a word or replace it. The token has absolute offsets. */
 static bool take_word(struct expansion *ex, const struct sh_token *token)
 {
     const char *text = token->text;
@@ -204,7 +194,6 @@ static bool take_word(struct expansion *ex, const struct sh_token *token)
     if (role != SH_ROLE_RESERVED && !number && (ex->forced || role == SH_ROLE_NAME)) {
         const struct alias *alias = find(text);
 
-        /* A quoted word keeps its quotes, so it is never a name. */
         if (alias && !is_active(ex, text))
             return replace(ex, alias, token->begin, token->end);
     }
@@ -224,7 +213,6 @@ static bool expand(struct expansion *ex)
 
         if (result != SH_PARSE_OK) {
             errno = ENOMEM;
-            /* The lexer will meet the same error and report it. */
             return result != SH_PARSE_NOMEM;
         }
         token.begin += start;
@@ -269,15 +257,12 @@ bool sh_alias_expand(const char *source, char **expanded)
     return ok;
 }
 
-/* The builtins */
-
 static int diagnostic(const char *command, const char *subject, const char *message)
 {
     fprintf(stderr, "42sh: %s: %s: %s\n", command, subject, message);
     return 1;
 }
 
-/* As an operand of alias that the shell can read again. */
 static int print(const struct alias *alias)
 {
     const char *value = alias->value;
@@ -296,7 +281,6 @@ static int print(const struct alias *alias)
     return 0;
 }
 
-/* Also the characters that would never let the name be a whole word. */
 static bool valid_name(const char *name, size_t length)
 {
     return length > 0 && strcspn(name, " \t\n;&|()<>'\"\\$`/") >= length;

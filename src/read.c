@@ -18,13 +18,11 @@
 #define READ_ERROR (-2)
 #define INTERRUPTED (-3)
 
-/* What was read, and for each byte whether a backslash was before it. */
 struct input {
     struct sh_text text;
     struct sh_text quoted;
 };
 
-/* A user can interrupt the wait. SIGINT is blocked outside of it. */
 static int wait_for_input(const sigset_t *while_waiting)
 {
     fd_set ready;
@@ -36,13 +34,11 @@ static int wait_for_input(const sigset_t *while_waiting)
         FD_SET(STDIN_FILENO, &ready);
         if (pselect(STDIN_FILENO + 1, &ready, NULL, NULL, NULL, while_waiting) >= 0)
             return 0;
-        /* If it cannot wait, the read tells why. */
         if (errno != EINTR)
             return 0;
     }
 }
 
-/* One byte at a time: what is behind the line belongs to others. */
 static int next_byte(const sigset_t *while_waiting)
 {
     unsigned char byte;
@@ -66,7 +62,6 @@ static void add_byte(struct input *input, char byte, bool quoted)
     sh_text_append(&input->quoted, quoted ? "q" : " ", 1);
 }
 
-/* Read up to the delimiter. Returns 0 there, or why it was not reached. */
 static int read_line(struct input *input, int delimiter, bool raw, const char *prompt,
     const sigset_t *while_waiting)
 {
@@ -99,8 +94,6 @@ static int read_line(struct input *input, int delimiter, bool raw, const char *p
     return READ_ERROR;
 }
 
-/* Splitting */
-
 static bool separates(const struct input *input, size_t at, const char *separators)
 {
     return at < input->text.length && input->quoted.data[at] != 'q'
@@ -126,7 +119,6 @@ static size_t field_end(const struct input *input, size_t at, const char *separa
     return at;
 }
 
-/* White space around another separator is a part of that. */
 static size_t skip_separator(const struct input *input, size_t at, const char *separators)
 {
     at = skip_spaces(input, at, separators);
@@ -145,7 +137,6 @@ static bool assign(struct sh_state *state, const char *name, const struct input 
     return ok;
 }
 
-/* The last name gets all that is left, without white space at the end. */
 static bool assign_fields(struct sh_state *state, char *const names[],
     const struct input *input)
 {
@@ -173,14 +164,11 @@ static bool assign_fields(struct sh_state *state, char *const names[],
     return ok;
 }
 
-/* The builtin */
-
 struct options {
     int delimiter;
     bool raw;
 };
 
-/* Returns the index of the first name, or 0 after a diagnostic. */
 static size_t parse_options(char *const argv[], struct options *options)
 {
     size_t i = 1;

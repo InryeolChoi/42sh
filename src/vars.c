@@ -100,7 +100,6 @@ bool sh_var_set(struct sh_state *state, const char *name, const char *value, boo
     return false;
 }
 
-/* The variable, which is made without a value if there is none. */
 static struct sh_var *declare(struct sh_state *state, const char *name)
 {
     struct sh_var **link;
@@ -186,7 +185,6 @@ bool sh_state_init(struct sh_state *state, char *const envp[])
         if (!ok)
             goto failure;
     }
-    /* Not those of another shell. */
     snprintf(parent, sizeof parent, "%ld", (long)getppid());
     sh_var_unset(state, "OPTIND");
     sh_var_unset(state, "PPID");

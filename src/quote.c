@@ -3,7 +3,6 @@
 #include <ctype.h>
 #include <string.h>
 
-/* The closing quote or the end of the input. */
 static const char *closing(const char *text)
 {
     while (*text && *text != '\'') {
@@ -20,7 +19,6 @@ const char *sh_dollar_quote_end(const char *text)
     return *text ? text + 1 : NULL;
 }
 
-/* The number at *text, of at most limit digits. */
 static char number(const char **text, int base, int limit)
 {
     static const char digits[] = "0123456789abcdef";
@@ -36,7 +34,6 @@ static char number(const char **text, int base, int limit)
     return (char)(unsigned char)value;
 }
 
-/* The byte for the escape at *text, or the backslash itself if it is none. */
 static char escape(const char **text)
 {
     static const char letters[] = "abefnrtv\\'\"";
@@ -59,7 +56,6 @@ static char escape(const char **text)
     if (*at == 'c' && at[1] && at[1] != '\'') {
         char control = at[1];
 
-        /* A backslash is written twice here, too. */
         *text = at + (control == '\\' && at[2] == '\\' ? 3 : 2);
         return control == '?' ? '\177' : (char)(toupper((unsigned char)control) & 0x1f);
     }

@@ -18,15 +18,14 @@
 #define DEFAULT_SIZE 500
 #define LIST_LENGTH 16
 #define LOCK_ATTEMPTS 100
-/* An fc in a pipeline can select itself, and would never stop. */
 #define MAX_FC_DEPTH 16
 
 static struct {
     bool active;
     pid_t owner;
-    char *path;   /* Null if nothing is to be saved. */
-    int unsaved;  /* Number of entries at the end of the list. */
-    bool current; /* The last entry is the command being run. */
+    char *path;
+    int unsaved;
+    bool current;
     int fc_depth;
 } session;
 
@@ -43,7 +42,6 @@ static const char *variable(const struct sh_state *state, const char *name)
     return var && var->has_value ? var->value : NULL;
 }
 
-/* A growing string; add_text keeps it null-terminated. */
 struct text {
     char *data;
     size_t length;
@@ -73,15 +71,6 @@ static bool add_string(struct text *text, const char *string)
 {
     return add_text(text, string, strlen(string));
 }
-
-/*
- * The file
- *
- * Bash's format with times: a line "#seconds" and then the command, which may
- * have several lines. A command line that looks like a time, or like an escaped
- * one, gets a backslash in front. Lines before the first time are commands of
- * one line each, so files without times can be read as well.
- */
 
 static bool is_time(const char *line)
 {
@@ -140,7 +129,6 @@ static bool load_lines(FILE *file)
     return ok;
 }
 
-/* Opening must not block, as a FIFO would. */
 static int open_regular(const char *path, int flags)
 {
     struct stat status;
@@ -194,7 +182,6 @@ static bool encode_entry(struct text *text, const HIST_ENTRY *entry)
     }
 }
 
-/* Wait for a moment, but do not hang on a stopped process. */
 static bool lock_file(int fd)
 {
     struct flock lock = {.l_type = F_WRLCK, .l_whence = SEEK_SET};
@@ -225,7 +212,6 @@ static bool write_all(int fd, const char *data, size_t length)
     return true;
 }
 
-/* Append all of data or nothing, on a line of its own. */
 static bool append_locked(int fd, const struct text *text)
 {
     off_t end = lseek(fd, 0, SEEK_END);
@@ -265,14 +251,12 @@ bool sh_history_persist(void)
     if (!ok)
         report(session.path, strerror(errno));
     if (fd >= 0)
-        close(fd); /* This also unlocks it. */
+        close(fd);
     free(text.data);
     if (ok)
         session.unsaved = 0;
     return ok;
 }
-
-/* The session */
 
 static char *history_path(const struct sh_state *state)
 {
@@ -298,13 +282,12 @@ static int history_size(const struct sh_state *state)
 
     if (!text || !isdigit((unsigned char)*text))
         return DEFAULT_SIZE;
-    size = strtol(text, &end, 10); /* LONG_MAX if out of range. */
+    size = strtol(text, &end, 10);
     if (*end)
         return DEFAULT_SIZE;
     return size > INT_MAX ? INT_MAX : (int)size;
 }
 
-/* A ! that belongs to the shell: $!, ${!, !( and a pattern like [!a]. */
 static int inhibit_expansion(char *line, int index)
 {
     if (index > 0 && line[index - 1] == '$')
@@ -316,8 +299,6 @@ static int inhibit_expansion(char *line, int index)
     return line[index + 1] == '(';
 }
 
-/* A character device such as /dev/null is not a history file: nothing is
-   loaded from it and nothing is saved to it. */
 static bool is_character_device(const char *path)
 {
     struct stat status;
@@ -342,7 +323,6 @@ bool sh_history_init(const struct sh_state *state)
         session.path = NULL;
     }
     if (session.path && !load_file(session.path)) {
-        /* It may be something else, so leave it alone. */
         free(session.path);
         session.path = NULL;
         return false;
@@ -398,9 +378,6 @@ static void remove_current(void)
     session.current = false;
 }
 
-/* Expansion */
-
-/* The quote left open at the end of text, or "". */
 static const char *open_quote(const char *text)
 {
     const char *quote = "";
@@ -444,7 +421,6 @@ enum sh_history_result sh_history_expand(const char *before, const char *line,
     bool ok;
 
     *expanded = NULL;
-    /* History takes one line, so repeat the quote that is still open. */
     ok = add_string(&input, quote)
         && add_text(&input, line, length - newline);
     if (ok) {
@@ -471,8 +447,6 @@ enum sh_history_result sh_history_expand(const char *before, const char *line,
     return code == 1 ? SH_HISTORY_EXPANDED : SH_HISTORY_UNCHANGED;
 }
 
-/* fc */
-
 struct fc_options {
     const char *editor;
     bool list;
@@ -495,7 +469,6 @@ static int fc_usage(void)
     return 2;
 }
 
-/* Moves *operands past the options. A negative number is an operand. */
 static bool fc_parse(char *const **operands, struct fc_options *options)
 {
     char *const *argv = *operands;
@@ -530,17 +503,13 @@ static bool fc_parse(char *const **operands, struct fc_options *options)
     return options->list ? !options->editor : !options->plain;
 }
 
-/*
- * Find the list index an operand stands for, among the first count entries. A
- * number can give an index outside of them.
- */
 static bool fc_find(const char *operand, int count, long *index)
 {
     bool sign = *operand == '-' || *operand == '+';
     char *end;
 
     if (isdigit((unsigned char)operand[sign])) {
-        long number = strtol(operand, &end, 10); /* Saturates. */
+        long number = strtol(operand, &end, 10);
 
         if (!*end) {
             *index = *operand == '-' ? count + number : number - history_base;
@@ -613,7 +582,6 @@ static int fc_execute(struct sh_state *state, const char *source,
     return status;
 }
 
-/* Run commands in place of the fc command, in the history as well. */
 static int fc_replay(struct sh_state *state, const char *source,
     sh_history_runner *run)
 {
@@ -666,7 +634,6 @@ static int fc_again(struct sh_state *state, char *const operands[], int count,
     return status;
 }
 
-/* Create a file with the commands. Returns its path, which the caller frees. */
 static char *fc_write(const struct sh_state *state, long first, long last)
 {
     const char *directory = variable(state, "TMPDIR");
@@ -706,7 +673,7 @@ static bool fc_read(const char *path, struct text *text)
 {
     char buffer[4096];
     ssize_t length = -1;
-    int fd = open_regular(path, O_RDONLY); /* Editors may replace the file. */
+    int fd = open_regular(path, O_RDONLY);
 
     if (fd >= 0) {
         while ((length = read(fd, buffer, sizeof buffer)) > 0) {
@@ -733,7 +700,6 @@ static bool fc_read(const char *path, struct text *text)
     return length == 0;
 }
 
-/* editor is shell text, such as "vi -e"; path becomes one quoted word. */
 static bool editor_command(struct text *text, const char *editor,
     const char *path)
 {
@@ -793,7 +759,6 @@ int sh_history_fc(struct sh_state *state, char *const argv[],
     if (count == 0)
         return options.list ? 0 : fc_error("history is empty");
     if (operands[0] && (options.list || operands[1])) {
-        /* Ranges are cut to what there is. */
         last = count - 1;
         if (!fc_find(operands[0], count, &first)
             || (operands[1] && !fc_find(operands[1], count, &last)))

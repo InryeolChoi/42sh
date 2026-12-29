@@ -10,26 +10,20 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-/* A page with more than this is cut off. */
 #define MAX_PAGE ((size_t)8 * 1024 * 1024)
-
-/* Options in text */
 
 static bool option_byte(char c)
 {
     return isalnum((unsigned char)c) || (c && strchr("-_+?@#.:%!", c));
 }
 
-/* Add an option. end is "=" if its argument has to follow that. */
 static void add_option(struct sh_candidates *list, const char *text, size_t length,
     const char *end, const char *prefix)
 {
     char *option;
 
-    /* A sentence can end here. */
     while (length > 2 && strchr(".:", text[length - 1]))
         length--;
-    /* Nor is a number of several digits an option. */
     if (length < 2 || (length == 2 && text[1] == '-')
         || (length > 2 && 1 + strspn(text + 1, "0123456789") >= length))
         return;
@@ -39,7 +33,6 @@ static void add_option(struct sh_candidates *list, const char *text, size_t leng
     free(option);
 }
 
-/* Add --name and --no-name for "--[no-]name". */
 static void add_negatable(struct sh_candidates *list, const char *name, size_t length,
     const char *end, const char *prefix)
 {
@@ -57,7 +50,6 @@ static void add_negatable(struct sh_candidates *list, const char *name, size_t l
     free(option.data);
 }
 
-/* Take the options from the head of a paragraph, like "-f FILE, --file=FILE". */
 static void take_head(struct sh_candidates *list, const char *text, const char *prefix)
 {
     static const char negatable[] = "--[no-]";
@@ -77,15 +69,11 @@ static void take_head(struct sh_candidates *list, const char *text, const char *
         else if (*text == '-')
             add_option(list, text, length, name[length] == '=' ? "=" : "", prefix);
         text = name + length;
-        /* Only what stands behind a separator is another option. */
         text += strcspn(text, " \t,|/");
         text += strspn(text, " \t,|/");
     }
 }
 
-/* The source of a page */
-
-/* Go past the name behind a "\f", "\*" or the like: x, (xx or [xxx]. */
 static const char *skip_name(const char *text)
 {
     if (*text == '[') {
@@ -97,7 +85,6 @@ static const char *skip_name(const char *text)
     return text;
 }
 
-/* Replace the escape sequences in a line by what they print, as far as it matters. */
 static void remove_escapes(char *line)
 {
     const char *in = line;
@@ -135,12 +122,10 @@ static void remove_escapes(char *line)
             in += 1 + strcspn(in + 1, "'");
             in += *in == '\'';
         }
-        /* The others print nothing, or a space too thin to count. */
     }
     *out = '\0';
 }
 
-/* Take the next argument of a macro, with its quotes removed. Null at the end. */
 static char *next_argument(char **line)
 {
     char *begin = *line + strspn(*line, " \t");
@@ -164,20 +149,18 @@ static char *next_argument(char **line)
     return begin;
 }
 
-/* A macro of mdoc within a line, such as Fl or Ns. */
 static bool is_macro(const char *word)
 {
     return isupper((unsigned char)word[0]) && islower((unsigned char)word[1])
         && (!word[2] || (islower((unsigned char)word[2]) && !word[3]));
 }
 
-/* Take the options from a line of mdoc, like "Fl f Ar file , Fl Fl file Ns = Ns Ar file". */
 static void take_mdoc(struct sh_candidates *list, char *line, const char *prefix)
 {
     struct sh_text option = {0};
-    bool flag = false;     /* The words are options without their hyphen. */
-    bool name = false;     /* They are options with it, if any. */
-    bool optional = false; /* The argument of the option can be left out. */
+    bool flag = false;
+    bool name = false;
+    bool optional = false;
     char *word;
 
     while (!option.failed) {
@@ -192,7 +175,6 @@ static void take_mdoc(struct sh_candidates *list, char *line, const char *prefix
                 add_option(list, option.data, option.length, "=", prefix);
             option.length = 0;
         }
-        /* "Fl Fl" makes two hyphens. Only Ns and brackets can come before a "=". */
         if (option.length > 0 && strspn(option.data, "-") < option.length
             && (!word || (strcmp(word, "Ns") != 0 && strcmp(word, "Oo") != 0
                 && strcmp(word, "Op") != 0))) {
@@ -236,7 +218,6 @@ static void take_mdoc(struct sh_candidates *list, char *line, const char *prefix
     free(option.data);
 }
 
-/* The words of a macro that sets a font, as one line. */
 static char *join_arguments(char *line, bool spaces)
 {
     struct sh_text text = {0};
@@ -272,8 +253,8 @@ void sh_manual_parse(char *source, const char *prefix, struct sh_candidates *lis
     static const char *const fonts[] = {
         "B", "BI", "BR", "I", "IB", "IR", "R", "RB", "RI", "SB", "SM", NULL,
     };
-    bool head = false;  /* The next text begins a paragraph. */
-    bool item = false;  /* Within the head of an item that has several lines. */
+    bool head = false;
+    bool item = false;
     char *rest = NULL;
 
     for (char *line = strtok_r(source, "\n", &rest); line; line = strtok_r(NULL, "\n", &rest)) {
@@ -296,7 +277,6 @@ void sh_manual_parse(char *source, const char *prefix, struct sh_candidates *lis
         } else if (strcmp(macro, "Xc") == 0) {
             item = false;
         } else if (item && strcmp(macro, "Fl") == 0) {
-            /* next_argument has ended the name with a null byte. */
             struct sh_text text = {0};
 
             sh_text_append(&text, "Fl ", 3);
@@ -313,7 +293,6 @@ void sh_manual_parse(char *source, const char *prefix, struct sh_candidates *lis
         } else if (one_of(macro, heads)) {
             head = true;
         } else if (one_of(macro, fonts) && head) {
-            /* Those with two fonts put nothing between their arguments. */
             char *text = join_arguments(line, !macro[1] || macro[0] == 'S');
 
             if (text)
@@ -323,8 +302,6 @@ void sh_manual_parse(char *source, const char *prefix, struct sh_candidates *lis
         }
     }
 }
-
-/* Finding pages */
 
 static pid_t start_unpacking(const char *path, int *output)
 {
@@ -359,7 +336,6 @@ static pid_t start_unpacking(const char *path, int *output)
     return child;
 }
 
-/* Everything up to the end, as text. Null if that fails. */
 static char *read_all(int input)
 {
     struct sh_text text = {0};
@@ -393,7 +369,6 @@ static char *read_page(const char *path, bool packed)
             return NULL;
         child = start_unpacking(path, &input);
     } else {
-        /* Not a pipe that nobody writes to. */
         input = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     }
     if (input < 0)
@@ -407,7 +382,6 @@ static char *read_page(const char *path, bool packed)
 
 typedef bool (*visitor)(const char *directory, void *context);
 
-/* Visit parent/name. */
 static bool visit(const char *parent, size_t length, const char *name, visitor visitor,
     void *context)
 {
@@ -428,7 +402,6 @@ static const char *variable(const struct sh_state *state, const char *name)
     return var && var->has_value ? var->value : "";
 }
 
-/* Visit the directories with pages until the visitor returns true. */
 static bool visit_directories(const struct sh_state *state, visitor visitor, void *context)
 {
     static const char *const usual[] = {
@@ -494,7 +467,6 @@ static bool find_page(const char *directory, void *context)
     return page->text != NULL;
 }
 
-/* The source of the page of a command, or null. */
 static char *page_of(const struct sh_state *state, const char *name)
 {
     struct page page = {.name = name};
@@ -502,7 +474,6 @@ static char *page_of(const struct sh_state *state, const char *name)
     size_t length;
 
     visit_directories(state, find_page, &page);
-    /* A page can consist of the path of another one. */
     if (!page.text || !sh_starts_with(page.text, ".so "))
         return page.text;
     target = page.text + 4;

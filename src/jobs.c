@@ -10,23 +10,15 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-/*
- * The first two are only restored in children; the shell sets its own. SIGTERM is
- * often sent to all processes of a terminal, and must not end the shell there.
- */
 static const int job_signals[SH_JOBS_SIGNALS] = {
     SIGINT, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU, SIGTERM
 };
 #define FIRST_IGNORED 2
 
-/* Attempts to be moved to the foreground; an orphaned group never stops. */
 #define FOREGROUND_TRIES 16
 
-/* The signal that told a waiting shell to stop, or zero. */
 static volatile sig_atomic_t wait_signal;
 
-/* What SIGCHLD did before the watch: it may collect children of its own. Only
-   changed while the signal is blocked. */
 static void (*child_action)(int);
 
 static void set_signal(int signal, void (*handler)(int))
@@ -74,7 +66,6 @@ static void set_modes(int terminal, const struct termios *modes)
     } while (result < 0 && errno == EINTR);
 }
 
-/* A shell started in the background stops here until it is resumed. */
 static bool await_foreground(int terminal)
 {
     set_signal(SIGTTIN, SIG_DFL);
@@ -92,7 +83,6 @@ static bool await_foreground(int terminal)
 
 static bool enable_control(struct sh_jobs *jobs, int terminal)
 {
-    /* High, so that it is unlikely to meet a user's descriptor. */
     jobs->terminal = fcntl(terminal, F_DUPFD_CLOEXEC, 100);
     if (jobs->terminal < 0)
         jobs->terminal = fcntl(terminal, F_DUPFD_CLOEXEC, 10);
@@ -103,7 +93,6 @@ static bool enable_control(struct sh_jobs *jobs, int terminal)
     jobs->original_pgid = getpgrp();
     for (size_t i = FIRST_IGNORED; i < SH_JOBS_SIGNALS; i++)
         set_signal(job_signals[i], SIG_IGN);
-    /* A session leader cannot do this, but already leads its group. */
     if (jobs->original_pgid != getpid() && setpgid(0, 0) < 0)
         return false;
     jobs->shell_pgid = getpgrp();
@@ -154,7 +143,6 @@ bool sh_jobs_set_control(struct sh_jobs *jobs, bool on)
     }
     if (terminal >= 0)
         close(terminal);
-    /* To take the terminal back it must not stop the shell. */
     if (jobs->terminal >= 0)
         set_signal(SIGTTOU, SIG_IGN);
     jobs->own_signals = true;
@@ -168,7 +156,6 @@ static void free_job(struct sh_job *job)
     free(job);
 }
 
-/* How the shell itself handles the signals while it has released them. */
 static struct sigaction own_actions[SH_JOBS_SIGNALS];
 
 void sh_jobs_release(struct sh_jobs *jobs)
@@ -177,7 +164,6 @@ void sh_jobs_release(struct sh_jobs *jobs)
         return;
     for (size_t i = 0; i < SH_JOBS_SIGNALS; i++)
         sigaction(job_signals[i], NULL, &own_actions[i]);
-    /* While SIGTTOU is still ignored: this may put us in the background. */
     if (jobs->original_pgid != jobs->shell_pgid) {
         set_foreground(jobs->terminal, jobs->original_pgid);
         setpgid(0, jobs->original_pgid);
@@ -227,7 +213,6 @@ void sh_jobs_inherit(struct sh_jobs *jobs, struct sh_jobs *shell, struct sh_job 
         kept = shell->first ? shell->first : shell->inherited;
         shell->first = NULL;
         shell->inherited = NULL;
-        /* Its terminal and signals are not those of a child. */
         shell->control = false;
         shell->own_signals = false;
         sh_jobs_destroy(shell);
@@ -240,7 +225,6 @@ struct sh_jobs *sh_jobs_visible(struct sh_jobs *jobs, struct sh_jobs *view)
 {
     if (jobs->first || !jobs->inherited)
         return jobs;
-    /* It is a child already, so it can wait for none of them. */
     *view = (struct sh_jobs){.first = jobs->inherited, .terminal = -1, .child = true};
     return view;
 }
@@ -271,7 +255,6 @@ struct sh_job *sh_job_new(struct sh_jobs *jobs, const char *command,
     job->capacity = capacity;
     job->grouped = jobs->control;
     *link = job;
-    /* Before fork, because a child may change the modes at once. */
     if (jobs->control)
         jobs->has_modes = get_modes(jobs->terminal, &jobs->modes);
     return job;
@@ -283,7 +266,6 @@ bool sh_job_add(struct sh_job *job, pid_t pid)
         return false;
     if (job->pgid == 0)
         job->pgid = pid;
-    /* The child does the same. Whichever is late fails harmlessly. */
     if (job->grouped)
         setpgid(pid, job->pgid);
     job->processes[job->count++].pid = pid;
@@ -302,23 +284,19 @@ void sh_jobs_child(struct sh_jobs *jobs, const struct sh_job *job,
         pid_t pgid = job->pgid ? job->pgid : getpid();
 
         setpgid(0, pgid);
-        /* The parent does this too, but maybe only after we need it. */
         if (foreground)
             set_foreground(jobs->terminal, pgid);
         restore_signals(jobs);
     } else if (jobs->own_signals) {
-        /* A job in the group of the shell could not be continued, so none is stopped. */
         sigaction(SIGINT, &jobs->original[0], NULL);
         sigaction(SIGQUIT, &jobs->original[1], NULL);
         sigaction(SIGTERM, &jobs->original[SH_JOBS_SIGNALS - 1], NULL);
     }
     if (!jobs->control && !foreground) {
-        /* The job shares the shell's group, so the keyboard must not hit it. */
         set_signal(SIGINT, SIG_IGN);
         set_signal(SIGQUIT, SIG_IGN);
     }
     jobs->control = false;
-    /* So that destroying the registry changes neither them nor the terminal. */
     jobs->own_signals = false;
     jobs->child = true;
 }
@@ -349,12 +327,10 @@ pid_t sh_jobs_fork(struct sh_jobs *jobs, const struct sh_job *job, bool foregrou
     sigset_t before;
     pid_t pid;
 
-    /* In a script with a trap the signal may be meant for the shell alone. */
     sigaction(SIGINT, NULL, &action);
     pid = sh_fork(foreground && (jobs->own_signals || action.sa_handler == SIG_DFL
         || sh_fatal_signal_is_caught(SIGINT)), &before);
     if (pid == 0) {
-        /* This also drops one that has come. */
         if (!foreground)
             set_signal(SIGINT, SIG_IGN);
         sh_jobs_child(jobs, job, foreground);
@@ -388,7 +364,6 @@ enum sh_job_state sh_job_state(const struct sh_job *job)
     return state;
 }
 
-/* The process whose status stands for the job, or null if it has none. */
 static const struct sh_process *deciding(const struct sh_job *job)
 {
     enum sh_job_state state = sh_job_state(job);
@@ -467,7 +442,6 @@ static void record(struct sh_jobs *jobs, struct sh_job *job,
 {
     const struct sh_process *last;
 
-    /* First: some systems encode a continue as a kind of stop. */
     if (WIFCONTINUED(status))
         set_state(jobs, job, process, SH_JOB_RUNNING, 0);
     else if (WIFSTOPPED(status))
@@ -490,7 +464,6 @@ bool sh_jobs_record(struct sh_jobs *jobs, pid_t pid, int status)
         for (size_t i = 0; i < job->count; i++) {
             struct sh_process *process = &job->processes[i];
 
-            /* The pid of a finished process may have been reused. */
             if (process->pid == pid && process->state != SH_JOB_DONE) {
                 record(jobs, job, process, status);
                 return true;
@@ -530,7 +503,6 @@ static struct sh_process *find_process(struct sh_jobs *jobs, pid_t pid,
     return NULL;
 }
 
-/* Wait for one change of one process. False if there was none to collect. */
 static bool wait_process(struct sh_jobs *jobs, struct sh_job *job,
     struct sh_process *process, int options)
 {
@@ -616,7 +588,6 @@ void sh_jobs_watch_begin(const struct sh_jobs *jobs, struct sh_jobs_watch *watch
     else
         sigemptyset(&held);
     sigaddset(&held, SIGCHLD);
-    /* A shell without a handler is meant to end by SIGINT, or to ignore it. */
     if (watch->interrupt.sa_handler != SIG_DFL
         && watch->interrupt.sa_handler != SIG_IGN && !sh_fatal_signal_is_caught(SIGINT))
         sigaddset(&held, SIGINT);
@@ -635,24 +606,18 @@ void sh_jobs_watch_begin(const struct sh_jobs *jobs, struct sh_jobs_watch *watch
 
 void sh_jobs_watch_end(const struct sh_jobs_watch *watch)
 {
-    /* Before the mask, so that a late signal meets the shell's own action. */
     sigaction(SIGCHLD, &watch->child, NULL);
     sigaction(SIGINT, &watch->interrupt, NULL);
     sigaction(SIGTSTP, &watch->suspend, NULL);
     sigprocmask(SIG_SETMASK, &watch->mask, NULL);
 }
 
-/*
- * Sleep until the process ends or stops, which is then recorded, and return
- * zero, or until a signal tells the shell to stop waiting, and return that.
- */
 static int await_process(struct sh_jobs *jobs, struct sh_job *job,
     struct sh_process *process, const struct sh_jobs_watch *watch)
 {
     int options = WNOHANG | (jobs->control ? WUNTRACED : 0);
     sigset_t wake_mask = watch->mask;
 
-    /* Even an inherited SIGCHLD block must allow child events during wait. */
     sigdelset(&wake_mask, SIGCHLD);
     while (!wait_process(jobs, job, process, options)) {
         int trapped = jobs->traps ? jobs->traps->pending() : 0;
@@ -682,7 +647,6 @@ int sh_jobs_wait_pid(struct sh_jobs *jobs, pid_t pid,
         }
         return 0;
     }
-    /* This pid stands for the pipeline. */
     if (owner->pipefail && process == &owner->processes[owner->count - 1])
         return sh_jobs_wait_job(jobs, owner, watch, status);
     if (process->state == SH_JOB_RUNNING) {
@@ -736,7 +700,6 @@ int sh_job_signal(const struct sh_job *job, int signal)
 
     errno = ESRCH;
     for (size_t i = 0; i < job->count; i++) {
-        /* An unreaped member keeps both its pid and the group id reserved. */
         if (job->processes[i].state == SH_JOB_DONE)
             continue;
         if (job->grouped)
@@ -760,7 +723,6 @@ static bool can_resume(const struct sh_jobs *jobs, const struct sh_job *job)
 
 static int continue_job(struct sh_jobs *jobs, struct sh_job *job)
 {
-    /* Before the signal, so that a new stop is not overwritten. */
     for (size_t i = 0; i < job->count; i++) {
         if (job->processes[i].state == SH_JOB_STOPPED)
             set_state(jobs, job, &job->processes[i], SH_JOB_RUNNING, 0);
@@ -778,7 +740,6 @@ static void reclaim_terminal(struct sh_jobs *jobs, struct sh_job *job)
         set_modes(jobs->terminal, &jobs->modes);
 }
 
-/* Finish the line a ^C or ^Z was echoed on, or name another fatal signal. */
 static void describe_interruption(const struct sh_job *job)
 {
     const struct sh_process *process = deciding(job);
@@ -793,7 +754,6 @@ static void describe_interruption(const struct sh_job *job)
         fprintf(stderr, "%s\n", strsignal(WTERMSIG(process->status)));
 }
 
-/* The signal if the user has interrupted or stopped the job, or 0. */
 static int interruption(const struct sh_job *job)
 {
     const struct sh_process *process = deciding(job);
@@ -817,7 +777,6 @@ int sh_job_foreground(struct sh_jobs *jobs, struct sh_job *job, bool resume)
         jobs->has_modes = get_modes(jobs->terminal, &jobs->modes);
     }
     if (job->grouped && sh_job_state(job) != SH_JOB_DONE) {
-        /* Fails if the job has just exited; the wait below settles it. */
         set_foreground(jobs->terminal, job->pgid);
         if (resume) {
             if (job->has_modes)
@@ -825,10 +784,6 @@ int sh_job_foreground(struct sh_jobs *jobs, struct sh_job *job, bool resume)
             continue_job(jobs, job);
         }
     }
-    /*
-     * One process at a time is enough: the job stops or ends only when none
-     * of them is running.
-     */
     for (size_t i = 0; i < job->count; i++) {
         while (job->processes[i].state == SH_JOB_RUNNING
             || (!job->grouped && job->processes[i].state != SH_JOB_DONE))
@@ -863,7 +818,6 @@ int sh_job_background(struct sh_jobs *jobs, struct sh_job *job, bool resume)
     return 0;
 }
 
-/* Does a come before b as the default job? Stopped, then running, then done. */
 static bool preferred(const struct sh_job *a, const struct sh_job *b)
 {
     static const int rank[] = {
@@ -921,7 +875,6 @@ static void print_state(const struct sh_job *job, FILE *output)
         fputs("Done", output);
 }
 
-/* The layout is the one POSIX gives for jobs. */
 static void print_job(const struct sh_job *job, char marker,
     enum sh_job_format format, FILE *output)
 {
@@ -943,7 +896,6 @@ static void report_jobs(struct sh_jobs *jobs, const struct sh_job *only,
     struct sh_job *previous;
     struct sh_job *next;
 
-    /* Fixed first, so that freeing jobs does not move the markers. */
     default_jobs(jobs, &current, &previous);
     for (struct sh_job *job = jobs->first; job; job = next) {
         char marker = job == current ? '+' : job == previous ? '-' : ' ';
@@ -1019,7 +971,6 @@ enum sh_job_lookup sh_jobs_find(const struct sh_jobs *jobs, const char *spec,
     if (!spec || !*spec || strcmp(spec, "%") == 0 || strcmp(spec, "+") == 0) {
         *job = current;
     } else if (strcmp(spec, "-") == 0) {
-        /* With a single job, it is both. */
         *job = previous ? previous : current;
     } else {
         for (struct sh_job *each = jobs->first; each; each = each->next) {

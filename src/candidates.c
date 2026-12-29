@@ -42,7 +42,6 @@ void sh_candidates_add(struct sh_candidates *list, const char *word, const char 
 
     if (list->failed)
         return;
-    /* One more for the null that ends the list, and one for the common part. */
     if (list->count + 2 >= list->capacity) {
         size_t capacity = list->capacity ? list->capacity * 2 : 32;
         char **grown = realloc(list->words, capacity * sizeof *grown);
@@ -96,7 +95,6 @@ size_t sh_candidates_common(const struct sh_candidates *list)
         while (same < length && first[same] == list->words[i][same])
             same++;
         if (same < length) {
-            /* A byte of UTF-8 that continues a character is 10xxxxxx. */
             while (same > 0 && (((unsigned char)first[same] & 0xC0) == 0x80
                 || ((unsigned char)list->words[i][same] & 0xC0) == 0x80))
                 same--;

@@ -8,23 +8,19 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* How deep an expression may nest, and how deep the value of a variable may
-   be evaluated. */
 #define MAX_DEPTH 64
 
-/* The number of bits in a value. */
 #define BITS ((intmax_t)(sizeof(intmax_t) * CHAR_BIT))
 
-/* A value, and the variable it came from when it has one. */
 struct value {
     intmax_t number;
-    const char *name; /* The name of the variable, when the value is one. */
+    const char *name;
     size_t length;
 };
 
 struct parser {
     const struct sh_state *state;
-    struct sh_state *assignable; /* Null when nothing may be changed. */
+    struct sh_state *assignable;
     const char *input;
     const char *error;
     unsigned depth;
@@ -61,7 +57,6 @@ static bool name_char(unsigned char c, bool first)
     return letter(c) || c == '_' || (!first && digit(c));
 }
 
-/* Take depth for a nested expression, or fail when there is too much. */
 static bool enter(struct parser *p)
 {
     if (p->depth >= MAX_DEPTH) {
@@ -72,7 +67,6 @@ static bool enter(struct parser *p)
     return true;
 }
 
-/* Give the depth back on every path. */
 static void leave(struct parser *p, unsigned count)
 {
     p->depth -= count;
@@ -84,7 +78,6 @@ static bool overflow(struct parser *p)
     return false;
 }
 
-/* The size of a number, which does not fit for the smallest one. */
 static uintmax_t magnitude(intmax_t value)
 {
     if (value < 0)
@@ -132,7 +125,6 @@ static intmax_t multiply(intmax_t a, intmax_t b)
     return (intmax_t)product;
 }
 
-/* A shift to the left, which is only defined when the result still fits. */
 static bool shift_left(struct parser *p, intmax_t value, intmax_t count,
     intmax_t *result)
 {
@@ -151,7 +143,6 @@ static bool shift_left(struct parser *p, intmax_t value, intmax_t count,
     return true;
 }
 
-/* A shift to the right, which keeps the sign of the value. */
 static bool shift_right(intmax_t value, intmax_t count, intmax_t *result)
 {
     uintmax_t size = magnitude(value);
@@ -164,7 +155,6 @@ static bool shift_right(intmax_t value, intmax_t count, intmax_t *result)
     return true;
 }
 
-/* Apply a binary operator to two values. */
 static bool apply(struct parser *p, char op, intmax_t left, intmax_t right,
     intmax_t *result)
 {
@@ -228,7 +218,6 @@ static bool apply(struct parser *p, char op, intmax_t left, intmax_t right,
     return false;
 }
 
-/* The value of a variable is itself an expression. */
 static bool evaluate_value(struct parser *p, const char *text, bool evaluate,
                            intmax_t *number)
 {
@@ -255,7 +244,6 @@ static bool evaluate_value(struct parser *p, const char *text, bool evaluate,
     return true;
 }
 
-/* The value of a variable, which is zero when it is unset or empty. */
 static bool variable_value(struct parser *p, const char *name, size_t length,
     bool evaluate, intmax_t *number)
 {
@@ -284,7 +272,6 @@ static bool variable_value(struct parser *p, const char *name, size_t length,
     return evaluate_value(p, var->value, evaluate, number);
 }
 
-/* Set a variable to a number. */
 static bool set_number(struct parser *p, const char *name, size_t length,
     intmax_t number)
 {
@@ -345,7 +332,6 @@ static bool parse_identifier(struct parser *p, bool evaluate, struct value *out)
     return variable_value(p, start, length, evaluate, &out->number);
 }
 
-/* Add one to a variable, or take one from it. */
 static bool change(struct parser *p, struct value *out, bool increment,
                    bool prefix, bool evaluate)
 {
@@ -374,7 +360,7 @@ static bool change(struct parser *p, struct value *out, bool increment,
         return false;
     if (prefix)
         out->number = next;
-    out->name = NULL; /* The result is a value, not a variable. */
+    out->name = NULL;
     out->length = 0;
     return true;
 }
@@ -403,7 +389,7 @@ static bool parse_primary(struct parser *p, bool evaluate, struct value *out)
             return false;
         }
         p->input++;
-        out->name = NULL; /* A parenthesised value cannot be changed. */
+        out->name = NULL;
         out->length = 0;
         return true;
     }
@@ -415,7 +401,6 @@ static bool parse_primary(struct parser *p, bool evaluate, struct value *out)
     return false;
 }
 
-/* Whether a name follows, which is what makes ++ and -- an increment. */
 static bool name_follows(const char *text)
 {
     while (isspace((unsigned char)*text))
@@ -430,7 +415,6 @@ static bool parse_unary(struct parser *p, bool evaluate, struct value *out)
     bool ok;
 
     skip_space(p);
-    /* A prefix ++ or -- needs a variable after it. */
     if ((p->input[0] == '+' || p->input[0] == '-') && p->input[1] == p->input[0]
         && name_follows(p->input + 2)) {
         bool increment = p->input[0] == '+';
@@ -447,8 +431,6 @@ static bool parse_unary(struct parser *p, bool evaluate, struct value *out)
         *out = value;
         return true;
     }
-    /* A negation, a complement or a sign in front of a value. The "!=" of a
-       comparison is not a negation. */
     op = *p->input;
     if (op == '!' && p->input[1] == '=')
         op = '\0';
@@ -476,7 +458,6 @@ static bool parse_unary(struct parser *p, bool evaluate, struct value *out)
         *out = value;
         return true;
     }
-    /* The operand, with a possible postfix ++ or --. */
     if (!parse_primary(p, evaluate, &value))
         return false;
     skip_space(p);
@@ -657,7 +638,6 @@ static bool parse_equality(struct parser *p, bool evaluate, struct value *out)
     return true;
 }
 
-/* The bitwise and, which is not the "&&" of a logic. */
 static bool parse_bitwise_and(struct parser *p, bool evaluate,
     struct value *out)
 {
@@ -687,7 +667,6 @@ static bool parse_bitwise_and(struct parser *p, bool evaluate,
     return true;
 }
 
-/* The bitwise exclusive or. */
 static bool parse_bitwise_xor(struct parser *p, bool evaluate,
     struct value *out)
 {
@@ -717,7 +696,6 @@ static bool parse_bitwise_xor(struct parser *p, bool evaluate,
     return true;
 }
 
-/* The bitwise or, which is not the "||" of a logic. */
 static bool parse_bitwise_or(struct parser *p, bool evaluate, struct value *out)
 {
     struct value left;
@@ -796,11 +774,6 @@ static bool parse_or(struct parser *p, bool evaluate, struct value *out)
     return true;
 }
 
-/*
- * The conditional operator, which has a lower precedence than the logic.
- * Between the "?" and the ":" there is a whole expression, and after the ":"
- * there is a conditional expression, as in C.
- */
 static bool parse_conditional(struct parser *p, bool evaluate,
     struct value *out)
 {
@@ -840,7 +813,6 @@ static bool parse_conditional(struct parser *p, bool evaluate,
     return true;
 }
 
-/* The assignment operator at text, or null when there is none. */
 static const char *assignment_operator(const char *text)
 {
     static const char *const operators[] = {"+=", "-=", "*=", "/=", "%=",
@@ -852,7 +824,6 @@ static const char *assignment_operator(const char *text)
 
         if (strncmp(text, operators[i], length) != 0)
             continue;
-        /* A plain "=" is not the "==" of a comparison. */
         if (length == 1 && text[1] == '=')
             return NULL;
         return operators[i];
@@ -860,7 +831,6 @@ static const char *assignment_operator(const char *text)
     return NULL;
 }
 
-/* The operator of a compound assignment. */
 static char compound_operator(const char *op)
 {
     switch (op[0]) {
@@ -883,7 +853,6 @@ static bool parse_assignment(struct parser *p, bool evaluate, struct value *out)
     bool ok;
 
     skip_space(p);
-    /* An assignment starts with the name of a variable. */
     if (name_start((unsigned char)p->input[0])) {
         const char *start = p->input;
         size_t length = 0;
@@ -930,7 +899,6 @@ static bool parse_assignment(struct parser *p, bool evaluate, struct value *out)
             return true;
         }
     }
-    /* Not an assignment, but an expression. */
     if (!parse_conditional(p, evaluate, &left))
         return false;
     skip_space(p);

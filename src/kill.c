@@ -22,7 +22,6 @@ static int complain(const char *subject, const char *reason)
     return 1;
 }
 
-/* The names, or that of the signal in each number, which can be an exit status. */
 static int list(char *const numbers[])
 {
     int status = 0;
@@ -66,7 +65,6 @@ static int kill_job(const struct sh_state *state, const char *spec, int signal)
         return complain(spec, found == SH_JOB_AMBIGUOUS ? "ambiguous job" : "no such job");
     if (sh_job_signal(job, signal) != 0)
         return complain(spec, strerror(errno));
-    /* A stopped job would only end once it goes on. */
     if ((signal == SIGTERM || signal == SIGHUP) && sh_job_state(job) == SH_JOB_STOPPED)
         sh_job_signal(job, SIGCONT);
     return 0;
@@ -95,7 +93,6 @@ int sh_kill_builtin(struct sh_state *state, char *const argv[])
         return list(argv + 1 + (argv[1] && strcmp(argv[1], "--") == 0));
     if (argv[0] && argv[0][0] == '-' && strcmp(argv[0], "--") != 0) {
         name = argv[0] + 1;
-        /* Neither is the name of a signal. */
         if (strcmp(name, "s") == 0 || strcmp(name, "n") == 0) {
             name = argv[1];
             argv++;

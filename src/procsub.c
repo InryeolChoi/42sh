@@ -17,16 +17,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-/* Above the descriptors that scripts usually name. */
 #define PROCSUB_FD_MIN 10
 
-/* One descriptor kept open for a command, with the child that fills it. */
 struct entry {
     int fd;
-    int home; /* The number in the path; fd differs while it is moved. */
+    int home;
     pid_t child;
     char *path;
-    bool output; /* True for >(list), false for <(list). */
+    bool output;
     struct sh_procsub_scope *scope;
     struct entry *next;
 };
@@ -34,13 +32,11 @@ struct entry {
 static struct sh_procsub_scope *current;
 static struct entry *entries;
 
-/* Children that have not ended yet. */
 static pid_t *waiting;
 static size_t waiting_count;
 static size_t waiting_capacity;
 static sigset_t saved_mask;
 
-/* Does the command redirect this descriptor? */
 static bool reserved(const struct sh_redir *redirs, int fd)
 {
     for (; redirs; redirs = redirs->next) {
@@ -50,11 +46,6 @@ static bool reserved(const struct sh_redir *redirs, int fd)
     return false;
 }
 
-/*
- * A copy of the descriptor above the usual ones and away from those the
- * command redirects. The copy has no close-on-exec flag, so the command
- * inherits it and can open the path.
- */
 static int reserve_fd(int end, const struct sh_redir *redirs)
 {
     int fd = fcntl(end, F_DUPFD, PROCSUB_FD_MIN);
@@ -68,7 +59,6 @@ static int reserve_fd(int end, const struct sh_redir *redirs)
     return fd;
 }
 
-/* A pipe whose ends are all above the standard descriptors. */
 static bool make_pipe(int ends[2])
 {
     if (pipe(ends) != 0)
@@ -92,7 +82,6 @@ static bool make_pipe(int ends[2])
     return true;
 }
 
-/* The child of a substitution gets the default signals, not the shell's. */
 static void reset_signals(void)
 {
     static const int signals[] = {SIGINT, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU,
@@ -104,18 +93,12 @@ static void reset_signals(void)
         sigaction(signals[i], &standard, NULL);
 }
 
-/*
- * The child that runs the list. It holds one end of the pipe and nothing
- * else: the descriptors of other substitutions are closed, so that no child
- * keeps a pipe open and the reader sees the end of the file.
- */
 static void run_list(const struct sh_state *state, const char *list,
     int ends[2], bool output, const sigset_t *before)
 {
     struct sh_state copy = *state;
     struct sh_jobs jobs;
 
-    /* The children of the shell are not the children of this one. */
     waiting_count = 0;
     for (struct entry *entry = entries; entry; entry = entry->next)
         close(entry->fd);
@@ -136,7 +119,6 @@ static void run_list(const struct sh_state *state, const char *list,
         signal(SIGTERM, SIG_DFL);
     sh_trap_enter_child(&copy);
     sh_redir_enter_child();
-    /* The list waits for its own children only. */
     sh_jobs_inherit(&jobs, state->jobs, NULL);
     copy.jobs = &jobs;
     copy.interactive = false;
@@ -151,7 +133,6 @@ static void run_list(const struct sh_state *state, const char *list,
     _exit(copy.last_status);
 }
 
-/* Where the paths of the descriptors live. */
 static const char *fd_directory(void)
 {
     static const char *directory;
@@ -173,7 +154,6 @@ static char *descriptor_path(int fd)
     return path;
 }
 
-/* Keep the handler out while the list of children changes. */
 static void block_chld(void)
 {
     sigset_t set;
@@ -188,11 +168,6 @@ static void unblock_chld(void)
     sigprocmask(SIG_SETMASK, &saved_mask, NULL);
 }
 
-/*
- * The children of a substitution are not jobs, but they must not stay behind
- * as zombies either. The handler collects them as they end; it waits only
- * for the children of a substitution, never for those of a job.
- */
 static void on_sigchld(int signal)
 {
     size_t kept = 0;
@@ -216,7 +191,6 @@ static void install_handler(void)
     sigaction(SIGCHLD, &action, NULL);
 }
 
-/* Keep a child for later, so that it does not become a zombie. */
 static bool remember(pid_t child)
 {
     bool ok = true;
@@ -239,14 +213,12 @@ static bool remember(pid_t child)
             }
         }
     }
-    /* It may have ended before the signal was blocked. */
     if (ok && waitpid(child, NULL, WNOHANG) == 0)
         waiting[waiting_count++] = child;
     unblock_chld();
     return ok;
 }
 
-/* Collect the children that have ended. */
 static void reap(void)
 {
     size_t kept = 0;
@@ -275,7 +247,6 @@ static bool name_character(char c)
         || (c >= 'A' && c <= 'Z');
 }
 
-/* The end of the name when text starts with it and not with a longer one. */
 static const char *skip_name(const char *text, const char *name)
 {
     size_t length = strlen(name);
@@ -285,7 +256,6 @@ static const char *skip_name(const char *text, const char *name)
     return text + length;
 }
 
-/* Is there a $name or ${name in the text? Quotes are not looked at. */
 static bool expands(const char *text, const char *name)
 {
     while ((text = strchr(text, '$'))) {
@@ -300,7 +270,6 @@ static bool expands(const char *text, const char *name)
     return false;
 }
 
-/* Is the name anywhere, not as a part of a longer one? */
 static bool mentions(const char *text, const char *name)
 {
     for (const char *at = text; (at = strstr(at, name)); at++) {
@@ -310,7 +279,6 @@ static bool mentions(const char *text, const char *name)
     return false;
 }
 
-/* The text without the characters that quote. Null means there is no memory. */
 static char *strip_quotes(const char *text)
 {
     char *stripped = malloc(strlen(text) + 1);
@@ -326,12 +294,6 @@ static char *strip_quotes(const char *text)
     return stripped;
 }
 
-/*
- * For text whose quotes cannot be followed with certainty. An expansion in it
- * can give anything, also the command export. When in doubt the answer is yes:
- * a descriptor too many only delays an end of file, as in Bash, but one too few
- * breaks a command.
- */
 static bool may_refer(const char *text, const char *name)
 {
     char *stripped;
@@ -347,7 +309,6 @@ static bool may_refer(const char *text, const char *name)
 
 static bool refers(const char *source, const char *name);
 
-/* The same for the source of a nested command substitution. */
 static bool refers_part(const char *begin, const char *end, const char *name)
 {
     char *part = strndup(begin, (size_t)(end - begin));
@@ -357,7 +318,6 @@ static bool refers_part(const char *begin, const char *end, const char *name)
     return result;
 }
 
-/* Does expanding this word read the variable? */
 static bool word_refers(const char *text, const char *name)
 {
     bool quoted = false;
@@ -383,7 +343,6 @@ static bool word_refers(const char *text, const char *name)
         } else if (*text == '`') {
             return may_refer(text, name);
         } else if (text[0] == '$' && (text[1] == '{' || text[1] == '(')) {
-            /* The rest has quoting rules of its own. */
             return expands(text, name) || strchr(text, '`')
                 || strstr(text + (text[1] == '(' ? 3 : 2), "$(");
         } else if (*text == '$' && skip_name(text + 1, name)) {
@@ -397,7 +356,6 @@ static bool word_refers(const char *text, const char *name)
     return false;
 }
 
-/* Does this argument of export name the variable, or may it after expansion? */
 static bool exports(const char *text, const char *name)
 {
     size_t length = strcspn(text, "=$`");
@@ -421,7 +379,6 @@ static bool is_assignment(const char *text)
     return equals > text && *equals == '=';
 }
 
-/* What the word is once it is expanded cannot be told without doing it. */
 static bool is_dynamic(const char *text)
 {
     const char *bracket = strchr(text, '[');
@@ -445,8 +402,6 @@ static bool is_redirection(enum sh_token_kind kind)
         || kind == SH_CLOBBER || kind == SH_READ_WRITE;
 }
 
-/* The 7 of 7>file: digits with the operator right behind them, as the parser
-   has it. The command is still to come. */
 static bool is_io_number(const struct sh_tokens *tokens, size_t i)
 {
     const struct sh_token *token = &tokens->items[i];
@@ -457,7 +412,6 @@ static bool is_io_number(const struct sh_tokens *tokens, size_t i)
         && *token->text && !token->text[strspn(token->text, "0123456789")];
 }
 
-/* Does the source read the variable or export it? */
 static bool refers(const char *source, const char *name)
 {
     struct sh_tokens tokens;
@@ -471,7 +425,6 @@ static bool refers(const char *source, const char *name)
         const struct sh_token *token = &tokens.items[i];
 
         if (token->kind == SH_HEREDOC || token->kind == SH_HEREDOC_STRIP) {
-            /* The body is not a word. */
             result = may_refer(source, name);
         } else if (token->kind == SH_WORD) {
             size_t length = strlen(token->text);
@@ -485,7 +438,6 @@ static bool refers(const char *source, const char *name)
                 exporting = false;
             if (role != SH_ROLE_NAME || number || is_assignment(token->text))
                 continue;
-            /* The name of the command. An expanded one may be an export. */
             exporting = is_export(token->text);
             result = result || is_dynamic(token->text) || sh_alias_find(token->text)
                 || sh_function_find(token->text);
@@ -499,7 +451,6 @@ static bool refers(const char *source, const char *name)
     return result;
 }
 
-/* The source without its line continuations, which can split a name. */
 static char *join_lines(const char *source)
 {
     char *joined = malloc(strlen(source) + 1);
@@ -519,7 +470,6 @@ static char *join_lines(const char *source)
     return joined;
 }
 
-/* As it is written, for a comment ends at its line, or with joined lines. */
 static bool source_refers(const char *source, const char *name)
 {
     char *joined;
@@ -533,7 +483,6 @@ static bool source_refers(const char *source, const char *name)
     return result;
 }
 
-/* Only a variable can carry a path into the source of another shell. */
 static bool reachable(const struct sh_state *state, const char *source,
     const char *path)
 {
@@ -542,7 +491,6 @@ static bool reachable(const struct sh_state *state, const char *source,
             && (var->exported || source_refers(source, var->name)))
             return true;
     }
-    /* It can be a positional parameter, which a function might read. */
     for (size_t i = 0; i < state->params.count; i++) {
         if (strstr(state->params.items[i], path)
             && (strchr(source, '$') || sh_function_name(0)))
@@ -576,8 +524,6 @@ bool sh_procsub_owns(int fd)
     return false;
 }
 
-/* Only at the number in its path can a command open it, so only there may a
-   command inherit it. */
 static void set_fd(struct entry *entry, int fd)
 {
     entry->fd = fd;
@@ -618,7 +564,6 @@ void sh_procsub_return(int moved, int fd)
     }
 }
 
-/* Close every descriptor of one scope. */
 static void close_scope(struct sh_procsub_scope *scope)
 {
     struct entry **link = &entries;
@@ -664,7 +609,6 @@ char *sh_procsub_create(const struct sh_state *state, const char *list,
     char *path;
     sigset_t before;
 
-    /* The child must not inherit output that is still in a buffer. */
     if (fflush(NULL) == EOF)
         return NULL;
     if (!make_pipe(ends))
@@ -682,7 +626,6 @@ char *sh_procsub_create(const struct sh_state *state, const char *list,
         errno = error;
         return NULL;
     }
-    /* Only one end stays open here; the other one lives in the child. */
     if (output) {
         close(ends[0]);
         keep = ends[1];

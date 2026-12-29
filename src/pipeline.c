@@ -115,7 +115,6 @@ static pid_t start_stage(struct sh_state *state, struct sh_jobs *jobs, struct sh
         return pid;
     sh_trap_enter_child(state);
     sh_redir_enter_child();
-    /* The stage waits for its own children only, but "jobs | cat" shows those of the shell. */
     if (foreground && stage->kind == SH_COMMAND) {
         sh_jobs_inherit(&own, jobs, job);
     } else {
@@ -161,7 +160,6 @@ int sh_run_pipeline(struct sh_state *state, const struct sh_node *node, bool for
     items = stages(node, &count);
     if (!items)
         return 1;
-    /* A stage can show what has ended by now. */
     if (jobs->first)
         sh_jobs_reap(jobs);
     command = sh_command_text(state);

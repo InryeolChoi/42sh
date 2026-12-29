@@ -36,14 +36,8 @@ bool sh_editor_take_interrupt(void)
     return true;
 }
 
-/* The command to run in place of the line, or null. */
 static char *replacement;
 
-/*
- * Leave the line to an editor, or the command of the history with the number that
- * was typed before the key. fc does the rest, so the line goes to the history. An
- * alias must not change what is run.
- */
 static int edit_line(int count, int key)
 {
     static const char fc[] = "\\fc -e \"${VISUAL:-${EDITOR:-vi}}\"";
@@ -91,15 +85,10 @@ static void receive(char *line)
     }
     ready_line = line;
     ready = true;
-    /* An interrupt ends the line early; there is more to clean up then. */
     if (!interrupted)
         rl_callback_handler_remove();
 }
 
-/*
- * Text that is pasted, or recalled from the history, can have several lines. Then
- * the others wait here: next_line is where the next one begins in pasted, or null.
- */
 static char *pasted;
 static char *next_line;
 
@@ -132,7 +121,6 @@ static ssize_t copy_line(char **line, size_t *capacity, const char *text)
     return (ssize_t)length;
 }
 
-/* Take the next line of the pasted text, which must have one. */
 static ssize_t take_pasted(char **line, size_t *capacity)
 {
     char *text = next_line;
@@ -154,17 +142,11 @@ static void note_child(int signum)
     child_changed = 1;
 }
 
-/* What to restore after watching for children. */
 struct child_watch {
     struct sigaction action;
     sigset_t mask;
 };
 
-/*
- * Only while waiting for input is SIGCHLD handled. It and SIGINT are then only
- * delivered within pselect, so that neither is missed just before the shell goes
- * to sleep.
- */
 static void watch_children(struct child_watch *saved)
 {
     struct sigaction action = {.sa_handler = note_child, .sa_flags = SA_RESTART};
@@ -176,7 +158,6 @@ static void watch_children(struct child_watch *saved)
     sigprocmask(SIG_BLOCK, &blocked, &saved->mask);
     sigemptyset(&action.sa_mask);
     sigaction(SIGCHLD, &action, &saved->action);
-    /* A child may have ended before this. */
     child_changed = 1;
 }
 
@@ -186,10 +167,6 @@ static void unwatch_children(const struct child_watch *saved)
     sigprocmask(SIG_SETMASK, &saved->mask, NULL);
 }
 
-/*
- * Children other than jobs belong to the handler that the watch replaced. Run it
- * here, where SIGCHLD is blocked, just as if the signal had come to it.
- */
 static void notify_owner(const struct child_watch *saved)
 {
     if (!(saved->action.sa_flags & SA_SIGINFO)
@@ -198,7 +175,6 @@ static void notify_owner(const struct child_watch *saved)
         saved->action.sa_handler(SIGCHLD);
 }
 
-/* Sleep until there is input or a signal. Returns as pselect does. */
 static int wait_for_input(const struct child_watch *saved)
 {
     sigset_t mask = saved->mask;
@@ -211,10 +187,8 @@ static int wait_for_input(const struct child_watch *saved)
     return pselect(STDIN_FILENO + 1, &input, NULL, NULL, NULL, &mask);
 }
 
-/* The watch during sh_editor_getline, for the function Readline calls. */
 static const struct child_watch *watch;
 
-/* Let a pending interrupt in. True if there was one, now or before. */
 static bool admit_interrupt(void)
 {
     sigset_t set;
@@ -228,11 +202,6 @@ static bool admit_interrupt(void)
     return interrupted;
 }
 
-/*
- * Read a key. The terminal discards its input at an interrupt, so there may be
- * none left although pselect saw some. SIGINT is blocked, so a read that waited
- * then would take the next line and lose it to the interrupt.
- */
 static int read_key(FILE *stream)
 {
     bool empty = false;
@@ -244,7 +213,6 @@ static int read_key(FILE *stream)
 
         if (length == 1)
             return admit_interrupt() ? EOF : key;
-        /* Ready but empty twice in a row: the terminal is gone. */
         if ((length < 0 && errno != EINTR && errno != EAGAIN)
             || (length == 0 && empty)) {
             terminal_is_gone = true;
@@ -255,7 +223,6 @@ static int read_key(FILE *stream)
     return EOF;
 }
 
-/* Readline's settings, but a read returns at once if there is no input. */
 static void prepare_terminal(int meta)
 {
     struct termios settings;
@@ -268,10 +235,6 @@ static void prepare_terminal(int meta)
     }
 }
 
-/*
- * Tell Readline which bytes take no place: a sequence of the terminal, such as for a
- * colour. Without that it would be wrong about where the cursor is.
- */
 static char *mark_sequences(const char *prompt)
 {
     char *marked = malloc(strlen(prompt) * 3 + 1);
@@ -300,7 +263,6 @@ static char *mark_sequences(const char *prompt)
     return marked;
 }
 
-/* With -i the input can be something else than a terminal. */
 static ssize_t read_plain(char **line, size_t *capacity, const char *prompt)
 {
     ssize_t length;
@@ -333,7 +295,6 @@ ssize_t sh_editor_getline(char **line, size_t *capacity,
     terminal_is_gone = false;
     ready_line = NULL;
     continuing = purpose != SH_EDITOR_COMMAND;
-    /* Tabs are part of the text, and "<<-" removes them. */
     if (purpose == SH_EDITOR_TEXT)
         rl_inhibit_completion = 1;
     rl_catch_signals = 0;
@@ -364,7 +325,6 @@ ssize_t sh_editor_getline(char **line, size_t *capacity,
             break;
     }
     if (!ready || interrupted) {
-        /* The interrupt may have come in a search or a sequence of keys. */
         rl_free_line_state();
         rl_callback_sigcleanup();
         rl_callback_handler_remove();

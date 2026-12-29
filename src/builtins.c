@@ -36,7 +36,6 @@ static int diagnostic(const char *name, const char *message)
     return 1;
 }
 
-/* The same for a command that is used wrongly. */
 static int usage(const char *name, const char *message)
 {
     diagnostic(name, message);
@@ -133,9 +132,6 @@ static char *logical_current(const struct sh_state *state)
     return current_directory();
 }
 
-/* Returns false only when memory runs out. If the current directory cannot
-   be determined (for example, it was removed), PWD is left unset and the
-   shell carries on. */
 bool sh_init_pwd(struct sh_state *state)
 {
     char *path;
@@ -360,7 +356,6 @@ bool sh_print_quoted(const char *value)
     return dprintf(STDOUT_FILENO, "'") >= 0;
 }
 
-/* The variables with an attribute, as commands that give it again, or all. */
 enum listing { ALL, EXPORTED, READONLY };
 
 static int list_variables(const struct sh_state *state, enum listing wanted)
@@ -405,10 +400,6 @@ static int list_variables(const struct sh_state *state, enum listing wanted)
     return 0;
 }
 
-/*
- * The options are the two editing modes, and one of them is always on. Other
- * operands become the positional parameters.
- */
 static int set_builtin(struct sh_state *state, char *const argv[])
 {
     size_t used;
@@ -429,7 +420,6 @@ static int set_builtin(struct sh_state *state, char *const argv[])
     return 0;
 }
 
-/* export and readonly */
 static int declare_builtin(struct sh_state *state, char *const argv[])
 {
     bool export = strcmp(argv[0], "export") == 0;
@@ -498,10 +488,6 @@ static bool parse_pid(const char *text, pid_t *pid)
     return true;
 }
 
-/*
- * Wait for one operand of wait. Zero with its *status, or the signal that told
- * the shell to stop waiting.
- */
 static int wait_operand(struct sh_jobs *jobs, const char *operand,
                         const struct sh_jobs_watch *watch, int *status)
 {
@@ -542,7 +528,6 @@ static int wait_builtin(struct sh_state *state, char *const argv[])
         return 0;
     state->jobs->traps = sh_trap_watched();
     sh_jobs_watch_begin(state->jobs, &watch);
-    /* Ctrl-C may have come just before the watch began. */
     if (sh_editor_take_interrupt())
         signal = SIGINT;
     else if (!argv[1])
@@ -553,10 +538,8 @@ static int wait_builtin(struct sh_state *state, char *const argv[])
     state->jobs->traps = NULL;
     if (!signal)
         return status;
-    /* Its action comes next, and then the command behind this. */
     if (sh_trap_is_set(signal))
         return 128 + signal;
-    /* It ends the list or loop around this, as with any other command. */
     state->jobs->interruption = signal;
     fputc('\n', stderr);
     return 128 + signal;
@@ -607,7 +590,6 @@ static int jobs_builtin(struct sh_state *state, char *const argv[])
         else
             sh_jobs_print(jobs, job, format, stdout);
     }
-    /* Printing frees the completed ones. */
     if (jobs != state->jobs)
         state->jobs->inherited = jobs->first;
     return status;
@@ -641,7 +623,6 @@ static int resume_job(struct sh_state *state, bool foreground, char *const argv[
     return status;
 }
 
-/* Run the text of an fc command in this shell, while fc itself is running. */
 static int run_history(struct sh_state *state, const char *source)
 {
     const char *line = state->command_line;
@@ -649,7 +630,6 @@ static int run_history(struct sh_state *state, const char *source)
     size_t end = state->command_end;
     bool in_place = state->exec_in_place;
 
-    /* fc may be all that is left to do here, but its commands are more. */
     state->exec_in_place = false;
     sh_eval_text(state, source);
     state->exec_in_place = in_place;

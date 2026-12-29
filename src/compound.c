@@ -13,7 +13,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Compounds and functions within each other, for the sake of the C stack. */
 #define MAX_DEPTH 1000
 
 int sh_compound_abandon(struct sh_state *state)
@@ -35,7 +34,6 @@ bool sh_compound_enter(struct sh_state *state)
 {
     if (state->depth >= MAX_DEPTH) {
         fputs("42sh: commands nested too deeply\n", stderr);
-        /* Without this, every caller would go on and fail again. */
         state->last_status = sh_compound_abandon(state);
         return false;
     }
@@ -54,13 +52,11 @@ void sh_compound_check(struct sh_state *state)
 
     if (state->jobs) {
         signal = state->jobs->interruption;
-        /* What reads the commands has to know of an interrupt, too. */
         if (signal != SIGINT)
             state->jobs->interruption = 0;
     }
     sh_trap_run(state);
     if (!state->interactive) {
-        /* The keyboard reached only the job in a process group of its own. */
         if (signal == SIGINT && !sh_trap_is_set(SIGINT))
             state->exit_requested = true;
         return;
@@ -72,12 +68,10 @@ void sh_compound_check(struct sh_state *state)
             state->jobs->interruption = SIGINT;
         fputc('\n', stderr);
     }
-    /* A loop would go on right after its command was stopped. */
     if (signal == SIGINT || (signal && state->loops > 0))
         state->jump = SH_JUMP_INTERRUPT;
 }
 
-/* After a part of a loop: does the loop end here? Takes a jump that ends here. */
 static bool loop_ends(struct sh_state *state)
 {
     bool ends;
@@ -94,7 +88,6 @@ static bool loop_ends(struct sh_state *state)
     return ends;
 }
 
-/* Between two rounds, collect what has ended, as between two lines. */
 static void next_round(struct sh_state *state)
 {
     if (state->jobs) {
@@ -164,7 +157,6 @@ static int run_for(struct sh_state *state, const struct sh_node *node)
     return status;
 }
 
-/* The first item with a pattern for the subject. False if an expansion failed. */
 static bool choose_item(struct sh_state *state, const struct sh_node *node,
     const struct sh_node **chosen)
 {
@@ -219,7 +211,6 @@ static int run_if(struct sh_state *state, const struct sh_node *node)
             return 0;
         if (otherwise->kind != SH_IF || otherwise->end > 0)
             return sh_execute(state, otherwise);
-        /* An elif, which has no place in the source of its own. */
         node = otherwise;
     }
 }
@@ -264,9 +255,6 @@ int sh_compound_define(struct sh_state *state, const struct sh_node *node)
     return 1;
 }
 
-/* Builtins */
-
-/* Read the operand, if any. False after a diagnostic. */
 static bool read_number(char *const argv[], int *number)
 {
     char *end;

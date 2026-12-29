@@ -11,7 +11,6 @@ static bool set_default(struct sh_state *state, const char *name, const char *va
     return sh_var_find(state, name) || sh_var_set(state, name, value, false);
 }
 
-/* Where the standard utilities are. */
 static bool set_path(struct sh_state *state)
 {
     size_t size = confstr(_CS_PATH, NULL, 0);
@@ -38,7 +37,6 @@ void sh_startup_file(struct sh_state *state)
     const struct sh_var *variable = sh_var_find(state, "ENV");
     char *path;
 
-    /* With the rights of someone else, it could be used against them. */
     if (!variable || !variable->has_value || !*variable->value
         || getuid() != geteuid() || getgid() != getegid())
         return;

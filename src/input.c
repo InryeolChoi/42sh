@@ -17,14 +17,12 @@
 #include <string.h>
 #include <unistd.h>
 
-/* A terminal that is gone also reads as an end, again and again. */
 #define ENDS_IGNORED 10
 
-/* Where the text of here-documents comes from. */
 struct text_source {
     FILE *input;
     struct sh_state *state;
-    size_t *lines; /* Counts what is read. */
+    size_t *lines;
     bool editing;
     bool verbose;
     bool interrupted;
@@ -41,10 +39,6 @@ static ssize_t read_typed(struct sh_state *state, char **line, size_t *capacity,
     return length;
 }
 
-/*
- * What is typed ahead is in the terminal as the line editor wants it, so only that
- * can read it.
- */
 static ssize_t read_text(char **line, size_t *capacity, void *context)
 {
     struct text_source *source = context;
@@ -66,7 +60,6 @@ static bool is_verbose(const struct sh_state *state)
     return sh_option_on(state, SH_VERBOSE) && !state->echoed;
 }
 
-/* source is what was typed after alias expansion. */
 static enum sh_parse_result process_text(struct sh_state *state, const char *source,
                                     const char *typed, size_t *error, FILE *input, struct sh_heredocs *docs,
                                     bool editing, size_t *lines, bool *handled)
@@ -104,7 +97,6 @@ static enum sh_parse_result process_text(struct sh_state *state, const char *sou
     }
     if (result == SH_PARSE_OK)
         result = sh_attach_heredocs(root, docs);
-    /* One with an error can be corrected; the module skips blank ones. */
     if (editing && (result == SH_PARSE_OK || result == SH_PARSE_SYNTAX))
         sh_history_add(typed);
     if (result == SH_PARSE_OK && root) {
@@ -114,7 +106,6 @@ static enum sh_parse_result process_text(struct sh_state *state, const char *sou
         state->command_line = source;
         sh_execute(state, root);
         state->command_line = outer;
-        /* Whatever it left has come to its end here. */
         if (editing)
             state->jump = SH_JUMP_NONE;
     }
@@ -209,10 +200,6 @@ static bool append_input(char **source, size_t *used, const char *line, size_t l
     return true;
 }
 
-/*
- * Append a line from the terminal after history expansion. Every result but an
- * error leaves the whole command so far in source.
- */
 static enum sh_history_result expand_line(struct sh_state *state, char **source,
                                           size_t *used, const char *line)
 {
@@ -233,11 +220,9 @@ static enum sh_history_result expand_line(struct sh_state *state, char **source,
     return result;
 }
 
-/* The first line has the given number. Returns whether there were any commands. */
 static bool evaluate(struct sh_state *state, FILE *input, size_t first_line,
                      enum sh_parse_result *outcome)
 {
-    /* An interactive shell also evaluates text that nobody typed, for fc. */
     bool editing = state->interactive && input == stdin;
     char *line = NULL;
     size_t capacity = 0;
@@ -296,7 +281,6 @@ static bool evaluate(struct sh_state *state, FILE *input, size_t first_line,
         ends = 0;
         if (!used) {
             state->line = first_line + lines;
-            /* What came while the shell waited for the line. */
             sh_trap_run(state);
         }
         lines++;
@@ -306,7 +290,6 @@ static bool evaluate(struct sh_state *state, FILE *input, size_t first_line,
             enum sh_history_result expansion = expand_line(state, &source, &used, line);
 
             if (expansion == SH_HISTORY_ERROR || expansion == SH_HISTORY_PRINT_ONLY) {
-                /* The command is dropped whole. */
                 used = 0;
                 sh_heredocs_destroy(&docs);
                 handled = true;
@@ -322,7 +305,6 @@ static bool evaluate(struct sh_state *state, FILE *input, size_t first_line,
             if (result != SH_PARSE_OK)
                 handled = true;
             used = 0;
-            /* What is typed ahead is lost at an interrupt, too. */
             if (editing && state->jobs) {
                 if (state->jobs->interruption == SIGINT)
                     sh_editor_discard();
@@ -392,7 +374,6 @@ bool sh_eval_source(struct sh_state *state, const char *text, size_t first_line,
 
     if (!sh_compound_enter(state))
         return true;
-    /* This may be all that is left to do here, but its commands are more. */
     state->exec_in_place = false;
     state->echoed = echoed;
     if (!evaluate_text(state, text, first_line, &outcome))

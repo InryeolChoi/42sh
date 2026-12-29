@@ -5,21 +5,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/*
- *   program  : NEWLINE* [and_or (separator and_or)* [separator]] END
- *   separator: (';' | '&' | NEWLINE) NEWLINE*
- *   and_or   : pipeline (('&&' | '||') NEWLINE* pipeline)*
- *   pipeline : ['!'] command ('|' NEWLINE* command)*
- *   command  : (WORD | [fd] redirection WORD)+ | NAME '(' ')' NEWLINE* compound
- *            | compound
- *   compound : (group | if | while | until | for | case) ([fd] redirection WORD)*
- *
- * A program inside a compound must not be empty and ends at the word or operator
- * that closes it.
- *
- * All binary nodes associate to the left. SH_ASYNC holds the whole and_or it
- * puts in the background as left; its right is always null.
- */
 struct parser {
     const struct sh_token *items;
     size_t count;
@@ -57,10 +42,6 @@ static bool parse_is_redir(enum sh_token_kind kind)
         || kind == SH_CLOBBER || kind == SH_READ_WRITE;
 }
 
-/*
- * Is the token at index a descriptor number for the operator touching it?
- * Digits too large for an int are left as an ordinary word.
- */
 static bool parse_io_number(const struct parser *ps, size_t index, int *fd)
 {
     const struct sh_token *token;
@@ -89,7 +70,6 @@ static char *parse_copy(const char *text)
     return copy ? memcpy(copy, text, size) : NULL;
 }
 
-/* Take ownership of both children, releasing them when allocation fails. */
 static struct sh_node *parse_join(enum sh_node_kind kind, struct sh_node *left,
     struct sh_node *right)
 {
@@ -128,10 +108,6 @@ static enum sh_parse_result parse_redir(struct parser *ps,
     if (fd < 0)
         fd = kind == SH_OUT || kind == SH_APPEND || kind == SH_DUP_OUT
             || kind == SH_CLOBBER;
-    /*
-     * A newline cannot supply the operand, so end of input is an error too.
-     * In "2>&1>f" the 1 is the operand, but in "2>3>f" the 3 is a descriptor.
-     */
     if (parse_kind(ps, ps->pos) != SH_WORD
         || (kind != SH_DUP_IN && kind != SH_DUP_OUT
             && parse_io_number(ps, ps->pos, &unused)))
@@ -151,7 +127,6 @@ static enum sh_parse_result parse_redir(struct parser *ps,
     return SH_PARSE_OK;
 }
 
-/* Fill node, which stays valid to free after any failure. */
 static enum sh_parse_result parse_command_into(struct parser *ps,
     struct sh_node *node)
 {
@@ -162,7 +137,6 @@ static enum sh_parse_result parse_command_into(struct parser *ps,
     node->begin = ps->items[ps->pos].begin;
     while (parse_kind(ps, end) == SH_WORD || parse_is_redir(parse_kind(ps, end)))
         end++;
-    /* Upper bound on the words, plus a null terminator. */
     node->words = calloc(end - ps->pos + 1, sizeof *node->words);
     if (!node->words)
         return parse_fail(ps, SH_PARSE_NOMEM);
@@ -185,7 +159,6 @@ static enum sh_parse_result parse_command_into(struct parser *ps,
     return SH_PARSE_OK;
 }
 
-/* What may end a list, to be combined. */
 enum closer {
     CLOSE_PAREN = 1, CLOSE_BRACE = 2, CLOSE_THEN = 4, CLOSE_ELSE = 8,
     CLOSE_FI = 16, CLOSE_DO = 32, CLOSE_DONE = 64, CLOSE_ITEM = 128, CLOSE_ESAC = 256
@@ -194,14 +167,12 @@ enum closer {
 static enum sh_parse_result parse_program(struct parser *ps, struct sh_node **root,
                                           unsigned closers);
 
-/* Quotes are still in the text, so a quoted word is never a reserved one. */
 static bool word_at(const struct parser *ps, const char *text)
 {
     return parse_kind(ps, ps->pos) == SH_WORD
         && strcmp(ps->items[ps->pos].text, text) == 0;
 }
 
-/* The closer at the current place, or 0. */
 static unsigned closer_at(const struct parser *ps)
 {
     static const struct {
@@ -224,7 +195,6 @@ static unsigned closer_at(const struct parser *ps)
     return 0;
 }
 
-/* A closing word needs no separator before it only just after another one. */
 static bool closes_after_compound(const struct parser *ps, unsigned closers)
 {
     static const char *const ends[] = {"}", "fi", "done", "esac"};
@@ -241,7 +211,6 @@ static bool closes_after_compound(const struct parser *ps, unsigned closers)
     return false;
 }
 
-/* The input ends too early, or has something else than what must come here. */
 static enum sh_parse_result parse_unexpected(struct parser *ps)
 {
     return parse_fail(ps, parse_kind(ps, ps->pos) == SH_END ? SH_PARSE_INCOMPLETE
@@ -256,7 +225,6 @@ static enum sh_parse_result parse_expect(struct parser *ps, const char *word)
     return SH_PARSE_OK;
 }
 
-/* Store an empty node where it belongs, so that it is freed with the rest. */
 static enum sh_parse_result parse_node(struct parser *ps, enum sh_node_kind kind,
     struct sh_node **out)
 {
@@ -264,7 +232,6 @@ static enum sh_parse_result parse_node(struct parser *ps, enum sh_node_kind kind
     return *out ? SH_PARSE_OK : parse_fail(ps, SH_PARSE_NOMEM);
 }
 
-/* A list that must not be empty, up to one of the closers. */
 static enum sh_parse_result parse_list(struct parser *ps, unsigned closers,
     struct sh_node **out)
 {
@@ -275,7 +242,6 @@ static enum sh_parse_result parse_list(struct parser *ps, unsigned closers,
     return result;
 }
 
-/* Take the words from the current place on, after the first ones in node. */
 static enum sh_parse_result parse_words(struct parser *ps, struct sh_node *node,
     size_t count)
 {
@@ -297,7 +263,6 @@ static enum sh_parse_result parse_words(struct parser *ps, struct sh_node *node,
     return SH_PARSE_OK;
 }
 
-/* A condition and the list it guards, after the word that begins them. */
 static enum sh_parse_result parse_guarded(struct parser *ps, const char *begin,
     unsigned before, unsigned after, struct sh_node **out)
 {
@@ -311,7 +276,6 @@ static enum sh_parse_result parse_guarded(struct parser *ps, const char *begin,
         return result;
     out = &(*out)->right;
     if (after != CLOSE_DONE) {
-        /* That of an if has room for what comes otherwise. */
         result = parse_node(ps, SH_PARTS, out);
         if (result != SH_PARSE_OK)
             return result;
@@ -412,7 +376,6 @@ static enum sh_parse_result parse_for(struct parser *ps, struct sh_node *node)
     return result == SH_PARSE_OK ? parse_expect(ps, "done") : result;
 }
 
-/* The patterns of an item and its list, up to the ";;" or the end of the case. */
 static enum sh_parse_result parse_item(struct parser *ps, struct sh_node *item)
 {
     enum sh_parse_result result;
@@ -467,7 +430,6 @@ static enum sh_parse_result parse_case(struct parser *ps, struct sh_node *node)
     return result == SH_PARSE_OK ? parse_expect(ps, "esac") : result;
 }
 
-/* The kind of compound that begins here, or SH_COMMAND. */
 static enum sh_node_kind compound_at(const struct parser *ps)
 {
     static const struct {
@@ -487,7 +449,6 @@ static enum sh_node_kind compound_at(const struct parser *ps)
     return SH_COMMAND;
 }
 
-/* Fill node, which stays valid to free after any failure. */
 static enum sh_parse_result parse_compound_into(struct parser *ps,
     struct sh_node *node)
 {
@@ -543,7 +504,6 @@ static enum sh_parse_result parse_compound(struct parser *ps, struct sh_node **o
     return SH_PARSE_OK;
 }
 
-/* name() compound, with the name and the "(" already seen. */
 static enum sh_parse_result parse_function(struct parser *ps, struct sh_node **out)
 {
     struct sh_node *node;
@@ -611,7 +571,6 @@ static enum sh_parse_result parse_command(struct parser *ps,
     return SH_PARSE_OK;
 }
 
-/* Join *left with right, or release both and clear *left. */
 static enum sh_parse_result parse_extend(struct parser *ps,
     enum sh_node_kind kind, struct sh_node **left, struct sh_node *right)
 {
@@ -691,7 +650,6 @@ static enum sh_parse_result parse_program(struct parser *ps, struct sh_node **ro
 
         if (result != SH_PARSE_OK)
             return result;
-        /* parse_and_or stops only at a separator or the end. */
         separator = parse_kind(ps, ps->pos);
         closed = (separator != SH_WORD && (closer_at(ps) & closers))
             || closes_after_compound(ps, closers);
@@ -756,10 +714,6 @@ static void parse_free_command(struct sh_node *node)
     }
 }
 
-/*
- * Rotate left children up instead of recursing: long lists make deep trees. Only
- * functions within functions recurse, and the parser limits those.
- */
 void sh_node_free(struct sh_node *node)
 {
     if (node && node->references > 0) {

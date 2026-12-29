@@ -13,14 +13,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* Keep saved descriptors away from those scripts usually name. */
 #define SAVED_FD_MIN 10
 
 struct sh_redir_saved {
     int fd;
-    int copy;  /* Duplicate of the original, or -1 if fd was closed. */
-    int flags; /* Original descriptor flags. */
-    int moved; /* Where the process substitution at fd went, or -1. */
+    int copy;
+    int flags;
+    int moved;
     struct sh_redir_saved *next;
     struct sh_redir_saved *outer;
 };
@@ -49,7 +48,6 @@ static int redir_dup2(int from, int to)
     return result;
 }
 
-/* Would the system accept fd as a new descriptor? */
 static bool redir_fd_allowed(int fd)
 {
     long limit = sysconf(_SC_OPEN_MAX);
@@ -57,7 +55,6 @@ static bool redir_fd_allowed(int fd)
     return fd >= 0 && (limit < 0 || fd < limit);
 }
 
-/* Move an owned descriptor to its target. open may have hit it already. */
 static int redir_move(int from, int to)
 {
     int error;
@@ -69,7 +66,6 @@ static int redir_move(int from, int to)
     return error ? redir_fd_error(to, error) : 0;
 }
 
-/* With noclobber > makes files but only writes to those that are no regular ones. */
 static int redir_open_new(const char *path)
 {
     struct stat status;
@@ -103,13 +99,12 @@ static int redir_file(const struct sh_state *state, const struct sh_redir *redir
         sh_fatal_signal_wait_begin();
         fd = new ? redir_open_new(path) : open(path, flags, 0666);
         sh_fatal_signal_wait_end();
-    } while (fd < 0 && errno == EINTR); /* Opening a FIFO can block. */
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0)
         return redir_error(path, strerror(errno));
     return redir_move(fd, redir->fd);
 }
 
-/* Parse a non-empty string of decimal digits that fits an int. */
 static bool redir_number(const char *text, int *number)
 {
     int value = 0;
@@ -125,10 +120,6 @@ static bool redir_number(const char *text, int *number)
     return true;
 }
 
-/*
- * Is fd a private copy? Copies take closed descriptors that no redirection in
- * the list targets, so to the user such an fd is always closed.
- */
 static bool redir_hidden(const struct sh_redir_saved *saved, int fd)
 {
     for (const struct sh_redir_saved *scope = saved; scope; scope = scope->outer) {
@@ -146,7 +137,7 @@ static int redir_dup(const struct sh_redir *redir, const char *operand,
     int from;
 
     if (strcmp(operand, "-") == 0) {
-        close(redir->fd); /* Closing a closed descriptor is not an error. */
+        close(redir->fd);
         return 0;
     }
     if (!redir_number(operand, &from))
@@ -160,7 +151,6 @@ static int redir_dup(const struct sh_redir *redir, const char *operand,
     return 0;
 }
 
-/* Open one new file twice, then unlink it. Returns 0 or an errno value. */
 static int redir_temp_in(const char *directory, int *reader, int *writer)
 {
     static const char name[] = "/42sh-XXXXXX";
@@ -176,7 +166,6 @@ static int redir_temp_in(const char *directory, int *reader, int *writer)
     if (*writer < 0) {
         error = errno;
     } else {
-        /* A second open gives the command a read-only view at offset 0. */
         *reader = open(path, O_RDONLY);
         if (*reader < 0) {
             error = errno;
@@ -205,7 +194,6 @@ static int redir_write_all(int fd, const char *text)
     return 0;
 }
 
-/* A file, unlike a pipe, holds any amount of text before anyone reads it. */
 static int redir_heredoc(struct sh_state *state,
     const struct sh_redir *redir)
 {
@@ -244,10 +232,6 @@ static int redir_heredoc(struct sh_state *state,
     return redir_move(reader, redir->fd);
 }
 
-/*
- * A process substitution is a descriptor that is already open, so the
- * command uses it as it is instead of opening a file of that name.
- */
 static int redir_subst(const struct sh_redir *redir, const char *path, int fd,
     bool output)
 {
@@ -270,7 +254,6 @@ static int redir_one(struct sh_state *state, const struct sh_redir *redir,
     bool output;
     int result;
 
-    /* Check first, so an impossible target does not truncate a file. */
     if (!dup && !redir_fd_allowed(redir->fd))
         return redir_fd_error(redir->fd, EBADF);
     if (redir->kind == SH_HEREDOC)
@@ -307,7 +290,6 @@ static bool redir_targets(const struct sh_redir *redirs, int fd)
     return false;
 }
 
-/* Duplicate fd where no redirection in the list will overwrite the copy. */
 static int redir_copy(const struct sh_redir *redirs, int fd)
 {
     int copy = fcntl(fd, F_DUPFD_CLOEXEC, SAVED_FD_MIN);
@@ -354,7 +336,6 @@ int sh_redir_apply(struct sh_state *state, const struct sh_redir *redirs)
     return redir_list(state, redirs, active_scope);
 }
 
-/* A repeated fd is saved again; restoring both copies is harmless. */
 static int redir_save(const struct sh_redir *redirs, int fd,
     struct sh_redir_saved **saved)
 {
@@ -440,7 +421,6 @@ int sh_redir_end(struct sh_redir_saved *saved)
             close(entry->copy);
         }
     }
-    /* Now every target is free that a process substitution had to leave. */
     while (saved) {
         struct sh_redir_saved *next = saved->next;
 

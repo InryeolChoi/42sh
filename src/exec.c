@@ -135,17 +135,10 @@ static bool same_path(const struct sh_state *a, const struct sh_state *b)
     return strcmp(first->value, second->value) == 0;
 }
 
-/*
- * Redirections of external commands are expanded in the child, as in Bash: what
- * they assign is lost, and a failed one ends only the command.
- */
-/* standard: search it where the standard utilities are, not in PATH. */
 static int run_external(const struct sh_state *state, struct sh_state *redir_state,
                         char **argv, const struct sh_redir *redirs, bool standard)
 {
     char **env = sh_env_build(state);
-    /* Found before the fork, or it could not be remembered. The table is for the
-       PATH of the shell, not for one that was set for this command. */
     char *utility = standard ? sh_standard_path_find(argv[0]) : NULL;
     const char *known = standard ? utility
         : same_path(state, redir_state) ? sh_hash_use(redir_state, argv[0]) : NULL;
@@ -259,11 +252,6 @@ static bool assigns(const struct sh_node *node, size_t count, const char *name)
     return false;
 }
 
-/*
- * Prefix assignments last only for the command, but what ${name:=word} assigned
- * while expanding them belongs to the shell. The first count assignments have
- * already been made in child, so their names are no evidence of a default.
- */
 static bool keep_defaults(struct sh_state *shell, const struct sh_state *child,
                           const struct sh_node *node, size_t count)
 {
@@ -279,11 +267,6 @@ static bool keep_defaults(struct sh_state *shell, const struct sh_state *child,
     return true;
 }
 
-/*
- * If state is a copy made for one command, shell is the original. substatus, if
- * not null, receives the status of the last command substitution. words, if not null,
- * are the command, to be traced behind the assignments.
- */
 static bool apply_assignments(struct sh_state *state, struct sh_state *shell,
                               const struct sh_node *node, size_t count, bool exported,
                               char *const words[], int *substatus)
@@ -294,7 +277,6 @@ static bool apply_assignments(struct sh_state *state, struct sh_state *shell,
         char *value = sh_expand_assignment(state, raw, substatus);
         bool ok = name && value;
 
-        /* Only a word with another equals sign can hold ${name:=word}. */
         if (ok && shell && strchr(raw, '='))
             ok = keep_defaults(shell, state, node, i);
         if (ok)
@@ -310,7 +292,6 @@ static bool apply_assignments(struct sh_state *state, struct sh_state *shell,
     return true;
 }
 
-/* The status after sh_redir_begin failed for a command run by the shell. */
 static int redirection_failed(struct sh_state *state, int result)
 {
     return result == SH_REDIR_EXPANSION ? sh_compound_abandon(state) : 1;
@@ -353,10 +334,6 @@ static bool special_builtin(const char *name)
     return false;
 }
 
-/*
- * Run a program in place of the shell, or without one keep the redirections. The
- * shell goes on after an error only if it is interactive.
- */
 static int exec_builtin(struct sh_state *state, char **argv, struct sh_redir_saved *saved)
 {
     char **command = argv + (argv[1] && strcmp(argv[1], "--") == 0 ? 2 : 1);
@@ -384,7 +361,6 @@ static int exec_builtin(struct sh_state *state, char **argv, struct sh_redir_sav
     return status;
 }
 
-/* special: an error can end the shell. */
 static int builtin(struct sh_state *state, struct sh_state *redir_state,
                    char **argv, const struct sh_redir *redirs, bool special)
 {
@@ -419,7 +395,6 @@ static bool restore_variable(struct sh_state *state, const struct sh_state *befo
     bool ok = true;
 
     sh_var_unset(state, name);
-    /* It is exported only if it was before. */
     state->options &= ~(unsigned)SH_ALLEXPORT;
     if (old)
         ok = old->has_value ? sh_var_set(state, name, old->value, old->exported)
@@ -482,12 +457,11 @@ static int run_function(struct sh_state *state, char **argv, const struct sh_red
     return sh_redir_end(saved) != 0 && status == 0 ? 1 : status;
 }
 
-/* What is left of a command once the words "command" before it are taken off. */
 struct call {
     char **argv;
-    char **words;  /* All of them. */
-    bool plain;    /* No function, and a special builtin is like any other. */
-    bool standard; /* Search it where the standard utilities are. */
+    char **words;
+    bool plain;
+    bool standard;
 };
 
 static struct call find_call(char **argv)
@@ -506,17 +480,12 @@ static struct call find_call(char **argv)
     return call;
 }
 
-/* Does the builtin run commands in this shell or set variables of it? */
 static bool needs_shell(const char *name)
 {
     return special_builtin(name) || strcmp(name, "fc") == 0 || strcmp(name, "read") == 0
         || strcmp(name, "getopts") == 0;
 }
 
-/*
- * A command that needs this shell cannot get a copy of the state with the
- * assignments. They are made here and taken back afterwards.
- */
 static int run_here_with_assignments(struct sh_state *state, const struct sh_node *node,
                                      const struct call *call, size_t first)
 {
@@ -574,7 +543,6 @@ static int run_with_assignments(struct sh_state *state, const struct sh_node *no
 {
     struct call call = find_call(argv);
     const char *name = call.argv[0];
-    /* Only the special builtins come before functions. */
     bool special = !call.plain && special_builtin(name);
     bool function = !call.plain && !special && sh_function_find(name);
 
@@ -616,7 +584,6 @@ static int command(struct sh_state *state, const struct sh_node *node)
     int status;
     bool expanded;
 
-    /* The scope of the process substitutions of this command. */
     sh_procsub_scope_begin(&scope, node->redirs);
     while (first < node->word_count) {
         char *name = assignment_name(node->words[first]);
@@ -626,7 +593,6 @@ static int command(struct sh_state *state, const struct sh_node *node)
         first++;
     }
     expanded = expand_words(state, node, first, &fields, &substatus);
-    /* Whatever is not another exit makes the next one warn again. */
     if (!expanded || fields.count == 0 || strcmp(fields.items[0], "exit") != 0)
         state->exit_warning = false;
     if (!expanded)
@@ -659,7 +625,6 @@ static int execute_compound(struct sh_state *state, const struct sh_node *node)
     int status;
 
     state->runs_in_own_process = false;
-    /* The scope of the process substitutions of this command. */
     sh_procsub_scope_begin(&scope, node->redirs);
     status = fflush(NULL) == EOF ? 1 : sh_redir_begin(state, node->redirs, &saved);
     if (status != 0) {
@@ -768,7 +733,6 @@ static int execute_leaf(struct sh_state *state, const struct sh_node *node)
     return 2;
 }
 
-/* Is it a command that a failure of ends the shell with errexit? */
 static bool is_checked(const struct sh_node *node)
 {
     return node->kind == SH_COMMAND || node->kind == SH_PIPELINE || node->kind == SH_SUBSHELL;
@@ -776,7 +740,7 @@ static bool is_checked(const struct sh_node *node)
 
 int sh_execute(struct sh_state *state, const struct sh_node *node)
 {
-    size_t conditions = 0; /* The lists in parents whose left side runs. */
+    size_t conditions = 0;
     const struct sh_node **parents = NULL;
     size_t used = 0;
     size_t capacity = 0;

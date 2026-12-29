@@ -14,7 +14,6 @@ void sh_pathnames_destroy(struct sh_pathnames *found)
     *found = (struct sh_pathnames){0};
 }
 
-/* Takes the path, which is null if there was no memory for it. */
 static bool add(struct sh_pathnames *found, char *path)
 {
     if (path && found->count == found->capacity) {
@@ -33,7 +32,6 @@ static bool add(struct sh_pathnames *found, char *path)
     return path != NULL;
 }
 
-/* first and the start of second in a new string. */
 static char *join(const char *first, const char *second, size_t length)
 {
     size_t used = strlen(first);
@@ -117,7 +115,6 @@ static void remove_backslashes(char *text)
     *end = '\0';
 }
 
-/* The names in a directory that match, or none if it cannot be read. */
 static bool read_names(const char *directory, const char *pattern, struct sh_pathnames *names)
 {
     DIR *stream = opendir(*directory ? directory : ".");
@@ -137,7 +134,6 @@ static bool read_names(const char *directory, const char *pattern, struct sh_pat
     return ok;
 }
 
-/* Find what matches the pattern behind path, which is already expanded. */
 static bool walk(const char *path, const char *pattern, struct sh_pathnames *found)
 {
     size_t slashes = strspn(pattern, "/");
@@ -154,7 +150,6 @@ static bool walk(const char *path, const char *pattern, struct sh_pathnames *fou
     if (ok && length == 0) {
         struct stat status;
 
-        /* Also a link to nothing is there. */
         if (lstat(directory, &status) == 0)
             ok = add(found, strdup(directory));
     } else if (ok && is_pattern(part)) {

@@ -3,7 +3,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Sorted by name. */
 static struct sh_function *functions;
 
 static struct sh_function **find_link(const char *name)
