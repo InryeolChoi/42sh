@@ -461,7 +461,8 @@ static enum sh_parse_result lex_operator(struct lexer *lx)
     return lex_fail(lx, begin, SH_PARSE_SYNTAX);
 }
 
-static enum sh_parse_result lex_all(struct lexer *lx)
+/* Emit one token, which is SH_END at the end. */
+static enum sh_parse_result lex_next(struct lexer *lx)
 {
     for (;;) {
         enum sh_parse_result result = lex_skip_continuations(lx);
@@ -477,15 +478,23 @@ static enum sh_parse_result lex_all(struct lexer *lx)
         } else if (c == '#') {
             lx->pos += strcspn(lx->source + begin, "\n");
         } else if (lex_is_delimiter(c) && !lex_procsub(lx, c)) {
-            result = lex_operator(lx);
+            return lex_operator(lx);
         } else {
             result = lex_take_word(lx, false);
-            if (result == SH_PARSE_OK)
-                result = lex_emit(lx, SH_WORD, begin);
+            return result == SH_PARSE_OK ? lex_emit(lx, SH_WORD, begin) : result;
         }
-        if (result != SH_PARSE_OK)
-            return result;
     }
+}
+
+static enum sh_parse_result lex_all(struct lexer *lx)
+{
+    enum sh_parse_result result;
+
+    do {
+        result = lex_next(lx);
+    } while (result == SH_PARSE_OK
+        && lx->out->items[lx->out->count - 1].kind != SH_END);
+    return result;
 }
 
 const char *sh_substitution_end(const char *source)
@@ -544,4 +553,20 @@ void sh_tokens_free(struct sh_tokens *tokens)
     free(tokens->items);
     tokens->items = NULL;
     tokens->count = 0;
+}
+
+enum sh_parse_result sh_lex_token(const char *source, struct sh_token *token)
+{
+    struct sh_tokens tokens = {0};
+    struct lexer lx = {.source = source, .out = &tokens};
+    enum sh_parse_result result = lex_next(&lx);
+
+    lex_release(&lx);
+    if (result == SH_PARSE_OK) {
+        *token = tokens.items[0];
+        free(tokens.items);
+    } else {
+        sh_tokens_free(&tokens);
+    }
+    return result;
 }

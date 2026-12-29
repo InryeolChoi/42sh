@@ -81,7 +81,7 @@ static void strip_tabs(char *line, size_t *length)
 }
 
 static enum sh_parse_result read_body(struct sh_pending_heredoc *doc, const char *word,
-                                      FILE *source, bool interactive)
+                                      sh_line_reader read_line, void *context)
 {
     char *end = malloc(strlen(word) + 1);
     size_t end_length;
@@ -101,11 +101,7 @@ static enum sh_parse_result read_body(struct sh_pending_heredoc *doc, const char
         size_t length;
         bool join;
 
-        if (interactive) {
-            fputs("> ", stderr);
-            fflush(stderr);
-        }
-        got = getline(&line, &capacity, source);
+        got = read_line(&line, &capacity, context);
         if (got < 0)
             break;
         length = (size_t)got;
@@ -142,7 +138,7 @@ static enum sh_parse_result read_body(struct sh_pending_heredoc *doc, const char
 }
 
 enum sh_parse_result sh_collect_heredocs(struct sh_heredocs *docs,
-    const struct sh_tokens *tokens, FILE *source, bool interactive)
+    const struct sh_tokens *tokens, sh_line_reader read_line, void *context)
 {
     size_t ordinal = 0;
 
@@ -160,7 +156,7 @@ enum sh_parse_result sh_collect_heredocs(struct sh_heredocs *docs,
         if (!doc)
             return SH_PARSE_NOMEM;
         doc->strip = tokens->items[i].kind == SH_HEREDOC_STRIP;
-        result = read_body(doc, tokens->items[i + 1].text, source, interactive);
+        result = read_body(doc, tokens->items[i + 1].text, read_line, context);
         if (result != SH_PARSE_OK) {
             free(doc);
             return result;
