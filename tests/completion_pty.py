@@ -60,6 +60,22 @@ VARIABLES = [
     ("show $(show ${ZED\t)", "<<one>>"),
     ("show $((${ZED\t:-1}+1))", None),
 ]
+# "!" would stand for an event of the history if it were left as it is typed.
+EVENTS = [
+    ("show !b\t", "<!bang>"),
+    ("show e!\t e!v\t", "<e!vent><e!vent>"),
+    ("show \"e!\t", "<e!vent>"),
+    ("show \"e\"!v\t", "<e!vent>"),
+    ("show 'e!\t", "<e!vent>"),
+    ("show e\\!\t", "<e!vent>"),
+    ("show d!r/\t", "<d!r/x!!y>"),
+    ("show \"d!r/x!!\t", "<d!r/x!!y>"),
+    ("show two!\t1", "<two!o1>"),
+    ("show A=!b\t", "<A=!bang>"),
+    ("show $HOME/!b\tx", "<{home}/!bang><x>"),
+    ("show 'a\ral' 가!\t", "<a\nal><가!나>"),
+    ("show one\r!!\t", "<one>"),
+]
 COMMANDS = [
     ("sho\t1", "<1>"),
     ("zedt\t1", "<tool><1>"),
@@ -91,11 +107,13 @@ with tempfile.TemporaryDirectory() as directory:
     os.mkdir(home + "/bin")
     os.mkdir(home + "/sub")
     os.mkdir(home + "/other")
+    os.mkdir(home + "/d!r")
     os.mkdir(home + "/many")
     for number in range(100, 250):
         write(home + "/many/%d" % number)
     for name in ("alpha", "my file", NASTY, ".hidden", "common1", "common2",
-                 "x가", "x각", "tofile", "sub/inner", "sub/second"):
+                 "x가", "x각", "tofile", "sub/inner", "sub/second",
+                 "!bang", "e!vent", "d!r/x!!y", "two!on", "two!off", "가!나"):
         write(home + "/" + name)
     script = "#!/bin/sh\nprintf '%s'\nfor a; do printf '<%%s>' \"$a\"; done\necho\n"
     write(home + "/bin/show", script % "", 0o755)
@@ -110,7 +128,7 @@ with tempfile.TemporaryDirectory() as directory:
 
     session = Session(home)
     try:
-        for keys, expected in ARGUMENTS + VARIABLES + COMMANDS:
+        for keys, expected in ARGUMENTS + VARIABLES + EVENTS + COMMANDS:
             output = session.run(keys).replace("\r\n", "\n")
             if expected is not None:
                 expected = expected.replace("{home}", home)
@@ -124,7 +142,7 @@ with tempfile.TemporaryDirectory() as directory:
             ("zed", ["zedalias", "zedtool"]),
             ("un", ["unalias", "unset"]),
             ("e", ["echo", "eval", "exec", "exit", "export"]),
-            ("./", ["bin/", "many/", "other/", "sub/", "tool"]),
+            ("./", ["bin/", "d!r/", "many/", "other/", "sub/", "tool"]),
         ):
             found = session.listing(keys)
             assert found == expected, (keys, found)

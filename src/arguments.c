@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 /* What the operands of a command are. */
 enum operand {
@@ -147,8 +148,13 @@ static void add_targets(struct sh_candidates *list, const char *prefix)
     size_t capacity = 0;
     bool continued = false;
 
-    for (size_t i = 0; !file && i < sizeof names / sizeof *names; i++)
-        file = fopen(names[i], "re");
+    for (size_t i = 0; !file && i < sizeof names / sizeof *names; i++) {
+        struct stat info;
+
+        /* To open a pipe that nobody writes to would take for ever. */
+        if (stat(names[i], &info) == 0 && S_ISREG(info.st_mode))
+            file = fopen(names[i], "re");
+    }
     if (!file)
         return;
     while (getline(&line, &capacity, file) >= 0) {
