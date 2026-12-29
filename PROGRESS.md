@@ -1,11 +1,10 @@
 # Progress
 
-This ledger tracks coverage by requirement row, as of `main` at `2ee64ab` (PR #35 and PR #36 merged). A merged PR or a closed Issue does not by itself complete a subject category: the final acceptance audit in Issue #9 still has to run on the integrated revision.
+This ledger tracks coverage by requirement row, as of `main` at `cfa2d7c` (PR #48 merged). A merged PR or a closed Issue does not by itself complete a subject category: the final acceptance audit in Issue #9 still has to run on the integrated revision.
 
 Status key:
 - **Merged**: the work is on `main`.
 - **Open PR**: the work exists as a pull request whose independent QA or CI is not finished.
-- **In progress**: work is underway but not merged.
 - **Open**: no merged work yet.
 
 | Part | Row | Status |
@@ -16,27 +15,32 @@ Status key:
 | Modular | D04–D05 | Merged (#11); final audit pending (#9) |
 | Modular | D06–D07 | Merged (#12 closed via #30 and #33); final audit pending (#9) |
 | Modular | D08 | Merged (PR #35: history, history expansion, `fc`); final audit pending (#9) |
-| Modular | D09, D10 | Open PR #42 (contextual completion and editing-mode switch); QA pending (#13) |
-| Modular | D11, D12 | Open PR #37 (aliases and hash table); QA pending (#14) |
+| Modular | D09, D10 | Merged (PR #42: contextual completion, editing-mode switch); final audit pending (#9) |
+| Modular | D11, D12 | Merged (PR #37: aliases, hash table); final audit pending (#9) |
 | Modular | D13 | Merged (PR #24, test builtin); final audit pending (#9) |
-| Bonus | B01 | In progress (#15) |
-| Bonus | B02 | Open (#16) |
+| Bonus | B01 | Open PR #44 (control structures, functions, positional parameters; #15), awaiting independent QA |
+| Bonus | B02 | Open PR #49 (argument completion; #16), awaiting independent QA |
 | Bonus | B03 | Open (#17) |
 
 ## Issues
 
-- Closed: #1, #2, #4, #5, #6, #7, #8, #10, #11, #12, #29, #34 (fixed in PR #36).
-- Open: #9 (mandatory acceptance and resource checks, final audit still to run), #13 (contextual completion and edit modes; PR #42), #14 (aliases, hash and test; PR #37), #15 (script control structures and functions, in progress), #16 (argument completion), #17 (POSIX conformance and final quality audit), #38 and #39 (PWD initialization and the `:` builtin; fix on a branch, not yet a pull request), #40 (redirected background subshell delays command substitution), #41 (reverse search spins when the terminal hangs up with SIGHUP ignored), #43 (`HISTFILE=/dev/null` prints an error at every startup).
+- Closed: #1, #2, #4, #5, #6, #7, #8, #10, #11, #12, #13, #14, #29, #34.
+- Open: #9 (mandatory acceptance and resource checks; final audit still to run), #15 (PR #44), #16 (PR #49), #17 (POSIX conformance and final quality audit).
+- Open, with a fix on a branch but no pull request yet: #38 and #39 (PWD initialization and the `:` builtin; `fix/colon-pwd`), #46 (fg and bg end the job line with a newline; `fix/fg-bg-newline`).
+- Open, not yet scheduled: #40 (redirected background subshell delays command substitution), #41 (reverse search spins when the terminal hangs up with SIGHUP ignored), #43 (`HISTFILE=/dev/null` prints an error at every startup).
 
 ## Open pull requests
 
-| PR | Head | Subject | State |
-| --- | --- | --- | --- |
-| #37 | `8ed86ee` | Aliases and the hash table of command paths | Awaiting independent QA on this head and CI |
-| #42 | `566d26d` | Complete by context and switch the editing mode | Awaiting independent QA on this head and CI |
+| PR | Subject | State |
+| --- | --- | --- |
+| #44 | Control structures, functions and positional parameters (#15) | Awaiting independent QA on the exact head and CI |
+| #49 | Command and builtin argument completion by context (#16) | Awaiting independent QA on the exact head and CI |
 
 ## Recent merges
 
+- #48: bracketed paste, line by line.
+- #42: contextual completion and editing-mode switch.
+- #37: aliases and the hash table of command paths.
 - #36: keep the input line after an interrupt.
 - #35: command history, history expansion and `fc`.
 - #33: process substitution and nested here-document parsing.
@@ -51,11 +55,12 @@ Status key:
 
 - Standard checks are `make test`, `make sanitize`, `make test-fds` and `make test-pty`. The CI jobs are ubuntu, macos and sanitizers.
 - Tests that use the PTY set `HISTFILE=""` so that they never write to a user's history file.
+- With gcc-16 and the sanitizer flags, `tests/jobs.c` "fast exits" fails on `main` (and on earlier commits). The default compiler passes it. This is recorded and not yet tracked as an Issue.
 - The final acceptance audit (#9) has not run on `main`. Until it does, no mandatory or modular row is marked complete beyond what the table above states.
 
 ## Next
 
-1. Independent QA and CI for #37 and #42, then merge them in order and verify the second one again after the first merges.
-2. Finish the script control structures (#15), then argument completion (#16).
-3. Land the `:` builtin and PWD initialization fix (#38, #39) through a pull request with independent QA.
-4. Final acceptance audit (#9) and POSIX conformance and quality audit (#17) on the integrated revision.
+1. Independent QA and CI for #44 and #49, then merge them in order and verify the second one again after the first merges.
+2. Land the `:` builtin and PWD initialization fix (#38, #39) and the fg/bg newline fix (#46) through pull requests with independent QA.
+3. Final acceptance audit (#9) and POSIX conformance and quality audit (#17) on the integrated revision.
+4. Triage #40, #41 and #43.

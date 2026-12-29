@@ -30,7 +30,7 @@ Numbers reference printed pages. Mark a row complete only after independent end-
 | B02 | 16 | Argument completion for commands/builtins | PTY context fixtures |
 | B03 | 16 | Full POSIX compliance | separate conformance inventory and results |
 
-## Status on `main` (2ee64ab)
+## Status on `main` (cfa2d7c)
 
 No row is marked complete yet. The final acceptance audit (#9) and the conformance audit (#17) have not run on the integrated revision.
 
@@ -38,9 +38,9 @@ No row is marked complete yet. The final acceptance audit (#9) and the conforman
 - M07: verified on `main` after PR #20. Pending the audit in #9.
 - D01–D07: implemented in merged work (#10, #11, #12, #26, #30, #33). Pending audit in #9.
 - D08 (history): merged in PR #35. Pending audit in #9.
-- D09, D10: open PR #42, awaiting QA (#13).
-- D11, D12: open PR #37, awaiting QA (#14).
+- D09, D10: merged in PR #42 (#13). Pending audit in #9.
+- D11, D12: merged in PR #37 (#14). Pending audit in #9.
 - D13: implemented in merged work (PR #24). Pending audit in #9.
-- B01: in progress (#15).
-- B02: open (#16).
+- B01: open PR #44 (#15), awaiting QA.
+- B02: open PR #49 (#16), awaiting QA.
 - B03: open (#17).
