@@ -197,3 +197,21 @@ test "$(grep -c alias out)" = 3
 } | "$shell" >out 2>err
 test "$(cat out)" = 'status 1'
 grep -q 'alias expansion is too long' err
+
+# The options that do not exist. An operand behind them is left alone.
+check 'invalid options' '2
+2
+2
+2
+0
+1
+kept' <<'E_OPT'
+alias a='echo kept'
+unalias -x 2>/dev/null; echo $?
+unalias -x a 2>/dev/null; echo $?
+unalias 2>/dev/null; echo $?
+alias -x 2>/dev/null; echo $?
+unalias -- 2>/dev/null || alias -- >/dev/null; echo $?
+unalias - 2>/dev/null; echo $?
+a
+E_OPT
