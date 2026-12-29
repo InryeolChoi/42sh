@@ -29,6 +29,7 @@ static pid_t owner;
 static bool interactive;
 
 static struct sh_state *shell_state;
+static bool ignored_at_start[SH_SIGNAL_LIMIT];
 static sigset_t mask_before_fatal_signals;
 
 static void note_signal(int signal)
@@ -93,6 +94,11 @@ static void clear(struct trap *trap)
 void sh_trap_set_shell(struct sh_state *state)
 {
     shell_state = state;
+    for (int i = 1; i < SH_SIGNAL_LIMIT; i++) {
+        struct sigaction action;
+
+        ignored_at_start[i] = sigaction(i, NULL, &action) == 0 && action.sa_handler == SIG_IGN;
+    }
 }
 
 void sh_trap_enter_child(struct sh_state *state)
@@ -260,6 +266,16 @@ static bool print(int signal)
         && dprintf(STDOUT_FILENO, " %s\n", signal ? sh_signal_name(signal) : "EXIT") >= 0;
 }
 
+static bool print_even_if_default(int signal)
+{
+    const char *name = signal ? sh_signal_name(signal) : "EXIT";
+    const char *action = ignored_at_start[signal] ? "''" : "-";
+
+    if (traps[signal].action || !name)
+        return print(signal);
+    return dprintf(STDOUT_FILENO, "trap -- %s %s\n", action, name) >= 0;
+}
+
 /* Set or, with a null action, reset one. False if out of memory. */
 static bool set_trap(const struct sh_state *state, int signal, const char *action)
 {
@@ -290,10 +306,10 @@ static bool set_trap(const struct sh_state *state, int signal, const char *actio
     return true;
 }
 
-static int print_all(void)
+static int print_all(bool even_if_default)
 {
     for (int i = 0; i < SH_SIGNAL_LIMIT; i++) {
-        if (!print(i))
+        if (!(even_if_default ? print_even_if_default(i) : print(i)))
             return 1;
     }
     return 0;
@@ -336,12 +352,12 @@ int sh_trap_builtin(struct sh_state *state, char *const argv[])
     if (argv[0] && strcmp(argv[0], "--") == 0)
         argv++;
     if (!argv[0])
-        return print_all();
+        return print_all(listing);
     if (listing) {
         for (; argv[0]; argv++) {
             int signal = condition(argv[0]);
 
-            if (signal < 0 || !print(signal))
+            if (signal < 0 || !print_even_if_default(signal))
                 status = 1;
         }
         return status;

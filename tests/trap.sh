@@ -142,6 +142,19 @@ check 'trap "echo t" term; trap; trap 15; trap; echo $?' 'trap -- '\''echo t'\''
 check 'trap "x" NOPE; echo $?' '1'
 check 'trap "echo t" INT; trap 2 15; trap; echo $?' '0'
 
+check 'trap "" INT; trap -p INT TERM EXIT' 'trap -- '\'''\'' INT
+trap -- - TERM
+trap -- - EXIT'
+check 'saved=$(trap -p INT TERM); trap "echo t" INT TERM; eval "$saved"; trap; trap -p INT' 'trap -- - INT'
+check 'trap "echo t" TERM; saved=$(trap -p); trap - TERM; trap "echo u" INT; eval "$saved"; trap' 'trap -- '\''echo t'\'' TERM'
+check 'trap "echo t" TERM; (trap -p TERM INT)' 'trap -- '\''echo t'\'' TERM
+trap -- - INT'
+ignored=$(trap '' USR1; "$shell" -c 'trap -p USR1')
+if [ "$ignored" != "trap -- '' USR1" ]; then
+    printf 'trap: ignored since the start\ngot:  %s\n' "$ignored" >&2
+    exit 1
+fi
+
 # kill
 check 'kill -l 15; kill -l 143' 'TERM
 TERM'
