@@ -22,4 +22,8 @@ enum sh_parse_result sh_attach_heredocs(struct sh_node *node, const struct sh_he
 void sh_heredocs_destroy(struct sh_heredocs *docs);
 char *sh_expand_heredoc(struct sh_state *state, const char *source);
 
+/* The delimiter of a here-document: the word without its quotes. The
+   caller provides the buffer, which holds strlen(raw) + 1 bytes. */
+size_t sh_heredoc_delimiter(const char *raw, char *out);
+
 #endif

@@ -24,6 +24,21 @@ EOF
 test "$("$shell" -c 'cat <(echo a
 echo b)')" = "$(printf 'a\nb')"
 test "$("$shell" -c 'cat <(echo x) | cat')" = x
+
+# The end of the list is the one of the lexer, not of another scanner.
+test "$("$shell" -c 'cat <(echo "$(echo ")")")')" = ')'
+test "$("$shell" -c 'cat <(echo a # )
+)')" = a
+test "$("$shell" -c 'cat <(cat <<E
+)
+E
+)')" = ')'
+test "$("$shell" -c "cat <(cat <<E
+it's
+E
+)")" = "it's"
+test "$("$shell" -c 'cat <(echo `echo \`echo x\``)')" = x
+test "$("$shell" -c 'cat <(echo ${x:-)})')" = ')'
 test "$("$shell" -c 'echo $(cat <(echo sub))')" = sub
 test "$("$shell" -c '{ cat <(echo g); }')" = g
 test "$("$shell" -c 'echo <(echo x)' | norm)" = /dev/fd/N
@@ -42,6 +57,17 @@ test "$("$shell" -c 'false <(echo x); echo "$?"')" = 1
 # A descriptor of the command is never one that the command redirects.
 test "$("$shell" -c 'echo <(echo x) 10</dev/null' | norm)" = /dev/fd/N
 test "$("$shell" -c 'echo <(echo x) 10</dev/null' | grep -c '/dev/fd/10$')" = 0
+
+# The scopes of the commands are paired, however deep the groups nest.
+open=''
+shut=''
+depth=0
+while [ "$depth" -lt 40 ]; do
+    open="$open{ "
+    shut="$shut }"
+    depth=$((depth + 1))
+done
+test "$("$shell" -c "$open cat <(echo deep) 10>/dev/null; $shut")" = deep
 
 # An unfinished substitution asks for more input.
 status=0

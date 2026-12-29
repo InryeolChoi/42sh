@@ -328,7 +328,8 @@ static enum sh_parse_result parse_program(struct parser *ps, struct sh_node **ro
         /* parse_and_or stops only at a separator or the end. */
         separator = parse_kind(ps, ps->pos);
         if (separator != SH_AMP && separator != SH_SEMI && separator != SH_NEWLINE
-            && separator != SH_END && !(group == SH_SUBSHELL && separator == SH_CLOSE)) {
+            && separator != SH_END && !(group == SH_SUBSHELL && separator == SH_CLOSE)
+            && !(group == SH_GROUP && brace_at(ps, '}'))) {
             sh_node_free(item);
             return parse_fail(ps, SH_PARSE_SYNTAX);
         }
@@ -340,7 +341,7 @@ static enum sh_parse_result parse_program(struct parser *ps, struct sh_node **ro
             *root = item;
         if (result != SH_PARSE_OK)
             return result;
-        if (separator == SH_CLOSE)
+        if (separator == SH_CLOSE || (group == SH_GROUP && brace_at(ps, '}')))
             break;
         if (separator != SH_END)
             ps->pos++;

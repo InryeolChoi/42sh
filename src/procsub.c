@@ -13,26 +13,17 @@
 /* Above the descriptors that scripts usually name. */
 #define PROCSUB_FD_MIN 10
 
-/* How many scopes may be open at once. */
-#define MAX_SCOPES 32
-
 /* One descriptor kept open for a command, with the child that fills it. */
 struct entry {
     int fd;
     pid_t child;
     char *path;
     bool output; /* True for >(list), false for <(list). */
-    unsigned level;
+    struct sh_procsub_scope *scope;
     struct entry *next;
 };
 
-/* The redirections of the command a scope belongs to. */
-struct scope {
-    const struct sh_redir *redirs;
-};
-
-static struct scope scopes[MAX_SCOPES];
-static unsigned depth;
+static struct sh_procsub_scope *current;
 static struct entry *entries;
 
 /* Children that have not ended yet. */
@@ -115,6 +106,8 @@ static void run_list(const struct sh_state *state, const char *list,
 {
     struct sh_state copy = *state;
 
+    /* The children of the shell are not the children of this one. */
+    waiting_count = 0;
     for (struct entry *entry = entries; entry; entry = entry->next)
         close(entry->fd);
     if (output) {
@@ -183,6 +176,7 @@ static void unblock_chld(void)
 static void on_sigchld(int signal)
 {
     size_t kept = 0;
+    int error = errno;
 
     (void)signal;
     for (size_t i = 0; i < waiting_count; i++) {
@@ -190,6 +184,7 @@ static void on_sigchld(int signal)
             waiting[kept++] = waiting[i];
     }
     waiting_count = kept;
+    errno = error;
 }
 
 static void install_handler(void)
@@ -247,14 +242,14 @@ static void reap(void)
 }
 
 /* Close every descriptor of one scope. */
-static void close_level(unsigned level)
+static void close_scope(struct sh_procsub_scope *scope)
 {
     struct entry **link = &entries;
 
     while (*link) {
         struct entry *entry = *link;
 
-        if (entry->level != level && entry->level != 0) {
+        if (entry->scope != scope && entry->scope != NULL) {
             link = &entry->next;
             continue;
         }
@@ -267,27 +262,26 @@ static void close_level(unsigned level)
     }
 }
 
-void sh_procsub_begin(const struct sh_redir *redirs)
+void sh_procsub_scope_begin(struct sh_procsub_scope *scope,
+    const struct sh_redir *redirs)
 {
     reap();
-    if (depth < MAX_SCOPES) {
-        scopes[depth].redirs = redirs;
-        depth++;
-    }
+    scope->redirs = redirs;
+    scope->outer = current;
+    current = scope;
 }
 
-void sh_procsub_end(void)
+void sh_procsub_scope_end(struct sh_procsub_scope *scope)
 {
-    if (!depth)
-        return;
-    close_level(depth);
-    depth--;
+    close_scope(scope);
+    if (current == scope)
+        current = scope->outer;
 }
 
 char *sh_procsub_create(const struct sh_state *state, const char *list,
     bool output)
 {
-    const struct sh_redir *redirs = depth ? scopes[depth - 1].redirs : NULL;
+    const struct sh_redir *redirs = current ? current->redirs : NULL;
     struct entry *entry;
     int ends[2];
     pid_t child;
@@ -347,7 +341,7 @@ char *sh_procsub_create(const struct sh_state *state, const char *list,
     entry->fd = keep;
     entry->child = child;
     entry->output = output;
-    entry->level = depth;
+    entry->scope = current;
     entry->next = entries;
     entries = entry;
     return path;

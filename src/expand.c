@@ -668,18 +668,18 @@ static bool scan_substitution(struct expansion *ex, enum quoting quoting)
  */
 static bool scan_procsub(struct expansion *ex, bool output)
 {
-    const char *close = closing_paren(ex->input + 1);
+    const char *end = sh_procsub_end(ex->input);
     char *list;
     char *path;
     bool ok;
 
-    if (!close)
+    if (!end)
         return fail("unterminated process substitution");
     if (ex->skipping) {
-        ex->input = close + 1;
+        ex->input = end;
         return true;
     }
-    list = strndup(ex->input + 2, (size_t)(close - ex->input) - 2);
+    list = strndup(ex->input + 2, (size_t)(end - ex->input) - 3);
     if (!list)
         return out_of_memory();
     path = sh_procsub_create(ex->state, list, output);
@@ -688,7 +688,7 @@ static bool scan_procsub(struct expansion *ex, bool output)
         return fail("process substitution failed");
     ok = append(ex, path, strlen(path), QUOTED);
     free(path);
-    ex->input = close + 1;
+    ex->input = end;
     return ok;
 }
 
