@@ -120,6 +120,19 @@ if "$shell" -c 'cat <(echo x) <&10' >/dev/null 2>&1; then
     exit 1
 fi
 
+# A list waits for its own background children, and only for them.
+test "$("$shell" -c 'cat <(/bin/sh -c "sleep 0.2; echo in; exit 5" & wait $!; echo $?)')" = 'in
+5'
+test "$("$shell" -c 'cat <(cat <(/bin/sh -c "sleep 0.1; echo a" & wait; echo b); echo c)')" = 'a
+b
+c'
+test "$("$shell" -c '/bin/sh -c "exit 3" & p=$!
+cat <(wait $p 2>/dev/null; echo $?); wait $p; echo $?')" = '127
+3'
+test "$("$shell" -c '{ echo x > >(cat; /bin/sh -c "sleep 0.1; echo late" & wait; echo end); } | cat')" = 'x
+late
+end'
+
 # The scopes of the commands are paired, however deep the groups nest.
 open=''
 shut=''

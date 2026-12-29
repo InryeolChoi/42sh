@@ -1,4 +1,5 @@
 #include "procsub.h"
+#include "jobs.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -111,6 +112,7 @@ static void run_list(const struct sh_state *state, const char *list,
     int ends[2], bool output)
 {
     struct sh_state copy = *state;
+    struct sh_jobs jobs;
 
     /* The children of the shell are not the children of this one. */
     waiting_count = 0;
@@ -128,7 +130,9 @@ static void run_list(const struct sh_state *state, const char *list,
     close(ends[0]);
     close(ends[1]);
     reset_signals();
-    copy.jobs = NULL;
+    /* The list waits for its own children only. */
+    sh_jobs_init(&jobs, -1);
+    copy.jobs = &jobs;
     copy.interactive = false;
     copy.exec_in_place = false;
     copy.exit_requested = false;

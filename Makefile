@@ -40,8 +40,8 @@ $(BUILD_DIR)/test-jobs: tests/jobs.c $(BUILD_DIR)/jobs.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $^
 
 # The test includes src/expand.c to count and fail its allocations.
-$(BUILD_DIR)/test-expansion: tests/expansion.c src/expand.c include/expansion.h include/heredoc.h include/procsub.h include/shell.h $(BUILD_DIR)/vars.o $(BUILD_DIR)/lexer.o $(BUILD_DIR)/arithmetic.o $(BUILD_DIR)/procsub.o $(BUILD_DIR)/heredoc.o
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/expansion.c $(BUILD_DIR)/vars.o $(BUILD_DIR)/lexer.o $(BUILD_DIR)/arithmetic.o $(BUILD_DIR)/procsub.o $(BUILD_DIR)/heredoc.o
+$(BUILD_DIR)/test-expansion: tests/expansion.c src/expand.c include/expansion.h include/heredoc.h include/procsub.h include/shell.h $(BUILD_DIR)/vars.o $(BUILD_DIR)/lexer.o $(BUILD_DIR)/arithmetic.o $(BUILD_DIR)/procsub.o $(BUILD_DIR)/jobs.o $(BUILD_DIR)/heredoc.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/expansion.c $(BUILD_DIR)/vars.o $(BUILD_DIR)/lexer.o $(BUILD_DIR)/arithmetic.o $(BUILD_DIR)/procsub.o $(BUILD_DIR)/jobs.o $(BUILD_DIR)/heredoc.o
 
 $(BUILD_DIR)/test-arithmetic: tests/arithmetic.c include/arithmetic.h include/shell.h $(BUILD_DIR)/vars.o $(BUILD_DIR)/arithmetic.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/arithmetic.c $(BUILD_DIR)/vars.o $(BUILD_DIR)/arithmetic.o

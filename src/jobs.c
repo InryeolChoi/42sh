@@ -21,6 +21,10 @@ static const int job_signals[SH_JOBS_SIGNALS] = {
 /* The signal that told a waiting shell to stop, or zero. */
 static volatile sig_atomic_t wait_signal;
 
+/* What SIGCHLD did before the watch: it may collect children of its own. Only
+   changed while the signal is blocked. */
+static void (*child_action)(int);
+
 static void set_signal(int signal, void (*handler)(int))
 {
     struct sigaction action = {.sa_handler = handler};
@@ -446,6 +450,8 @@ static void note_signal(int signal)
 {
     if (signal != SIGCHLD)
         wait_signal = signal;
+    else if (child_action != SIG_DFL && child_action != SIG_IGN)
+        child_action(signal);
 }
 
 void sh_jobs_watch_begin(const struct sh_jobs *jobs, struct sh_jobs_watch *watch)
@@ -465,6 +471,7 @@ void sh_jobs_watch_begin(const struct sh_jobs *jobs, struct sh_jobs_watch *watch
     sigprocmask(SIG_BLOCK, &held, &watch->mask);
     wait_signal = 0;
     sigaction(SIGCHLD, NULL, &watch->child);
+    child_action = watch->child.sa_handler;
     set_signal(SIGCHLD, note_signal);
     if (sigismember(&held, SIGINT))
         set_signal(SIGINT, note_signal);

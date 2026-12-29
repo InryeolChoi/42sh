@@ -14,16 +14,21 @@ def restrict_fds():
 
 
 def children(pid):
-    """The states of the children of a process, as ps reports them."""
+    """The state and name of each child of a process, as ps reports them.
+
+    -A lists every process. Without it ps selects those of its own terminal,
+    of which there may be none, as in CI.
+    """
     listing = subprocess.run(
-        ["ps", "-o", "ppid=,stat="], capture_output=True, text=True, check=True
+        ["ps", "-A", "-o", "ppid=", "-o", "stat=", "-o", "comm="],
+        capture_output=True, text=True, check=True,
     )
-    states = []
+    found = []
     for line in listing.stdout.splitlines():
-        fields = line.split()
-        if len(fields) == 2 and int(fields[0]) == pid:
-            states.append(fields[1])
-    return states
+        fields = line.split(None, 2)
+        if len(fields) >= 2 and int(fields[0]) == pid:
+            found.append((fields[1], fields[2] if len(fields) > 2 else ""))
+    return found
 
 
 command = "cat <(echo x) > /dev/null; " * 1000 + 'printf "%s" done'
@@ -51,17 +56,35 @@ result = subprocess.run(
 assert result.stdout == b"done", result.stdout
 assert not result.stderr, result.stderr
 
-# A substitution that outlives its command leaves no zombie behind.
-shell = subprocess.Popen(
-    [sys.argv[1], "-c", "cat <(echo x) > /dev/null; sleep 2"],
-    env={**os.environ, "LC_ALL": "C"},
-    stdout=subprocess.DEVNULL,
-    stderr=subprocess.DEVNULL,
-)
-try:
-    time.sleep(1)
-    states = children(shell.pid)
-    assert not [state for state in states if state.startswith("Z")], states
-finally:
-    shell.wait(timeout=30)
-assert shell.returncode == 0, shell.returncode
+# A substitution that outlives its command leaves no zombie behind, whether the
+# shell then runs a command, waits, or reads its input.
+for script, sleeps_in in (
+    ("true <(sleep 0.3); sleep 3; true", "command"),
+    ("true <(sleep 0.3); sleep 3 & wait; true", "wait"),
+    ("true <(sleep 0.3)\nsleep 3 &\n", "input"),
+):
+    shell = subprocess.Popen(
+        [sys.argv[1]] + ([] if sleeps_in == "input" else ["-c", script]),
+        env={**os.environ, "LC_ALL": "C"},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        if sleeps_in == "input":
+            shell.stdin.write(script.encode())
+            shell.stdin.flush()
+        # While the substitution runs there must be two children, or this test
+        # would not notice a zombie either.
+        deadline = time.monotonic() + 5
+        seen = 0
+        while seen < 2 and time.monotonic() < deadline:
+            seen = max(seen, len(children(shell.pid)))
+        assert seen == 2, (sleeps_in, seen)
+        time.sleep(0.8)
+        left = children(shell.pid)
+        assert len(left) == 1 and not left[0][0].startswith("Z"), (sleeps_in, left)
+    finally:
+        shell.stdin.close()
+        shell.wait(timeout=30)
+    assert shell.returncode == 0, (sleeps_in, shell.returncode)
