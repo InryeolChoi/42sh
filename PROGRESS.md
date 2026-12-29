@@ -1,6 +1,6 @@
 # Progress
 
-This ledger tracks coverage by requirement row, as of `main` at `c31eecf`. A merged PR or a closed Issue does not by itself complete a subject category: the final acceptance audit in Issue #9 has not finished on the integrated revision, and the POSIX conformance audit in #17 is open.
+This ledger tracks coverage by requirement row, as of `main` at `7a3d22a`. A merged PR or a closed Issue does not by itself complete a subject category: the final acceptance audit in Issue #9 is being rerun on the integrated revision and has not finished, and the POSIX conformance audit in #17 is open.
 
 Status key:
 - **Merged**: the work is on `main`.
@@ -8,21 +8,21 @@ Status key:
 
 | Part | Row | Status |
 | --- | --- | --- |
-| Mandatory | M01 (executable, Makefile, no crashes or leaks) | Merged; defect found by #9 fixed in #79 (#76, #77, #78); #9 to be rerun |
-| Mandatory | M02 (prompt, PATH, full line editing) | Merged; defect found by #9 fixed in #79 (#78); #9 to be rerun |
+| Mandatory | M01 (executable, Makefile, no crashes or leaks) | Merged; defect found by #9 fixed in #79 (#76, #77, #78); #9 rerun in progress |
+| Mandatory | M02 (prompt, PATH, full line editing) | Merged; defect found by #9 fixed in #79 (#78); #9 rerun in progress |
 | Mandatory | M03–M07, M09 | Merged; final audit pending (#9) |
-| Mandatory | M08 (jobs, fg, bg, &) | Merged; defects found by #9 fixed in #81 (#80) and #79 (#76); #9 to be rerun |
+| Mandatory | M08 (jobs, fg, bg, &) | Merged; defects found by #9 fixed in #81 (#80) and #79 (#76); #9 rerun in progress. A stopped job inside a loop aborts the whole line (#88) |
 | Modular | D01–D13 | Merged; final audit pending (#9) |
 | Bonus | B01 (scripts) | Merged (#44); final audit pending (#9) |
 | Bonus | B02 (argument completion) | Merged (#49); final audit pending (#9) |
-| Bonus | B03 (full POSIX compliance) | Partly checked, not yet confirmed by #9. Round 5 merged in #85. Open: #17. Remaining gaps: #74, and a Ctrl-C loop issue (#86, fix in progress) |
+| Bonus | B03 (full POSIX compliance) | Partly checked, not yet confirmed by #9. Round 5 merged in #85. Open: #17. Remaining gaps: #74, #86 (Ctrl-C loss in a fast loop; partly fixed by #87, still open), #88 |
 
 Not yet confirmed by #9: Linux interactive behaviour and the Linux leak check. No row is marked complete.
 
 ## Issues
 
-- Open: #9 (mandatory acceptance and resource checks; final audit not finished), #17 (POSIX conformance and final quality audit), #74 (an interactive pipeline group stops after a failed `.`), #86 (the first Ctrl-C often fails to stop a fast loop; fix in progress).
-- Closed on GitHub since the previous update: #76, #77, #78, #80, #82, #83, #84. Earlier: #40, #41, #66, #70.
+- Open: #9 (mandatory acceptance and resource checks; final audit rerun in progress), #17 (POSIX conformance and final quality audit), #74 (an interactive pipeline group stops after a failed `.`), #86 (the first Ctrl-C often fails to stop a fast loop; partly fixed by #87, still open), #88 (a stopped job inside a loop aborts the whole line).
+- Closed on GitHub since the previous update: none beyond the earlier list. Earlier: #76, #77, #78, #80, #82, #83, #84, #40, #41, #66, #70.
 
 ## Open pull requests
 
@@ -30,6 +30,7 @@ None.
 
 ## Recent merges
 
+- #87: a loop stops when any pipeline stage is interrupted (partly addresses #86).
 - #85: `<`, `>`, `-nt`, `-ot` and `-ef` in `test`; WINCH accepted by `kill` and `trap`; early signals delivered to a job that has just started.
 - #81: POSIX process IDs for `jobs`, `fg`, `bg` and `wait` (#80); finished jobs kept after `jobs -p`; `$!` set when `bg` resumes a job.
 - #79: background jobs read the terminal and keep changed terminal settings (#76, #77); the terminal is restored when a signal ends the shell at the prompt (#78).
@@ -59,6 +60,6 @@ None.
 
 ## Next
 
-1. Merge the fix for #86 after independent QA and CI on the exact head.
-2. Rerun the final acceptance audit (#9) on the integrated `main`, including the Linux interactive and Linux leak checks that are not yet confirmed. Only then mark rows complete.
+1. Finish the #9 rerun on the integrated `main`, including the Linux interactive and Linux leak checks that are not yet confirmed. Only then mark rows complete.
+2. Fix #86 (remaining Ctrl-C loss) and #88 after independent QA and CI on the exact head.
 3. POSIX conformance and quality audit (#17), including triage of #74.
