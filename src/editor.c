@@ -74,17 +74,19 @@ struct child_watch {
 };
 
 /*
- * Only while waiting for input is SIGCHLD handled, and then only delivered
- * within pselect, so that none is missed just before the shell goes to sleep.
+ * Only while waiting for input is SIGCHLD handled. It and SIGINT are then only
+ * delivered within pselect, so that neither is missed just before the shell goes
+ * to sleep.
  */
 static void watch_children(struct child_watch *saved)
 {
     struct sigaction action = {.sa_handler = note_child, .sa_flags = SA_RESTART};
-    sigset_t child;
+    sigset_t blocked;
 
-    sigemptyset(&child);
-    sigaddset(&child, SIGCHLD);
-    sigprocmask(SIG_BLOCK, &child, &saved->mask);
+    sigemptyset(&blocked);
+    sigaddset(&blocked, SIGCHLD);
+    sigaddset(&blocked, SIGINT);
+    sigprocmask(SIG_BLOCK, &blocked, &saved->mask);
     sigemptyset(&action.sa_mask);
     sigaction(SIGCHLD, &action, &saved->action);
     /* A child may have ended before this. */
@@ -104,6 +106,7 @@ static int wait_for_input(const struct child_watch *saved)
     fd_set input;
 
     sigdelset(&mask, SIGCHLD);
+    sigdelset(&mask, SIGINT);
     FD_ZERO(&input);
     FD_SET(STDIN_FILENO, &input);
     return pselect(STDIN_FILENO + 1, &input, NULL, NULL, NULL, &mask);

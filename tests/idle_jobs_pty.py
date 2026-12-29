@@ -129,6 +129,20 @@ try:
         await_reaped(job, "after an interrupt")
     assert b"status=130\r\n" in run(b"printf 'status=%s\\n' ${?}")
 
+    # Nor is one lost that arrives while the shell is reaping.
+    jobs = [start(b"/bin/sleep 60 &")[0] for _ in range(20)]
+    for delay in range(200):
+        os.kill(shell, signal.SIGCHLD)
+        resume = time.perf_counter() + delay % 50 * 1e-6
+        while time.perf_counter() < resume:
+            pass
+        os.kill(shell, signal.SIGINT)
+        read_until(PROMPT)
+    for job in jobs:
+        os.kill(job, signal.SIGTERM)
+        await_reaped(job, "terminated job")
+    run(b"")
+
     # A foreground job keeps its status and the terminal meanwhile.
     job, _ = start(b"/bin/sleep 0.1 &")
     os.write(tty, b"/bin/sh -c 'echo rea\"\"dy; read line; sleep 0.3;"
