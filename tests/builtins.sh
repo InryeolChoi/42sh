@@ -182,3 +182,9 @@ test "$("$shell" -c 'ulimit -a' | grep -c '(')" -ge 6
 # A shell started in a directory that was removed still runs its command or script.
 test "$(mkdir "$work/gone" && cd "$work/gone" && rmdir "$work/gone" && "$shell" -c 'echo ran')" = ran
 test "$(mkdir "$work/gone2" && cd "$work/gone2" && rmdir "$work/gone2" && echo 'echo ran-stdin' | "$shell")" = ran-stdin
+# A write that fails in umask, times or ulimit does not spoil the redirections after it.
+for builtin in umask times 'ulimit -n'; do
+    rm -f "$work/after"
+    "$shell" -c "trap '' PIPE; { sleep 0.2; $builtin; echo one >'$work/after'; } | true" >/dev/null 2>&1 || true
+    test -f "$work/after"
+done

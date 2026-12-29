@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
@@ -17,6 +18,19 @@ static int diagnostic(const char *name, const char *message)
 {
     fprintf(stderr, "42sh: %s: %s\n", name, message);
     return 1;
+}
+
+/* Output goes straight to the descriptor, not through stdio, so that a failed
+   write does not stay in a buffer and spoil later redirections. */
+static bool emit(const char *format, ...)
+{
+    va_list args;
+    int written;
+
+    va_start(args, format);
+    written = vdprintf(STDOUT_FILENO, format, args);
+    va_end(args);
+    return written >= 0;
 }
 
 static mode_t class_shift(char who)
@@ -128,11 +142,11 @@ static const char *class_letters(mode_t allowed, mode_t shift)
     return names[(allowed >> shift) & 7];
 }
 
-static void print_symbolic(mode_t mask)
+static bool print_symbolic(mode_t mask)
 {
     mode_t allowed = ~mask & 0777;
 
-    printf("u=%s,g=%s,o=%s\n", class_letters(allowed, 6),
+    return emit("u=%s,g=%s,o=%s\n", class_letters(allowed, 6),
         class_letters(allowed, 3), class_letters(allowed, 0));
 }
 
@@ -165,10 +179,8 @@ int sh_umask_builtin(char *const argv[])
     umask(mask);
     if (!argv[i]) {
         if (symbolic_output)
-            print_symbolic(mask);
-        else
-            printf("%04o\n", (unsigned)mask);
-        return fflush(stdout) == 0 ? 0 : 1;
+            return print_symbolic(mask) ? 0 : 1;
+        return emit("%04o\n", (unsigned)mask) ? 0 : 1;
     }
     if (octal_mask(argv[i], &mask) || symbolic_mask(argv[i], &mask)) {
         umask(mask);
@@ -207,12 +219,11 @@ static const struct limit_info *find_limit(char option)
     return NULL;
 }
 
-static void print_value(rlim_t value, unsigned long scale)
+static bool print_value(rlim_t value, unsigned long scale)
 {
     if (value == RLIM_INFINITY)
-        printf("unlimited\n");
-    else
-        printf("%llu\n", (unsigned long long)(value / scale));
+        return emit("unlimited\n");
+    return emit("%llu\n", (unsigned long long)(value / scale));
 }
 
 static bool parse_limit(const char *text, rlim_t scale, rlim_t *value)
@@ -279,19 +290,20 @@ int sh_ulimit_builtin(char *const argv[])
         for (size_t k = 0; k < sizeof(limits) / sizeof(limits[0]); k++) {
             if (getrlimit(limits[k].resource, &current) != 0)
                 return diagnostic("ulimit", strerror(errno));
-            if (*limits[k].unit)
-                printf("%-27s (%s, -%c) ", limits[k].name, limits[k].unit, limits[k].option);
-            else
-                printf("%-27s (-%c) ", limits[k].name, limits[k].option);
-            print_value(hard ? current.rlim_max : current.rlim_cur, limits[k].scale);
+            bool ok = *limits[k].unit
+                ? emit("%-27s (%s, -%c) ", limits[k].name, limits[k].unit, limits[k].option)
+                : emit("%-27s (-%c) ", limits[k].name, limits[k].option);
+
+            if (!ok || !print_value(hard ? current.rlim_max : current.rlim_cur,
+                    limits[k].scale))
+                return 1;
         }
-        return fflush(stdout) == 0 ? 0 : 1;
+        return 0;
     }
     if (getrlimit(selected->resource, &current) != 0)
         return diagnostic("ulimit", strerror(errno));
     if (!argv[i]) {
-        print_value(hard ? current.rlim_max : current.rlim_cur, selected->scale);
-        return fflush(stdout) == 0 ? 0 : 1;
+        return print_value(hard ? current.rlim_max : current.rlim_cur, selected->scale) ? 0 : 1;
     }
     if (!parse_limit(argv[i], selected->scale, &value))
         return diagnostic("ulimit", "invalid limit");
@@ -328,9 +340,12 @@ int sh_times_builtin(char *const argv[])
             double seconds = values[line * 2 + column];
             long minutes = (long)(seconds / 60);
 
-            printf("%s%ldm%.3fs", column ? " " : "", minutes, seconds - (double)minutes * 60);
+            if (!emit("%s%ldm%.3fs", column ? " " : "", minutes,
+                    seconds - (double)minutes * 60))
+                return 1;
         }
-        printf("\n");
+        if (!emit("\n"))
+            return 1;
     }
-    return fflush(stdout) == 0 ? 0 : 1;
+    return 0;
 }
