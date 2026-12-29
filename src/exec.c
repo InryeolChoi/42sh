@@ -171,9 +171,12 @@ static int run_external_command(const struct sh_state *state, struct sh_state *r
     job = sh_job_new(jobs, command ? command : argv[0], 1);
     free(command);
     if (job) {
-        pid = sh_jobs_fork(jobs, job, true);
+        sigset_t before;
+
+        pid = sh_jobs_fork(jobs, job, true, &before);
         if (pid == 0) {
             sh_trap_reset_in_child(redir_state);
+            sigprocmask(SIG_SETMASK, &before, NULL);
             _exit(execute_external(state, redir_state, argv, env, redirs, known, standard));
         }
         if (pid < 0) {
@@ -694,11 +697,14 @@ static int execute_subshell(struct sh_state *state, const struct sh_node *node)
     job = sh_job_new(jobs, command ? command : "subshell", 1);
     free(command);
     if (job) {
-        pid = sh_jobs_fork(jobs, job, true);
+        sigset_t before;
+
+        pid = sh_jobs_fork(jobs, job, true, &before);
         if (pid == 0) {
             struct sh_jobs local;
 
             sh_trap_reset_in_child(state);
+            sigprocmask(SIG_SETMASK, &before, NULL);
             sh_redir_close_saved_in_child();
             sh_jobs_destroy(jobs);
             sh_jobs_init(&local, -1);

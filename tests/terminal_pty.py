@@ -1,5 +1,6 @@
 import os
 import pty
+import re
 import select
 import signal
 import sys
@@ -12,6 +13,7 @@ pid, tty = pty.fork()
 if pid == 0:
     os.environ.update(TERM="dumb", INPUTRC="/dev/null", HISTFILE="", LC_ALL="C", PS1="42sh$ ")
     signal.signal(signal.SIGINT, signal.SIG_DFL)
+    signal.signal(signal.SIGQUIT, signal.SIG_DFL)
     os.execv(command[0], command)
 
 pending = b""
@@ -123,6 +125,25 @@ def reported_and_foreground_jobs_are_forgotten():
     assert b"exit 6" not in run(b"jobs")
 
 
+def signals_reach_jobs_that_just_started():
+    for name, status in ((b"TERM", b"143"), (b"INT", b"130"), (b"QUIT", b"131")):
+        for job in (b"(sleep .2)", b"/bin/sleep .2", b"sleep .2 | sleep .2"):
+            ended = run(job + b" & kill -s " + name + b" %%; wait $!; echo status=$?")
+            assert b"status=" + status in ended, ended
+    stopped = run(b"(sleep .2) & kill -s TSTP %%; wait $!; echo status=$?")
+    assert re.search(rb"status=1[0-9][0-9]", stopped), stopped
+    run(b"kill -KILL %%; wait")
+    ignored = run(b"trap '' TERM; (sleep .2; exit 4) & kill $!; wait $!; echo status=$?")
+    run(b"trap - TERM")
+    assert b"status=4" in ignored, ignored
+    run(b"set +m")
+    ignored = run(b"(sleep .2; exit 5) & kill -s INT $!; wait $!; echo status=$?")
+    assert b"status=5" in ignored, ignored
+    ended = run(b"(sleep .2; exit 5) & kill $!; wait $!; echo status=$?")
+    assert b"status=143" in ended, ended
+    run(b"set -m")
+
+
 try:
     read_until(PROMPT)
     background_readers_stop()
@@ -131,6 +152,7 @@ try:
     listing_process_ids_keeps_finished_jobs()
     resuming_in_background_updates_last_process_id()
     reported_and_foreground_jobs_are_forgotten()
+    signals_reach_jobs_that_just_started()
     os.write(tty, b"exit\r")
     deadline = time.monotonic() + 10
     while os.waitpid(pid, os.WNOHANG)[0] == 0:

@@ -107,13 +107,15 @@ static pid_t start_stage(struct sh_state *state, struct sh_jobs *jobs, struct sh
                         bool foreground)
 {
     bool null_input = !foreground && !jobs->control;
-    pid_t pid = sh_jobs_fork(jobs, job, foreground);
+    sigset_t before;
+    pid_t pid = sh_jobs_fork(jobs, job, foreground, &before);
     struct sh_jobs own;
     int status;
 
     if (pid != 0)
         return pid;
     sh_trap_reset_in_child(state);
+    sigprocmask(SIG_SETMASK, &before, NULL);
     sh_redir_close_saved_in_child();
     if (foreground && stage->kind == SH_COMMAND) {
         sh_jobs_inherit(&own, jobs, job);
