@@ -1,5 +1,6 @@
 #include "shell.h"
 #include "alias.h"
+#include "completion.h"
 #include "editor.h"
 #include "hash.h"
 #include "jobs.h"
@@ -39,6 +40,8 @@ int main(int argc, char **argv, char **envp)
         sigaction(SIGINT, &interrupt, NULL);
         sigaction(SIGQUIT, &quit, NULL);
         sh_history_init(&state);
+        sh_editor_init();
+        sh_completion_install(&state);
     }
     if (argc == 3) {
         sh_eval_text(&state, argv[2]);
