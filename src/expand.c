@@ -217,10 +217,11 @@ static bool read_parameter(struct expansion *ex, struct parameter *parameter)
         return true;
     }
     if (strcmp(parameter->name, "!") == 0) {
-        if (ex->state->last_pid > 0)
+        if (ex->state->last_pid > 0) {
             snprintf(parameter->status, sizeof parameter->status, "%ld",
                 (long)ex->state->last_pid);
-        parameter->value = parameter->status;
+            parameter->value = parameter->status;
+        }
         return true;
     }
     var = sh_var_find(ex->state, parameter->name);

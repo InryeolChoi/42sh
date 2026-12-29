@@ -470,22 +470,29 @@ static int wait_builtin(struct sh_state *state, char *const argv[])
         if (argv[i][0] == '%') {
             enum sh_job_lookup result = sh_jobs_find(state->jobs, argv[i], &job);
 
-            if (result != SH_JOB_FOUND)
+            if (result != SH_JOB_FOUND) {
+                diagnostic("wait", "no such job");
                 status = 127;
-            else {
+            } else {
                 status = sh_jobs_wait_job(state->jobs, job);
                 if (status < 0) {
                     sh_editor_take_interrupt();
+                    fputc('\n', stderr);
                     status = 130;
                 }
             }
         } else if (!parse_pid(argv[i], &pid)) {
-            status = 127;
+            diagnostic("wait", "invalid process id");
+            status = 1;
         } else {
+            errno = 0;
             status = sh_jobs_wait_pid(state->jobs, pid);
             if (status < 0) {
                 sh_editor_take_interrupt();
+                fputc('\n', stderr);
                 status = 130;
+            } else if (status == 127 && errno == ECHILD) {
+                diagnostic("wait", "not a child of this shell");
             }
         }
     }

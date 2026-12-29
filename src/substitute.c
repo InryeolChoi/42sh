@@ -1,4 +1,5 @@
 #include "shell.h"
+#include "jobs.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -39,6 +40,7 @@ static bool capture_append(struct captured *output, const char *text, size_t len
 static void evaluate_child(struct sh_state state, const char *source, const int pipefd[2])
 {
     struct sigaction standard = {.sa_handler = SIG_DFL};
+    struct sh_jobs jobs;
 
     close(pipefd[0]);
     if (pipefd[1] != STDOUT_FILENO) {
@@ -49,14 +51,17 @@ static void evaluate_child(struct sh_state state, const char *source, const int 
     sigemptyset(&standard.sa_mask);
     sigaction(SIGINT, &standard, NULL);
     sigaction(SIGQUIT, &standard, NULL);
-    state.jobs = NULL;
+    sh_jobs_init(&jobs, -1);
+    state.jobs = &jobs;
     state.interactive = false;
     state.exec_in_place = false;
     state.exit_requested = false;
+    state.last_pid = 0;
     if (!sh_eval_text(&state, source))
         state.last_status = 0;
     if (fflush(NULL) == EOF && state.last_status == 0)
         state.last_status = 1;
+    sh_jobs_destroy(&jobs);
     _exit(state.last_status);
 }
 

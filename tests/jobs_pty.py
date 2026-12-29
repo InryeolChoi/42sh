@@ -74,6 +74,27 @@ try:
     assert b"sleep 50 &" in listing and b"sleep 51 &" in listing, listing
     send(b"kill %4 %5\r")
     read_until(PROMPT)
+    send(b"{ sleep 5; echo y; } &\r")
+    listing = read_until(PROMPT)
+    assert b"{ sleep 5; echo y; } &" in listing, listing
+    send(b"jobs\r")
+    listing = read_until(PROMPT)
+    assert b"{ sleep 5; echo y; } &" in listing, listing
+    send(b"kill %6\r")
+    read_until(PROMPT)
+    send(b"sleep 60 &\r")
+    read_until(PROMPT)
+    send(b"wait\r")
+    time.sleep(0.15)
+    send(b"\x03")
+    interrupted = read_until(PROMPT)
+    assert b"\r\n" in interrupted, interrupted
+    send(b"kill %7\r")
+    read_until(PROMPT)
+    send(b"sleep 80 & sleep 81 &\r")
+    read_until(PROMPT)
+    send(b"kill %8 %9\r")
+    read_until(PROMPT)
     send(b"exit 0\r")
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:

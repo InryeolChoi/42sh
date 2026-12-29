@@ -27,12 +27,36 @@ out=$("$shell" -c 'sleep 30 & pid=$!; kill "$pid"; wait "$pid"') || status=$?
 test "$status" -eq 143
 status=0
 out=$("$shell" -c 'sleep 0 & pid=$!; wait "$pid"; wait "$pid"') || status=$?
-test "$status" -eq 127
+test "$status" -eq 0
 status=0
 out=$("$shell" -c 'sleep 0 & wait; printf "status=%s\\n" "$?"') || status=$?
 test "$status" -eq 0
 test "$out" = 'status=0'
 test "$("$shell" -c 'type wait')" = 'wait is a shell builtin'
+test "$("$shell" -c 'echo "[$!]"')" = '[]'
+test "$("$shell" -c 'printf "%s" "${!:-x}"')" = x
+out=$("$shell" -c '( /bin/sh -c "sleep 0.3; echo in" & wait; echo out )')
+test "$out" = 'in
+out'
+out=$("$shell" -c '( /bin/sh -c "exit 4" & wait $!; echo $? )')
+test "$out" = 4
+out=$("$shell" -c 'x=$(/bin/sh -c "sleep 0.2; exit 5" & wait $!; echo $?); echo $x')
+test "$out" = 5
+out=$("$shell" -c 'sleep 0 & p=$!; wait "$p"; echo $?; wait "$p"; echo $?')
+test "$out" = '0
+0'
+status=0
+"$shell" -c 'wait 1' >"$work/wait-out" 2>"$work/wait-error" || status=$?
+test "$status" -eq 127
+test -s "$work/wait-error"
+status=0
+"$shell" -c 'wait abc' >"$work/wait-out" 2>"$work/wait-error" || status=$?
+test "$status" -eq 1
+test -s "$work/wait-error"
+status=0
+"$shell" -c 'wait %9' >"$work/wait-out" 2>"$work/wait-error" || status=$?
+test "$status" -eq 127
+test -s "$work/wait-error"
 out=$("$shell" -c 'X=internal; export X; /bin/sh -c '\''printf "%s" "$X"'\''; unset X; printf "[%s]" "${X}"')
 test "$out" = 'internal[]'
 test "$("$shell" -c 'cd /; /bin/pwd')" = /

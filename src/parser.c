@@ -204,6 +204,8 @@ static enum sh_parse_result parse_group(struct parser *ps, struct sh_node **out,
     struct sh_node *node;
     struct sh_redir **tail;
     enum sh_parse_result result;
+    size_t opening = ps->items[ps->pos].begin;
+    size_t closing;
     int unused;
 
     if (ps->nesting >= 128)
@@ -221,6 +223,7 @@ static enum sh_parse_result parse_group(struct parser *ps, struct sh_node **out,
         sh_node_free(body);
         return result;
     }
+    closing = ps->items[ps->pos].end;
     ps->pos++;
     node = parse_join(group, body, NULL);
     if (!node)
@@ -229,6 +232,10 @@ static enum sh_parse_result parse_group(struct parser *ps, struct sh_node **out,
     while (result == SH_PARSE_OK && (parse_is_redir(parse_kind(ps, ps->pos))
         || parse_io_number(ps, ps->pos, &unused)))
         result = parse_redir(ps, &tail);
+    node->begin = opening;
+    node->end = closing;
+    if (result == SH_PARSE_OK && ps->pos > 0)
+        node->end = ps->items[ps->pos - 1].end;
     if (result != SH_PARSE_OK) {
         sh_node_free(node);
         return result;

@@ -134,6 +134,8 @@ int sh_run_pipeline(struct sh_state *state, const struct sh_node *node, bool for
     command = sh_command_text(state);
     job = sh_job_new(jobs, command ? command : "pipeline", count);
     free(command);
+    if (!foreground && job)
+        sh_job_remember_status(job);
     if (!job) {
         free(items);
         return 1;

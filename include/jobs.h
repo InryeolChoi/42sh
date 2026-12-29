@@ -55,6 +55,7 @@ struct sh_job {
     struct termios modes; /* Terminal modes of the job when it stopped. */
     unsigned long recency;
     char *command;
+    bool remember_status; /* Keep this job's last process status. */
     size_t capacity;
     size_t count;
     struct sh_process processes[];
@@ -66,12 +67,12 @@ struct sh_completed {
     struct sh_completed *next;
     pid_t pid;
     int status;
-    bool collected;
 };
 
 struct sh_jobs {
     struct sh_job *first; /* Ascending id. */
-    struct sh_completed *completed; /* Finished statuses not yet collected. */
+    struct sh_completed *completed; /* Finished background statuses, newest first. */
+    size_t completed_count;
     unsigned long recency;
     bool control;
     bool child;
@@ -104,6 +105,9 @@ void sh_jobs_destroy(struct sh_jobs *jobs);
 /* Create a job able to hold capacity processes. Null when out of memory. */
 struct sh_job *sh_job_new(struct sh_jobs *jobs, const char *command,
     size_t capacity);
+
+/* Mark the job whose final process status is retained for wait. */
+void sh_job_remember_status(struct sh_job *job);
 
 /* Parent side of fork. False only if capacity is exceeded. */
 bool sh_job_add(struct sh_job *job, pid_t pid);
@@ -177,7 +181,7 @@ int sh_jobs_wait_job(struct sh_jobs *jobs, struct sh_job *job);
 /* Wait for all running jobs. Stopped jobs are left alone. Returns zero. */
 int sh_jobs_wait_all(struct sh_jobs *jobs);
 
-/* Take a finished status once. False when it is unknown or already taken. */
+/* Find a retained finished status. False when it is unknown. */
 bool sh_jobs_take_completed(struct sh_jobs *jobs, pid_t pid, int *status);
 
 #endif
