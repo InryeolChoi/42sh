@@ -5,6 +5,7 @@
 #include "hash.h"
 #include "position.h"
 
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -38,40 +39,47 @@ static bool print_command_kind(const char *name, const char *kind, bool brief)
     return dprintf(STDOUT_FILENO, "%s is %s\n", name, kind) >= 0;
 }
 
-static bool describe_command(const struct sh_state *state, const char *name, bool brief,
+static int outcome(bool written)
+{
+    if (written)
+        return 0;
+    return errno ? errno : EIO;
+}
+
+static int describe_command(const struct sh_state *state, const char *name, bool brief,
     bool standard)
 {
     const char *alias = sh_alias_find(name);
     const char *hashed = NULL;
     char *path;
-    bool ok;
+    bool written;
 
     if (!brief && !standard)
         hashed = sh_hash_remembered_path(state, name);
     if (alias && brief)
-        return print_alias(name, alias);
+        return outcome(print_alias(name, alias));
     if (alias)
-        return dprintf(STDOUT_FILENO, "%s is aliased to `%s'\n", name, alias) >= 0;
+        return outcome(dprintf(STDOUT_FILENO, "%s is aliased to `%s'\n", name, alias) >= 0);
     if (sh_is_reserved_word(name))
-        return print_command_kind(name, "a shell keyword", brief);
+        return outcome(print_command_kind(name, "a shell keyword", brief));
     if (sh_function_find(name))
-        return print_command_kind(name, "a function", brief);
+        return outcome(print_command_kind(name, "a function", brief));
     if (sh_is_builtin(name))
-        return print_command_kind(name, "a shell builtin", brief);
+        return outcome(print_command_kind(name, "a shell builtin", brief));
     if (hashed)
-        return dprintf(STDOUT_FILENO, "%s is hashed (%s)\n", name, hashed) >= 0;
+        return outcome(dprintf(STDOUT_FILENO, "%s is hashed (%s)\n", name, hashed) >= 0);
     if (standard)
         path = sh_standard_path_find(name);
     else
         path = sh_path_find(state, name);
     if (!path)
-        return false;
+        return ENOENT;
     if (brief)
-        ok = dprintf(STDOUT_FILENO, "%s\n", path) >= 0;
+        written = dprintf(STDOUT_FILENO, "%s\n", path) >= 0;
     else
-        ok = print_command_kind(name, path, false);
+        written = print_command_kind(name, path, false);
     free(path);
-    return ok;
+    return outcome(written);
 }
 
 int sh_type_builtin(const struct sh_state *state, char *const argv[])
@@ -79,8 +87,13 @@ int sh_type_builtin(const struct sh_state *state, char *const argv[])
     int status = 0;
 
     for (size_t i = sh_first_operand(argv); argv[i]; i++) {
-        if (!describe_command(state, argv[i], false, false)) {
+        int error = describe_command(state, argv[i], false, false);
+
+        if (error == ENOENT) {
             fprintf(stderr, "42sh: type: %s: not found\n", argv[i]);
+            status = 1;
+        } else if (error) {
+            fprintf(stderr, "42sh: type: write error: %s\n", strerror(error));
             status = 1;
         }
     }
@@ -138,10 +151,14 @@ int sh_command_builtin(const struct sh_state *state, char *const argv[])
         return 2;
     }
     for (size_t i = options.end; argv[i]; i++) {
-        if (describe_command(state, argv[i], !options.verbose, options.standard))
+        int error = describe_command(state, argv[i], !options.verbose, options.standard);
+
+        if (error == 0)
             continue;
-        if (options.verbose)
+        if (error == ENOENT && options.verbose)
             fprintf(stderr, "42sh: command: %s: not found\n", argv[i]);
+        else if (error != ENOENT)
+            fprintf(stderr, "42sh: command: write error: %s\n", strerror(error));
         status = 1;
     }
     return status;
