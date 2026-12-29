@@ -236,8 +236,8 @@ static void test_bad_files(void)
     if (pid == 0) {
         fd = open(file, O_RDWR);
         fcntl(fd, F_SETLK, &lock);
-        write(ends[1], &byte, 1);
-        pause();
+        if (write(ends[1], &byte, 1) == 1)
+            pause();
         _exit(0);
     }
     check(read(ends[0], &byte, 1) == 1, "locked", "");
