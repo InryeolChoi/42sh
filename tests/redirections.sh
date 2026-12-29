@@ -34,3 +34,52 @@ joined
 E\
 OF
 ')" = joined
+
+compare_bash() {
+    command=$1
+    printf '%s' "$command" > "$tmp/command"
+    bash --posix -c "$command" > "$tmp/bash.out"
+    "$shell" -c "$command" > "$tmp/shell.out"
+    cmp "$tmp/bash.out" "$tmp/shell.out"
+}
+
+tab=$(printf '\t')
+compare_bash "cat <<-E
+${tab}${tab}stripped
+  spaces stay
+${tab}E"
+
+# Tabs introduced by expansion are not stripped.
+compare_bash "value=\"\$(printf '\\tvalue')\"
+cat <<-E
+\$value
+E"
+
+# Quoted delimiters still select tab stripping, but suppress expansion.
+compare_bash "cat <<-'E'
+\$value
+E"
+
+# An explicit descriptor and mixed here-document operators are supported.
+compare_bash "cat 3<<-E 0<&3
+${tab}descriptor
+E
+cat <<B
+${tab}ordinary
+B"
+
+# Backslash-newline continues an unquoted body after tabs are stripped.
+compare_bash "cat <<-E
+${tab}one\\
+${tab}two
+E"
+
+# With a space, the hyphen is part of the delimiter word.
+compare_bash "cat << -E
+ordinary
+-E"
+
+# The delimiter may be the final line without a newline.
+compare_bash "cat <<-E
+${tab}no final newline
+E"

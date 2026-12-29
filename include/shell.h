@@ -8,7 +8,8 @@
 
 enum sh_token_kind {
     SH_WORD, SH_NEWLINE, SH_SEMI, SH_AMP, SH_AND, SH_OR, SH_PIPE,
-    SH_IN, SH_OUT, SH_APPEND, SH_HEREDOC, SH_DUP_IN, SH_DUP_OUT, SH_END, SH_OPEN, SH_CLOSE
+    SH_IN, SH_OUT, SH_APPEND, SH_HEREDOC, SH_HEREDOC_STRIP, SH_DUP_IN,
+    SH_DUP_OUT, SH_END, SH_OPEN, SH_CLOSE
 };
 
 struct sh_token {
@@ -31,6 +32,7 @@ struct sh_redir {
     char *word;
     char *heredoc;
     bool heredoc_expand;
+    bool heredoc_strip;
     struct sh_redir *next;
 };
 

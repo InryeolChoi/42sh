@@ -392,6 +392,11 @@ static void test_read_only(void)
     string(sh_expand_word(&state, "~/f"), "/home/me/f", "word tilde");
     string(sh_expand_word(&state, "${u:-a  b}${x:=c}"), "a  bvalue", "forms");
     string(sh_expand_word(&state, "${u:=c}"), NULL, "read-only assignment");
+    string(sh_expand_word(&state, "$((x++))"), NULL, "read-only arithmetic");
+    string(sh_expand_word(&state, "$((x = 1))"), NULL, "read-only assignment");
+    string(sh_expand_word(&state, "$((x+1))"), "1", "read-only arithmetic value");
+    check(strcmp(sh_var_find(&state, "x")->value, "value") == 0,
+        "read-only arithmetic state", "x");
     string(sh_expand_word(&state, "${u:?}"), NULL, "error");
     string(sh_expand_word(&state, "'a"), NULL, "quote");
     check(!sh_var_find(&state, "u"), "read-only state", "u");
@@ -422,7 +427,7 @@ static void test_substitution(void)
     fields("\"${u:-`0a b`}\"", "[a b]");
     fields("${path%$(0.gz)}", "[/usr/local/lib.tar]");
     fields("${u:=$(0a}b)}$u", "[a}ba}b]");
-    fields("$((1+2))", "[$((1+2))]");
+    fields("$((1+2))", "[3]");
     fields("\\$(0a)", "[$(0a)]");
     fields("a:~$(0a)", "[a:~a]");
     fields("$(0", "!");
@@ -445,6 +450,25 @@ static void test_substitution(void)
     check(sh_expand_fields(&state, "$(4)", &result, &status) && !result.count
         && status == 4, "status of fields", "$(4)");
     sh_fields_destroy(&result);
+}
+
+static void test_arithmetic(void)
+{
+    reset();
+    fields("$((1+2))", "[3]");
+    fields("\"$((1+2))\"", "[3]");
+    fields("$(( 3 * 4 ))", "[12]");
+    fields("${u:-$((1+1))}", "[2]");
+    fields("$((x+1))", "[1]");
+    fields("$(( 08 + 1 ))", "!");
+    fields("$((1+2", "!");
+    fields("$((1/0))", "!");
+    fields("\\$((1+2))", "[$((1+2))]");
+    fields("'$((1+2))'", "[$((1+2))]");
+    /* A change of a variable is kept in the shell. */
+    fields("$((c++))", "[0]");
+    check(sh_var_find(&state, "c") && strcmp(sh_var_find(&state, "c")->value,
+        "1") == 0, "change of a variable", "$((c++))");
 }
 
 static void test_vector(void)
@@ -547,6 +571,7 @@ int main(int argc, char **argv)
     test_pathnames();
     test_read_only();
     test_substitution();
+    test_arithmetic();
     test_vector();
     test_allocation_failures();
     sh_state_destroy(&state);
