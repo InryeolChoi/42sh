@@ -20,6 +20,7 @@ static volatile sig_atomic_t child_changed;
 static char *ready_line;
 static bool continuing;
 static bool ready;
+static bool terminal_is_gone;
 
 void sh_editor_interrupt(int signum)
 {
@@ -245,8 +246,10 @@ static int read_key(FILE *stream)
             return admit_interrupt() ? EOF : key;
         /* Ready but empty twice in a row: the terminal is gone. */
         if ((length < 0 && errno != EINTR && errno != EAGAIN)
-            || (length == 0 && empty))
+            || (length == 0 && empty)) {
+            terminal_is_gone = true;
             return EOF;
+        }
         empty = wait_for_input(watch) > 0 && length == 0;
     }
     return EOF;
@@ -327,6 +330,7 @@ ssize_t sh_editor_getline(char **line, size_t *capacity,
         return read_plain(line, capacity, prompt);
 
     ready = false;
+    terminal_is_gone = false;
     ready_line = NULL;
     continuing = purpose != SH_EDITOR_COMMAND;
     /* Tabs are part of the text, and "<<-" removes them. */
@@ -341,7 +345,7 @@ ssize_t sh_editor_getline(char **line, size_t *capacity,
     free(marked);
     watch_children(&saved);
     watch = &saved;
-    while (!interrupted && !ready) {
+    while (!interrupted && !ready && !terminal_is_gone) {
         if (child_changed) {
             child_changed = 0;
             notify_owner(&saved);

@@ -176,7 +176,7 @@ static int run_external(const struct sh_state *state, struct sh_state *redir_sta
     if (job) {
         pid = sh_jobs_fork(jobs, job, true);
         if (pid == 0) {
-            sh_trap_enter_child();
+            sh_trap_enter_child(redir_state);
             _exit(execute_external(state, redir_state, argv, env, redirs, known, standard));
         }
         if (pid < 0) {
@@ -222,6 +222,7 @@ static bool copy_state(struct sh_state *copy, const struct sh_state *state)
         .command_begin = state->command_begin,
         .command_end = state->command_end,
         .interactive = state->interactive,
+        .started_interactive = state->started_interactive,
         .reads_input = state->reads_input,
         .exec_in_place = state->exec_in_place,
         .pid = state->pid,
@@ -469,6 +470,11 @@ static int run_function(struct sh_state *state, char **argv, const struct sh_red
         sh_function_release(function);
         return redirection_failed(state, status);
     }
+    if (state->exec_in_place) {
+        state->interactive = false;
+        sh_redir_keep(saved);
+        saved = NULL;
+    }
     status = call_function(state, function, argv);
     sh_function_release(function);
     if (fflush(NULL) == EOF && status == 0)
@@ -649,8 +655,10 @@ static int execute_compound(struct sh_state *state, const struct sh_node *node)
 {
     struct sh_redir_saved *saved = NULL;
     struct sh_procsub_scope scope;
+    bool runs_in_own_process = state->runs_in_own_process;
     int status;
 
+    state->runs_in_own_process = false;
     /* The scope of the process substitutions of this command. */
     sh_procsub_scope_begin(&scope, node->redirs);
     status = fflush(NULL) == EOF ? 1 : sh_redir_begin(state, node->redirs, &saved);
@@ -658,6 +666,10 @@ static int execute_compound(struct sh_state *state, const struct sh_node *node)
         status = redirection_failed(state, status);
         sh_compound_failed(state);
     } else {
+        if (runs_in_own_process) {
+            sh_redir_keep(saved);
+            saved = NULL;
+        }
         status = sh_compound_run(state, node);
         if (fflush(NULL) == EOF)
             status = 1;
@@ -677,6 +689,8 @@ static int execute_subshell(struct sh_state *state, const struct sh_node *node)
     int status = 1;
     pid_t pid;
 
+    if (state->runs_in_own_process)
+        return execute_compound(state, node);
     if (fflush(NULL) == EOF)
         return 1;
     if (!jobs) {
@@ -691,11 +705,13 @@ static int execute_subshell(struct sh_state *state, const struct sh_node *node)
         if (pid == 0) {
             struct sh_jobs local;
 
-            sh_trap_enter_child();
+            sh_trap_enter_child(state);
+            sh_redir_enter_child();
             sh_jobs_destroy(jobs);
             sh_jobs_init(&local, -1);
             state->jobs = &local;
             state->interactive = false;
+            state->runs_in_own_process = true;
             _exit(sh_trap_finish(state, execute_compound(state, node)));
         }
         if (pid < 0) {
@@ -766,7 +782,7 @@ int sh_execute(struct sh_state *state, const struct sh_node *node)
     size_t capacity = 0;
 
     while (node && !state->exit_requested && state->jump == SH_JUMP_NONE
-        && (state->interactive || !sh_option_on(state, SH_NOEXEC))) {
+        && (state->started_interactive || !sh_option_on(state, SH_NOEXEC))) {
         if (control_node(node)) {
             if (used == capacity) {
                 size_t next = capacity ? capacity * 2 : 16;

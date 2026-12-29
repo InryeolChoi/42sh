@@ -1,6 +1,7 @@
 #include "pipeline.h"
 #include "jobs.h"
 #include "options.h"
+#include "redir.h"
 #include "trap.h"
 
 #include <errno.h>
@@ -85,6 +86,22 @@ static bool connect_input(int input, bool use_null)
     return true;
 }
 
+static bool is_compound(const struct sh_node *node)
+{
+    switch (node->kind) {
+    case SH_SUBSHELL:
+    case SH_GROUP:
+    case SH_IF:
+    case SH_WHILE:
+    case SH_UNTIL:
+    case SH_FOR:
+    case SH_CASE:
+        return true;
+    default:
+        return false;
+    }
+}
+
 static pid_t start_stage(struct sh_state *state, struct sh_jobs *jobs, struct sh_job *job,
                         const struct sh_node *stage, int input, const int ends[2],
                         bool foreground)
@@ -96,7 +113,8 @@ static pid_t start_stage(struct sh_state *state, struct sh_jobs *jobs, struct sh
 
     if (pid != 0)
         return pid;
-    sh_trap_enter_child();
+    sh_trap_enter_child(state);
+    sh_redir_enter_child();
     /* The stage waits for its own children only, but "jobs | cat" shows those of the shell. */
     if (foreground && stage->kind == SH_COMMAND) {
         sh_jobs_inherit(&own, jobs, job);
@@ -114,6 +132,9 @@ static pid_t start_stage(struct sh_state *state, struct sh_jobs *jobs, struct sh
     close_extra(ends[0]);
     close_extra(ends[1]);
     state->exec_in_place = stage->kind == SH_COMMAND;
+    state->runs_in_own_process = is_compound(stage);
+    if (stage->kind != SH_COMMAND)
+        state->interactive = false;
     status = sh_trap_finish(state, sh_execute(state, stage));
     if (fflush(NULL) == EOF && !status)
         status = 1;

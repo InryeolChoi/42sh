@@ -3,6 +3,7 @@
 #include "function.h"
 #include "jobs.h"
 #include "position.h"
+#include "redir.h"
 #include "trap.h"
 #include "quote.h"
 
@@ -133,7 +134,8 @@ static void run_list(const struct sh_state *state, const char *list,
     sigprocmask(SIG_SETMASK, before, NULL);
     if (state->interactive)
         signal(SIGTERM, SIG_DFL);
-    sh_trap_enter_child();
+    sh_trap_enter_child(&copy);
+    sh_redir_enter_child();
     /* The list waits for its own children only. */
     sh_jobs_inherit(&jobs, state->jobs, NULL);
     copy.jobs = &jobs;

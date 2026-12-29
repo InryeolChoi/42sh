@@ -68,12 +68,14 @@ int main(int argc, char **argv, char **envp)
         state.params.count++;
     state.interactive = start.interactive
         || (!text && isatty(STDIN_FILENO) && isatty(STDERR_FILENO));
+    state.started_interactive = state.interactive;
     if (!sh_init_pwd(&state) || !sh_startup_variables(&state)) {
         fputs("42sh: cannot initialize variables\n", stderr);
         sh_state_destroy(&state);
         free(script);
         return 1;
     }
+    sh_trap_set_shell(&state);
     sh_jobs_init(&jobs, state.interactive && isatty(STDIN_FILENO) ? STDIN_FILENO : -1);
     state.jobs = &jobs;
     jobs.notify_now = sh_option_on(&state, SH_NOTIFY);

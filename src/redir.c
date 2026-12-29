@@ -1,4 +1,5 @@
 #include "redir.h"
+#include "fatal_signal.h"
 #include "options.h"
 #include "expansion.h"
 #include "heredoc.h"
@@ -99,7 +100,9 @@ static int redir_file(const struct sh_state *state, const struct sh_redir *redir
     else if (redir->kind == SH_READ_WRITE)
         flags = O_RDWR | O_CREAT;
     do {
+        sh_fatal_signal_wait_begin();
         fd = new ? redir_open_new(path) : open(path, flags, 0666);
+        sh_fatal_signal_wait_end();
     } while (fd < 0 && errno == EINTR); /* Opening a FIFO can block. */
     if (fd < 0)
         return redir_error(path, strerror(errno));
@@ -447,4 +450,16 @@ int sh_redir_end(struct sh_redir_saved *saved)
         saved = next;
     }
     return result;
+}
+
+void sh_redir_restore_all(void)
+{
+    while (active_scope)
+        sh_redir_end(active_scope);
+}
+
+void sh_redir_enter_child(void)
+{
+    while (active_scope)
+        sh_redir_keep(active_scope);
 }

@@ -36,7 +36,7 @@ void sh_option_letters(const struct sh_state *state, char letters[SH_OPTION_LETT
 {
     size_t length = 0;
 
-    if (state->interactive)
+    if (state->started_interactive)
         letters[length++] = 'i';
     for (size_t i = 0; i < COUNT; i++) {
         if (options[i].letter && (state->options & (unsigned)options[i].option))
