@@ -77,11 +77,40 @@ def signal_and_stop_restore_settings():
     assert b"-ixon" in resumed, resumed
 
 
+def listing_process_ids_keeps_finished_jobs():
+    listing = run(b"sh -c 'exit 9' & p=$!; sleep .3; jobs -p; jobs; wait $p; echo status=$?")
+    assert b"Done(9)" in listing and b"status=9" in listing, listing
+    listing = run(b"sh -c 'exit 8' & sleep .3; jobs -p")
+    assert b"Done(8)" in listing, listing
+
+
+def stop(job):
+    deadline = time.monotonic() + 10
+    while b"Stopped" not in run(b"kill -STOP " + job + b"; sleep .05; jobs " + job):
+        assert time.monotonic() < deadline, job
+
+
+def resuming_in_background_updates_last_process_id():
+    run(b"sleep 30 | sleep 31 & first=$!")
+    run(b"sleep 32 & second=$!")
+    stop(b"%1")
+    assert b"same=0" in run(b"bg %1; [ $! = $first ]; echo same=$?")
+    run(b"sleep 33 & third=$!")
+    assert b"same=0" in run(b"bg %1; [ $! = $third ]; echo same=$?")
+    run(b"kill -9 %1 %2 %3; wait")
+    run(b"sh -c 'kill -STOP $$; exit 5'")
+    assert b"status=5" in run(b"bg; wait $!; echo status=$?")
+    run(b"true | sh -c 'kill -STOP $$; exit 6'")
+    assert b"status=6" in run(b"bg; wait $!; echo status=$?")
+
+
 try:
     read_until(PROMPT)
     background_readers_stop()
     normal_exit_keeps_settings()
     signal_and_stop_restore_settings()
+    listing_process_ids_keeps_finished_jobs()
+    resuming_in_background_updates_last_process_id()
     os.write(tty, b"exit\r")
     deadline = time.monotonic() + 10
     while os.waitpid(pid, os.WNOHANG)[0] == 0:

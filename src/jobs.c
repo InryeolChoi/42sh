@@ -813,6 +813,17 @@ int sh_job_foreground(struct sh_jobs *jobs, struct sh_job *job, bool resume)
     return status;
 }
 
+static void remember_resumed_job(struct sh_jobs *jobs, struct sh_job *job)
+{
+    const struct sh_process *last = &job->processes[job->count - 1];
+
+    if (job->remember_status)
+        return;
+    job->remember_status = true;
+    if (!job->pipefail && last->state == SH_JOB_DONE)
+        remember_completed(jobs, last->pid, last->status);
+}
+
 int sh_job_background(struct sh_jobs *jobs, struct sh_job *job, bool resume)
 {
     if (jobs->child || (resume && !can_resume(jobs, job)))
@@ -825,6 +836,7 @@ int sh_job_background(struct sh_jobs *jobs, struct sh_job *job, bool resume)
             perror("42sh: cannot continue job");
             return 1;
         }
+        remember_resumed_job(jobs, job);
     }
     job->recency = ++jobs->recency;
     return 0;
@@ -924,6 +936,8 @@ static void report_jobs(struct sh_jobs *jobs, const struct sh_job *only,
             continue;
         if (output)
             print_job(job, marker, format, output);
+        if (format == SH_JOB_PGID)
+            continue;
         job->changed = false;
         if (sh_job_state(job) == SH_JOB_DONE)
             sh_job_discard(jobs, job);
