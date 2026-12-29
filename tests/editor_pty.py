@@ -19,9 +19,10 @@ if pid == 0:
 
 
 def until(marker):
+    """Read at least once, up to the marker."""
     result = b""
     deadline = time.monotonic() + 8
-    while marker not in result:
+    while not result or marker not in result:
         remaining = deadline - time.monotonic()
         if remaining <= 0 or not select.select([terminal], [], [], remaining)[0]:
             raise AssertionError((marker, result))
@@ -34,6 +35,15 @@ def until(marker):
         if not chunk:
             raise AssertionError((marker, result))
         result += chunk
+    return result
+
+
+def until_line(line):
+    """Read up to the prompt after this line. A redrawn prompt has no newline."""
+    result = b""
+    pattern = re.compile(line + rb"\r*\n[^\n]*" + re.escape(PROMPT))
+    while not pattern.search(result):
+        result += until(b"")
     return result
 
 
@@ -54,6 +64,16 @@ try:
     os.write(terminal, b"printf '%s\\n' recovered\r")
     out = until(PROMPT)
     assert b"recovered" in visible_lines(out), out
+    # An interrupt right behind other keys gives a new prompt, and the next line
+    # is whole: neither lost nor taken for the rest of a search or a paste.
+    for number, keys in enumerate((
+        b"z\x7f\x03", b"echo no\x03", b"\x12e\x03", b"\x1b\x03", b"\x1b[200~no\x03",
+    ) * 8):
+        for key in keys:
+            os.write(terminal, bytes([key]))
+        until_line(b"")
+        os.write(terminal, b"echo kept%d\r" % number)
+        until_line(b"\n[^\n]*kept%d" % number)
     os.write(terminal, b"\x04")
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
