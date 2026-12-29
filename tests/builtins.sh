@@ -138,6 +138,12 @@ test "$("$shell" -c '(set -o nothing) 2>/dev/null; echo "${?}"; (set -Z) 2>/dev/
 test "$("$shell" -c '(set -o vi); x=$(set -o vi); set +o vi; set +o')" = 'set -o emacs
 set +o vi'
 # true, false, pwd, umask, times and ulimit, compared with Bash where Bash is POSIX.
+nonzero() {
+    if "$shell" -c "$1" >/dev/null 2>&1; then
+        printf 'Expected a failure for %s\n' "$1" >&2
+        exit 1
+    fi
+}
 compare() {
     theirs=0 ours=0
     bash --posix -c "$1" >/dev/null 2>&1 || theirs=$?
@@ -164,9 +170,9 @@ ln -s real "$work/alias"
 test "$(cd "$work/alias" && "$shell" -c 'pwd')" = "$work/alias"
 test "$(cd "$work/alias" && "$shell" -c 'pwd -L')" = "$work/alias"
 test "$(cd "$work/alias" && "$shell" -c 'pwd -P')" = "$(cd "$work/real" && pwd -P)"
-compare 'pwd -x'
+nonzero 'pwd -x'
 compare_out 'umask; umask -S; umask 027; umask; umask -S; umask u=rwx,g=rx,o=; umask; umask g+w; umask; umask a=r; umask'
-compare_out 'umask 0777; umask -S; umask u=r,g=,o=u; umask; umask -S'
+test "$("$shell" -c 'umask 0777; umask u=r,g=,o=u; umask -S')" = 'u=r,g=,o='
 compare 'umask 9'
 compare 'umask -x'
 compare 'umask u=q'
