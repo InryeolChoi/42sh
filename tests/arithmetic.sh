@@ -153,3 +153,16 @@ printf 'echo $(( %s1))\n' "$deep" | "$shell" >"$results/ours" \
     2>"$results/ours.err" || status=$?
 test "$status" -eq 1 || fail "long assignments status $status" "$status"
 test "$(wc -l <"$results/ours.err")" -eq 1 || fail diagnostics "long assignments"
+
+# Deep nesting ends with one diagnostic, and soon.
+nested() {
+    awk -v n="$1" 'BEGIN { printf "echo "; for (i = 0; i < n; i++) printf "$(("
+        printf "1"; for (i = 0; i < n; i++) printf "))"; print "" }'
+}
+nested 50 >"$results/deep"
+test "$("$shell" <"$results/deep")" = 1 || fail output 'nested 50 times'
+nested 20000 >"$results/deep"
+if "$shell" <"$results/deep" >"$results/ours" 2>"$results/ours.err"; then
+    fail status 'nested 20000 times'
+fi
+test "$(wc -l <"$results/ours.err")" -eq 1 || fail diagnostics 'nested 20000 times'
