@@ -343,6 +343,25 @@ static int run_suspended(void)
     return owns_terminal() && !echoes() ? 5 : 6;
 }
 
+/* A key does nothing to a process that still ignores it, as the shell does. */
+static int ready[2];
+
+static int run_ready(void)
+{
+    if (write(ready[1], "", 1) != 1)
+        return 98;
+    return run_forever();
+}
+
+static int run_suspended_when_ready(void)
+{
+    char byte;
+
+    if (read(ready[0], &byte, 1) != 1)
+        return 98;
+    return run_suspended();
+}
+
 static int run_read(void)
 {
     char buffer[16];
@@ -391,7 +410,7 @@ static void test_foreground(void)
 
 static void test_suspend(void)
 {
-    int (*const pair[])(void) = {run_forever, run_suspended};
+    int (*const pair[])(void) = {run_ready, run_suspended_when_ready};
     struct sh_job *job;
 
     CHECK(sh_jobs_init(&jobs, STDIN_FILENO));
@@ -406,7 +425,11 @@ static void test_suspend(void)
     CHECK(!jobs.first);
 
     /* Every process of the group stops and is killed together. */
+    if (pipe(ready) < 0)
+        _exit(98);
     job = start("a | b", true, 2, pair);
+    close(ready[0]);
+    close(ready[1]);
     CHECK(sh_job_foreground(&jobs, job, false) == 128 + SIGTSTP);
     CHECK(job->processes[0].state == SH_JOB_STOPPED && shell_restored());
     CHECK(sh_job_signal(job, SIGKILL) == 0 && reaches(job, SH_JOB_DONE));
