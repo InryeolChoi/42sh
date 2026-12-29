@@ -174,4 +174,15 @@ check 'kill -s NOPE $$; echo $?; kill x; echo $?; kill %3; echo $?' '1
 1
 1'
 
+check 'trap "echo resize" WINCH; trap -p WINCH; kill -s WINCH "$$"; kill -WINCH $$; echo end' \
+    "trap -- 'echo resize' WINCH
+resize
+resize
+end"
+check 'kill -s WINCH $$; trap "" WINCH; kill -WINCH $$; trap; echo end' "trap -- '' WINCH
+end"
+check 'kill -l | grep -cw WINCH' 1
+winch=$(python3 -c 'import signal; print(int(signal.SIGWINCH))')
+check "kill -l $winch; kill -l $((128 + winch))" 'WINCH
+WINCH'
 printf 'trap: %s cases passed\n' "$count"
