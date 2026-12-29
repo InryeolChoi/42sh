@@ -20,7 +20,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#define TIME_LIMIT 10
+/* 120 s: the sanitizer build of gcc-16 on macOS needs about 30 s for "fast exits". */
+#define TIME_LIMIT 120
 #define CHECK(condition) check((condition), #condition, __LINE__)
 
 static struct sh_jobs jobs;
