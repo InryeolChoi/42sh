@@ -393,6 +393,17 @@ static bool shell_restored(void)
     return owns_terminal() && echoes() && getpgrp() == getpid();
 }
 
+static bool settings_kept(void)
+{
+    struct termios modes;
+    bool kept = owns_terminal() && !echoes() && getpgrp() == getpid();
+
+    if (tcgetattr(STDIN_FILENO, &modes) < 0)
+        return false;
+    modes.c_lflag |= ECHO | ICANON;
+    return tcsetattr(STDIN_FILENO, TCSANOW, &modes) == 0 && kept;
+}
+
 static void test_foreground(void)
 {
     int (*const pair[])(void) = {run_inspect, run_inspect_second};
@@ -403,7 +414,7 @@ static void test_foreground(void)
     CHECK(sh_job_foreground(&jobs, start("p", true, 2, pair), false) == 0);
     CHECK(run_foreground(run_interrupted) == 128 + SIGINT && shell_restored());
     CHECK(run_foreground(run_raw_crash) == 128 + SIGKILL && shell_restored());
-    CHECK(run_foreground(run_raw_exit) == 0 && shell_restored());
+    CHECK(run_foreground(run_raw_exit) == 0 && settings_kept());
     CHECK(!jobs.first);
     sh_jobs_destroy(&jobs);
     CHECK(default_action(SIGTSTP) && default_action(SIGTTOU) && owns_terminal());
@@ -422,7 +433,7 @@ static void test_suspend(void)
     CHECK(sh_jobs_find(&jobs, "%+", &job) == SH_JOB_FOUND);
     if (!job)
         return;
-    CHECK(sh_job_foreground(&jobs, job, true) == 5 && shell_restored());
+    CHECK(sh_job_foreground(&jobs, job, true) == 5 && settings_kept());
     CHECK(!jobs.first);
 
     /* Every process of the group stops and is killed together. */

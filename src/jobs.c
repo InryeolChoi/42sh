@@ -734,13 +734,21 @@ static int continue_job(struct sh_jobs *jobs, struct sh_job *job)
     return sh_job_signal(job, SIGCONT);
 }
 
+static bool ended_normally(const struct sh_job *job)
+{
+    const struct sh_process *process = process_deciding_status(job);
+
+    return process && !process->lost && process->state == SH_JOB_DONE
+        && WIFEXITED(process->status);
+}
+
 static void reclaim_terminal(struct sh_jobs *jobs, struct sh_job *job)
 {
     if (sh_job_state(job) == SH_JOB_STOPPED)
         job->has_modes = get_terminal_modes(jobs->terminal, &job->modes);
     if (!set_foreground(jobs->terminal, jobs->shell_pgid))
         perror("42sh: cannot reclaim the terminal");
-    if (jobs->has_modes)
+    if (jobs->has_modes && !ended_normally(job))
         set_terminal_modes(jobs->terminal, &jobs->modes);
 }
 
