@@ -77,11 +77,60 @@ def signal_and_stop_restore_settings():
     assert b"-ixon" in resumed, resumed
 
 
+def listing_process_ids_keeps_finished_jobs():
+    listing = run(b"sh -c 'exit 9' & p=$!; sleep .3; jobs -p; jobs; wait $p; echo status=$?")
+    assert b"Done(9)" in listing, listing
+    listing = run(b"sh -c 'exit 9' & p=$!; sleep .3; jobs -p; wait $p; echo status=$?")
+    assert b"status=9" in listing, listing
+    listing = run(b"sh -c 'exit 8' & sleep .3; jobs -p")
+    assert b"Done(8)" in listing, listing
+
+
+def stop(job):
+    deadline = time.monotonic() + 10
+    while b"Stopped" not in run(b"kill -STOP " + job + b"; sleep .05; jobs " + job):
+        assert time.monotonic() < deadline, job
+
+
+def resuming_in_background_updates_last_process_id():
+    run(b"sleep 30 | sleep 31 & first=$!")
+    run(b"sleep 32 & second=$!")
+    stop(b"%1")
+    assert b"same=0" in run(b"bg %1; [ $! = $first ]; echo same=$?")
+    run(b"sleep 33 & third=$!")
+    assert b"same=0" in run(b"bg %1; [ $! = $third ]; echo same=$?")
+    run(b"kill -9 %1 %2 %3; wait")
+    run(b"sh -c 'kill -STOP $$; exit 5'")
+    assert b"status=5" in run(b"bg; wait $!; echo status=$?")
+    run(b"true | sh -c 'kill -STOP $$; exit 6'")
+    assert b"status=6" in run(b"bg; wait $!; echo status=$?")
+
+
+def reported_and_foreground_jobs_are_forgotten():
+    for option in (b"", b"-l", b"%1", b"-l %1"):
+        listing = run(b"sh -c 'exit 9' & p=$!; sleep .3; jobs " + option
+                      + b"; wait $p; echo status=$?")
+        assert b"Done(9)" in listing and b"status=127" in listing, listing
+    finished = run(b"sh -c 'sleep .3; exit 7' & p=$!; fg %1; echo first=$?; "
+                   b"wait $p; echo second=$?")
+    assert b"first=7" in finished and b"second=127" in finished, finished
+    run(b"sleep 30 & p=$!")
+    stop(b"%1")
+    run(b"kill -KILL $p; fg; wait $p; echo status=$?")
+    assert b"status=127" in run(b"wait $p; echo status=$?")
+    waited = run(b"sh -c 'exit 6' & p=$!; wait $p; echo first=$?; wait $p; echo second=$?")
+    assert b"first=6" in waited and b"second=127" in waited, waited
+    assert b"exit 6" not in run(b"jobs")
+
+
 try:
     read_until(PROMPT)
     background_readers_stop()
     normal_exit_keeps_settings()
     signal_and_stop_restore_settings()
+    listing_process_ids_keeps_finished_jobs()
+    resuming_in_background_updates_last_process_id()
+    reported_and_foreground_jobs_are_forgotten()
     os.write(tty, b"exit\r")
     deadline = time.monotonic() + 10
     while os.waitpid(pid, os.WNOHANG)[0] == 0:
