@@ -268,6 +268,12 @@ bool sh_eval_stream(struct sh_state *state, FILE *input)
             if (result != SH_PARSE_OK)
                 handled = true;
             used = 0;
+            /* What is typed ahead is lost at an interrupt, too. */
+            if (editing && state->jobs) {
+                if (state->jobs->interruption == SIGINT)
+                    sh_editor_discard();
+                state->jobs->interruption = 0;
+            }
             if (!editing && result != SH_PARSE_OK)
                 break;
         }
@@ -281,6 +287,8 @@ bool sh_eval_stream(struct sh_state *state, FILE *input)
         state->last_status = 1;
         handled = true;
     }
+    if (editing)
+        sh_editor_discard();
     sh_heredocs_destroy(&docs);
     free(source);
     free(line);

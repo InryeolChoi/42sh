@@ -507,6 +507,8 @@ static int wait_builtin(struct sh_state *state, char *const argv[])
     sh_jobs_watch_end(&watch);
     if (!signal)
         return status;
+    if (signal == SIGINT)
+        sh_editor_discard();
     fputc('\n', stderr);
     return 128 + signal;
 }

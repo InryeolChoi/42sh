@@ -18,6 +18,13 @@ enum sh_editor_purpose { SH_EDITOR_COMMAND, SH_EDITOR_CONTINUATION, SH_EDITOR_TE
  */
 ssize_t sh_editor_getline(char **line, size_t *capacity,
                           enum sh_editor_purpose purpose, struct sh_jobs *jobs);
+
+/*
+ * Drop the lines that were pasted together with the last one. Otherwise the next
+ * calls return them, without a prompt.
+ */
+void sh_editor_discard(void);
+
 /*
  * Read the user's inputrc and add the keys that Readline has no function for. The
  * history must be ready.
