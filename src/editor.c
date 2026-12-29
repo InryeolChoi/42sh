@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/select.h>
+#include <termios.h>
 #include <unistd.h>
 
 #include <readline/readline.h>
@@ -36,7 +37,9 @@ static void receive(char *line)
 {
     ready_line = line;
     ready = true;
-    rl_callback_handler_remove();
+    /* An interrupt ends the line early; there is more to clean up then. */
+    if (!interrupted)
+        rl_callback_handler_remove();
 }
 
 static ssize_t copy_line(char **line, size_t *capacity)
@@ -124,6 +127,61 @@ static int wait_for_input(const struct child_watch *saved)
     return pselect(STDIN_FILENO + 1, &input, NULL, NULL, NULL, &mask);
 }
 
+/* The watch during sh_editor_getline, for the function Readline calls. */
+static const struct child_watch *watch;
+
+/* Let a pending interrupt in. True if there was one, now or before. */
+static bool admit_interrupt(void)
+{
+    sigset_t set;
+
+    if (sigpending(&set) == 0 && sigismember(&set, SIGINT) == 1) {
+        sigemptyset(&set);
+        sigaddset(&set, SIGINT);
+        sigprocmask(SIG_UNBLOCK, &set, NULL);
+        sigprocmask(SIG_BLOCK, &set, NULL);
+    }
+    return interrupted;
+}
+
+/*
+ * Read a key. The terminal discards its input at an interrupt, so there may be
+ * none left although pselect saw some. SIGINT is blocked, so a read that waited
+ * then would take the next line and lose it to the interrupt.
+ */
+static int read_key(FILE *stream)
+{
+    bool empty = false;
+
+    (void)stream;
+    while (!admit_interrupt()) {
+        unsigned char key;
+        ssize_t length = read(STDIN_FILENO, &key, 1);
+
+        if (length == 1)
+            return admit_interrupt() ? EOF : key;
+        /* Ready but empty twice in a row: the terminal is gone. */
+        if ((length < 0 && errno != EINTR && errno != EAGAIN)
+            || (length == 0 && empty))
+            return EOF;
+        empty = wait_for_input(watch) > 0 && length == 0;
+    }
+    return EOF;
+}
+
+/* Readline's settings, but a read returns at once if there is no input. */
+static void prepare_terminal(int meta)
+{
+    struct termios settings;
+
+    rl_prep_terminal(meta);
+    if (tcgetattr(STDIN_FILENO, &settings) == 0) {
+        settings.c_cc[VMIN] = 0;
+        settings.c_cc[VTIME] = 0;
+        tcsetattr(STDIN_FILENO, TCSANOW, &settings);
+    }
+}
+
 ssize_t sh_editor_getline(char **line, size_t *capacity, bool continued,
                           struct sh_jobs *jobs)
 {
@@ -134,8 +192,11 @@ ssize_t sh_editor_getline(char **line, size_t *capacity, bool continued,
     ready_line = NULL;
     rl_catch_signals = 0;
     rl_outstream = stderr;
+    rl_getc_function = read_key;
+    rl_prep_term_function = prepare_terminal;
     rl_callback_handler_install(continued ? "> " : "42sh$ ", receive);
     watch_children(&saved);
+    watch = &saved;
     while (!interrupted && !ready) {
         if (child_changed) {
             child_changed = 0;
@@ -148,11 +209,13 @@ ssize_t sh_editor_getline(char **line, size_t *capacity, bool continued,
         else if (errno != EINTR)
             break;
     }
-    unwatch_children(&saved);
-    if (!ready) {
+    if (!ready || interrupted) {
+        /* The interrupt may have come in a search or a sequence of keys. */
         rl_free_line_state();
+        rl_callback_sigcleanup();
         rl_callback_handler_remove();
     }
+    unwatch_children(&saved);
     if (sh_editor_take_interrupt()) {
         fputc('\n', stderr);
         result = SH_EDITOR_INTERRUPTED;
