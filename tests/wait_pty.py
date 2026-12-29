@@ -19,7 +19,7 @@ class Session:
     def __init__(self):
         self.pid, self.tty = pty.fork()
         if self.pid == 0:
-            os.environ.update(TERM="xterm", INPUTRC="/dev/null")
+            os.environ.update(TERM="xterm", INPUTRC="/dev/null", HISTFILE="")
             signal.signal(signal.SIGINT, signal.SIG_DFL)
             os.execv(binary, [binary])
         self.pending = b""

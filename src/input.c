@@ -2,6 +2,7 @@
 #include "heredoc.h"
 #include "editor.h"
 #include "jobs.h"
+#include "sh_history.h"
 
 #include <signal.h>
 #include <stdint.h>
@@ -10,7 +11,8 @@
 #include <unistd.h>
 
 static enum sh_parse_result process(struct sh_state *state, const char *source,
-                                    size_t *error, FILE *input, struct sh_heredocs *docs, bool *handled)
+                                    size_t *error, FILE *input, struct sh_heredocs *docs,
+                                    bool editing, bool *handled)
 {
     struct sh_tokens tokens = {0};
     struct sh_node *root = NULL;
@@ -20,9 +22,9 @@ static enum sh_parse_result process(struct sh_state *state, const char *source,
         result = sh_parse(&tokens, &root, error);
         if (result == SH_PARSE_OK || result == SH_PARSE_INCOMPLETE) {
             enum sh_parse_result collected = sh_collect_heredocs(docs, &tokens, input,
-                                                                 state->interactive);
+                                                                 editing);
 
-            if (collected == SH_PARSE_INCOMPLETE && state->interactive
+            if (collected == SH_PARSE_INCOMPLETE && editing
                 && sh_editor_take_interrupt()) {
                 sh_heredocs_destroy(docs);
                 sh_node_free(root);
@@ -44,6 +46,9 @@ static enum sh_parse_result process(struct sh_state *state, const char *source,
     }
     if (result == SH_PARSE_OK)
         result = sh_attach_heredocs(root, docs);
+    /* One with an error can be corrected; the module skips blank ones. */
+    if (editing && (result == SH_PARSE_OK || result == SH_PARSE_SYNTAX))
+        sh_history_add(source);
     if (result == SH_PARSE_OK && root) {
         *handled = true;
         state->command_line = source;
@@ -119,8 +124,34 @@ static bool append_input(char **source, size_t *used, const char *line, size_t l
     return true;
 }
 
+/*
+ * Append a line from the terminal after history expansion. Every result but an
+ * error leaves the whole command so far in source.
+ */
+static enum sh_history_result expand_line(struct sh_state *state, char **source,
+                                          size_t *used, const char *line)
+{
+    char *expanded;
+    enum sh_history_result result = sh_history_expand(*used ? *source : NULL, line, &expanded);
+
+    if (result != SH_HISTORY_ERROR && !append_input(source, used, expanded, strlen(expanded))) {
+        fputs("42sh: out of memory\n", stderr);
+        result = SH_HISTORY_ERROR;
+    }
+    if (result == SH_HISTORY_EXPANDED || result == SH_HISTORY_PRINT_ONLY)
+        fputs(expanded, stderr);
+    if (result == SH_HISTORY_PRINT_ONLY)
+        sh_history_add(*source);
+    if (result == SH_HISTORY_ERROR)
+        state->last_status = 1;
+    free(expanded);
+    return result;
+}
+
 bool sh_eval_stream(struct sh_state *state, FILE *input)
 {
+    /* An interactive shell also evaluates text that nobody typed, for fc. */
+    bool editing = state->interactive && input == stdin;
     char *line = NULL;
     size_t capacity = 0;
     char *source = NULL;
@@ -137,7 +168,7 @@ bool sh_eval_stream(struct sh_state *state, FILE *input)
             sh_jobs_reap(state->jobs);
             sh_jobs_notify(state->jobs, state->interactive ? stderr : NULL);
         }
-        if (state->interactive)
+        if (editing)
             len = sh_editor_getline(&line, &capacity, used != 0, state->jobs);
         else
             len = getline(&line, &capacity, input);
@@ -150,7 +181,7 @@ bool sh_eval_stream(struct sh_state *state, FILE *input)
             continue;
         }
         if (len < 0) {
-            if (state->interactive && state->jobs
+            if (editing && state->jobs
                 && sh_jobs_have_stopped(state->jobs)) {
                 if (state->exit_warning) {
                     state->exit_requested = true;
@@ -162,20 +193,29 @@ bool sh_eval_stream(struct sh_state *state, FILE *input)
                 handled = true;
                 continue;
             }
-            state->exit_requested = true;
             break;
         }
-        if (!append_input(&source, &used, line, (size_t)len)) {
+        if (editing) {
+            enum sh_history_result expansion = expand_line(state, &source, &used, line);
+
+            if (expansion == SH_HISTORY_ERROR || expansion == SH_HISTORY_PRINT_ONLY) {
+                /* The command is dropped whole. */
+                used = 0;
+                sh_heredocs_destroy(&docs);
+                handled = true;
+                continue;
+            }
+        } else if (!append_input(&source, &used, line, (size_t)len)) {
             result = SH_PARSE_NOMEM;
             break;
         }
-        result = process(state, source, &error, input, &docs, &handled);
+        result = process(state, source, &error, input, &docs, editing, &handled);
         if (result != SH_PARSE_INCOMPLETE) {
             report(state, result, error);
             if (result != SH_PARSE_OK)
                 handled = true;
             used = 0;
-            if (!state->interactive && result != SH_PARSE_OK)
+            if (!editing && result != SH_PARSE_OK)
                 break;
         }
     }
