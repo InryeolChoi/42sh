@@ -345,6 +345,7 @@ int sh_alias_builtin(char *const argv[])
 
 int sh_unalias_builtin(char *const argv[])
 {
+    bool invalid = false;
     int status = 0;
 
     argv++;
@@ -354,9 +355,9 @@ int sh_unalias_builtin(char *const argv[])
     }
     if (*argv && strcmp(*argv, "--") == 0)
         argv++;
-    else if (*argv && **argv == '-' && (*argv)[1])
-        argv = (char *const[]){NULL};
-    if (!*argv) {
+    else
+        invalid = *argv && **argv == '-' && (*argv)[1];
+    if (invalid || !*argv) {
         fputs("usage: unalias -a | name ...\n", stderr);
         return 2;
     }
