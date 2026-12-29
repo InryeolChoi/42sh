@@ -137,3 +137,44 @@ test "$("$shell" -c 'set -o nothing 2>/dev/null; echo "${?}"; set -x 2>/dev/null
 2'
 test "$("$shell" -c '(set -o vi); x=$(set -o vi); set +o vi; set +o')" = 'set -o emacs
 set +o vi'
+# true, false, pwd, umask, times and ulimit, compared with Bash where Bash is POSIX.
+compare() {
+    theirs=0 ours=0
+    bash --posix -c "$1" >/dev/null 2>&1 || theirs=$?
+    "$shell" -c "$1" >/dev/null 2>&1 || ours=$?
+    if [ "$ours" -ne "$theirs" ]; then
+        printf 'Unexpected status %s, expected %s for %s\n' "$ours" "$theirs" "$1" >&2
+        exit 1
+    fi
+}
+compare_out() {
+    theirs=$(bash --posix -c "$1" 2>/dev/null) && theirs_status=0 || theirs_status=$?
+    ours=$("$shell" -c "$1" 2>/dev/null) && ours_status=0 || ours_status=$?
+    if [ "$ours" != "$theirs" ] || [ "$ours_status" -ne "$theirs_status" ]; then
+        printf 'Unexpected output or status for %s\n' "$1" >&2
+        exit 1
+    fi
+}
+test "$("$shell" -c 'true; echo $?; false; echo $?; true x y; echo $?; false a; echo $?')" = '0
+1
+0
+1'
+mkdir "$work/real"
+ln -s real "$work/alias"
+test "$(cd "$work/alias" && "$shell" -c 'pwd')" = "$work/alias"
+test "$(cd "$work/alias" && "$shell" -c 'pwd -L')" = "$work/alias"
+test "$(cd "$work/alias" && "$shell" -c 'pwd -P')" = "$(cd "$work/real" && pwd -P)"
+compare 'pwd -x'
+compare_out 'umask; umask -S; umask 027; umask; umask -S; umask u=rwx,g=rx,o=; umask; umask g+w; umask; umask a=r; umask'
+compare_out 'umask 0777; umask -S; umask u=r,g=,o=u; umask; umask -S'
+compare 'umask 9'
+compare 'umask -x'
+compare 'umask u=q'
+test "$("$shell" -c 'times' | grep -c -E '^[0-9]+m[0-9]+\.[0-9]{3}s [0-9]+m[0-9]+\.[0-9]{3}s$')" = 2
+compare 'times'
+compare_out 'ulimit -n 100; ulimit -n; ulimit -Sn; ulimit -Hn'
+compare_out 'ulimit -S -n 50; ulimit -n; ulimit -Hn'
+compare_out 'ulimit -c 0; ulimit -c'
+compare 'ulimit -x'
+compare 'ulimit -n 99999999999'
+test "$("$shell" -c 'ulimit -a' | grep -c '(')" -ge 6

@@ -7,6 +7,7 @@
 #include "editor.h"
 #include "function.h"
 #include "sh_history.h"
+#include "sysbuiltins.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -240,6 +241,36 @@ static char *change_directory(const struct sh_state *state, const char *old_path
         search = colon ? colon + 1 : NULL;
     }
     return cd_attempt(old_path, target, physical);
+}
+
+static int pwd_builtin(const struct sh_state *state, char *const argv[])
+{
+    bool physical = false;
+    size_t i = 1;
+    char *path;
+    int status = 0;
+
+    while (argv[i] && argv[i][0] == '-' && argv[i][1]) {
+        if (strcmp(argv[i], "--") == 0) {
+            i++;
+            break;
+        }
+        for (size_t j = 1; argv[i][j]; j++) {
+            if (argv[i][j] != 'L' && argv[i][j] != 'P') {
+                diagnostic("pwd", "usage: pwd [-LP]");
+                return 2;
+            }
+            physical = argv[i][j] == 'P';
+        }
+        i++;
+    }
+    path = physical ? current_directory() : logical_current(state);
+    if (!path)
+        return diagnostic("pwd", strerror(errno));
+    if (dprintf(STDOUT_FILENO, "%s\n", path) < 0)
+        status = 1;
+    free(path);
+    return status;
 }
 
 static int cd_builtin(struct sh_state *state, char *const argv[])
@@ -635,7 +666,7 @@ static int run_history(struct sh_state *state, const char *source)
 
 const char *const *sh_builtin_names(void)
 {
-    static const char *const names[] = {":", "cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test", "wait", "fc", "alias", "unalias", "hash", "break", "continue", "return", "shift", NULL};
+    static const char *const names[] = {":", "cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test", "wait", "fc", "alias", "unalias", "hash", "break", "continue", "return", "shift", "pwd", "true", "false", "umask", "times", "ulimit", NULL};
 
     return names;
 }
@@ -651,8 +682,18 @@ bool sh_is_builtin(const char *name)
 
 int sh_run_builtin(struct sh_state *state, char *const argv[])
 {
-    if (strcmp(argv[0], ":") == 0)
+    if (strcmp(argv[0], ":") == 0 || strcmp(argv[0], "true") == 0)
         return 0;
+    if (strcmp(argv[0], "false") == 0)
+        return 1;
+    if (strcmp(argv[0], "pwd") == 0)
+        return pwd_builtin(state, argv);
+    if (strcmp(argv[0], "umask") == 0)
+        return sh_umask_builtin(argv);
+    if (strcmp(argv[0], "ulimit") == 0)
+        return sh_ulimit_builtin(argv);
+    if (strcmp(argv[0], "times") == 0)
+        return sh_times_builtin(argv);
     if (strcmp(argv[0], "cd") == 0)
         return cd_builtin(state, argv);
     if (strcmp(argv[0], "echo") == 0)
