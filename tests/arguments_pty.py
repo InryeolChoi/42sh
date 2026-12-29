@@ -180,10 +180,11 @@ $(X): x
             os.write(session.tty, keys.encode() + b"\x01#\r")
             session.until(re.escape(PROMPT))
             os.write(session.tty, b"fc -ln -1 -1\r")
-            session.until(rb"fc -ln -1 -1\r\n")
-            line = session.until(rb"[^\n]*\r\n").decode().strip("\t\r\n")
-            assert line.strip() == "#" + expected.replace("\t", "").strip(), (keys, expected, line)
-            session.until(re.escape(PROMPT))
+            # Only its output begins with a tab. What is typed can be echoed twice,
+            # by the terminal before the editor is ready and then by that.
+            output = session.until(rb"\n\t[^\n]*\r\n[^\n]*" + re.escape(PROMPT))
+            line = output[output.rindex(b"\n\t") + 2:].split(b"\r\n")[0].decode()
+            assert line == "#" + expected, (keys, expected, line)
         for keys, expected in LISTED:
             found = session.listing(keys)
             assert found == expected, (keys, found)
