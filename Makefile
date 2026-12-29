@@ -10,7 +10,7 @@ endif
 endif
 LDLIBS += -lreadline
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror -Wpedantic -O2
-SOURCES = src/main.c src/vars.c src/lexer.c src/parser.c src/expand.c src/exec.c src/pipeline.c src/redir.c src/heredoc.c src/editor.c src/builtins.c src/jobs.c src/test_builtin.c
+SOURCES = src/main.c src/vars.c src/lexer.c src/parser.c src/expand.c src/exec.c src/pipeline.c src/redir.c src/heredoc.c src/editor.c src/builtins.c src/jobs.c src/test_builtin.c src/input.c src/substitute.c
 OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
 
 .PHONY: all clean fclean re test test-fds test-pty sanitize
@@ -39,16 +39,23 @@ $(BUILD_DIR)/test-redir: tests/redir.c $(filter-out $(BUILD_DIR)/main.o,$(OBJECT
 $(BUILD_DIR)/test-jobs: tests/jobs.c $(BUILD_DIR)/jobs.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $^
 
-test: $(NAME) $(BUILD_DIR)/test-vars $(BUILD_DIR)/test-syntax $(BUILD_DIR)/test-redir $(BUILD_DIR)/test-jobs
+# The test includes src/expand.c to count and fail its allocations.
+$(BUILD_DIR)/test-expansion: tests/expansion.c src/expand.c include/expansion.h include/heredoc.h include/shell.h $(BUILD_DIR)/vars.o $(BUILD_DIR)/lexer.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/expansion.c $(BUILD_DIR)/vars.o $(BUILD_DIR)/lexer.o
+
+test: $(NAME) $(BUILD_DIR)/test-vars $(BUILD_DIR)/test-syntax $(BUILD_DIR)/test-redir $(BUILD_DIR)/test-expansion $(BUILD_DIR)/test-jobs
 	./$(BUILD_DIR)/test-vars
 	./$(BUILD_DIR)/test-syntax
+	./$(BUILD_DIR)/test-expansion $(BUILD_DIR)/expansion-fixture
 	sh tests/smoke.sh ./$(NAME)
 	sh tests/runtime.sh ./$(NAME)
 	sh tests/pipeline.sh ./$(NAME)
 	$(BUILD_DIR)/test-redir
 	sh tests/redirections.sh ./$(NAME)
 	sh tests/builtins.sh ./$(NAME)
+	sh tests/expansion.sh ./$(NAME) $(BUILD_DIR)/expansion-fixture
 	sh tests/test_builtin.sh ./$(NAME)
+	sh tests/groups.sh ./$(NAME)
 	$(BUILD_DIR)/test-jobs
 
 test-fds: $(NAME)
@@ -57,6 +64,7 @@ test-fds: $(NAME)
 test-pty: $(NAME)
 	python3 tests/editor_pty.py ./$(NAME)
 	python3 tests/jobs_pty.py ./$(NAME)
+	python3 tests/idle_jobs_pty.py ./$(NAME)
 
 sanitize:
 	$(MAKE) BUILD_DIR=build/sanitize NAME=build/sanitize/42sh CFLAGS="-std=c11 -Wall -Wextra -Werror -Wpedantic -g -O1 -fsanitize=address,undefined" LDFLAGS="-fsanitize=address,undefined" test

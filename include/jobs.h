@@ -25,7 +25,8 @@
  *   statuses are lost (reported as 127). The registry waits only for its own
  *   pids, so other children stay available to their owners.
  * - Call sh_jobs_reap and sh_jobs_notify before each prompt. No signal handler
- *   is installed; a SIGCHLD handler added elsewhere should only set a flag.
+ *   is installed here; one for SIGCHLD should only set a flag, as that of the
+ *   line editor does, which also reaps while it waits for input.
  * - Set SIGINT and SIGQUIT for the shell itself, after sh_jobs_init.
  * - Have the line editor restore normal terminal modes before sh_job_new or a
  *   resume: the modes found there are what the shell gets back afterwards.
