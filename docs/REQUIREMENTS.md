@@ -29,3 +29,17 @@ Numbers reference printed pages. Mark a row complete only after independent end-
 | B01 | 16 | Shell scripts incl. loops, branches, case and functions | grammar/evaluation fixtures |
 | B02 | 16 | Argument completion for commands/builtins | PTY context fixtures |
 | B03 | 16 | Full POSIX compliance | separate conformance inventory and results |
+
+## Status on `main` (fe297f2)
+
+No row is marked complete yet. The final acceptance audit (#9) and the conformance audit (#17) have not run on the integrated revision.
+
+- Mandatory M01–M09: implemented in merged work (#4, #5, #6, #7, #8, #29, #31, #32). Pending audit in #9.
+- M07: verified on `main` after PR #20. Pending the audit in #9.
+- D01–D07: implemented in merged work (#10, #11, #12, #26, #30, #33). Pending audit in #9.
+- D08 (history): open PR #35, awaiting QA.
+- D09, D10: open in #13.
+- D11, D12: in progress in #14.
+- D13: implemented in merged work (PR #24). Pending audit in #9.
+- B01, B02: open in #15 and #16.
+- B03: open in #17.

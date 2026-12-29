@@ -1,31 +1,61 @@
 # Progress
 
-This ledger tracks independently verified coverage by requirement row. Passing a component or draft branch does not complete a subject category.
+This ledger tracks coverage by requirement row, as of `main` at `fe297f2` (PR #33 merged). A merged PR or a closed Issue does not by itself complete a subject category: the final acceptance audit in Issue #9 still has to run on the integrated revision.
 
-| Part | Verified complete on main after PR #20 | In progress |
+Status key:
+- **Merged**: the work is on `main`.
+- **Open PR**: the work exists as a pull request whose independent QA or CI is not finished.
+- **In progress**: work is underway but not merged.
+- **Open**: no merged work yet.
+
+| Part | Row | Status |
 | --- | --- | --- |
-| Mandatory | M07, basic braced expansion and last status | M01–M06, M08–M09 |
-| Modular | 0 of 13 | D01 has lexer and basic expansion coverage. Other rows remain open. |
-| Bonus | 0 of 3 | Script grammar, argument completion and full POSIX conformance remain open. |
+| Mandatory | M01–M06, M08–M09 | Merged across earlier PRs; final audit pending (#9) |
+| Mandatory | M07 | Verified on `main` after PR #20; final audit pending (#9) |
+| Modular | D01–D02, D03 | Merged (#10, #26); final audit pending (#9) |
+| Modular | D04–D05 | Merged (#11); final audit pending (#9) |
+| Modular | D06–D07 | Merged (#12 closed via #30 and #33); final audit pending (#9) |
+| Modular | D08 | Open PR #35 (history, history expansion, fc); QA pending |
+| Modular | D09, D10 | Open: contextual completion and vi/Readline modes (#13) |
+| Modular | D11, D12 | In progress (#14). Alias/unalias and hash not yet on `main` |
+| Modular | D13 | Merged (PR #24, test builtin); final audit pending (#9) |
+| Bonus | B01–B03 | Open (#15, #16, #17) |
 
-## GitHub and tests
+Interrupt handling: Issue #34 (input lost after a fast Ctrl-C) is fixed in open PR #36; QA pending.
 
-- Herdr backup is in its own private repository. Its simulated handoff suite passed 11 checks.
-- The project has 16 requirement and delivery Issues. Native blocking links drive the next eligible work.
-- PRs #3, #18, #19 and #20 cover foundation, variable state, parser and basic runtime. Linux and macOS regular CI and Linux ASan/UBSan passed on their verified revisions.
-- Pipeline and redirection branch, Issue #6, has local strict, ASan/UBSan, 11 redirection cases, and 128 pipelines under an FD limit of 32. Its independent QA and remote CI are tracked with its PR.
-- Builtins, Issue #7, has a branch checkpoint and initial end-to-end tests. POSIX option coverage remains open.
-- Arithmetic expansion, Issue #12 first half, has a branch checkpoint on feat/arithmetic: src/arithmetic.c evaluates an expression with the subject operators, src/expand.c expands $((...)), and tests/arithmetic.sh compares with Bash. The assignment operators, the bitwise operators and the logical negation were added after the review, every recursive path of the evaluator is bounded, the part between a "?" and a ":" is a whole expression as in C, and a $(() whose parentheses do not pair up is a command substitution. Local strict, ASan/UBSan, FD and PTY runs pass on that branch. Bash's wrap-around on overflow and its arrays are not implemented.
-- Issue #29 implements tab-stripping here-documents (`<<-`) with parser, Bash-differential, and interactive PTY coverage. Strict, sanitizer, descriptor, and PTY checks are recorded in the issue handoff.
+## Issues
 
-## Rework and agents
+- Closed: #1, #2, #4, #5, #6, #7, #8, #10, #11, #12, #29.
+- Open: #9 (mandatory acceptance and resource checks, final audit still to run), #13 (history, completion and edit modes), #14 (aliases, hash and test), #15 (script control structures and functions), #16 (argument completion), #17 (POSIX conformance and final quality audit), #34 (see above).
 
-- Claude Code implemented the lexer/parser and ordered redirection engine. It fixed hidden saved descriptors becoming visible to user dup operands, with a failing-before regression.
-- QA Codex found a command-substitution comment boundary bug. It independently verified both reproductions after the fix, plus 15 nearby cases and 653,675 syntax assertions.
-- QA Codex found three runtime bugs: stdin read-ahead, executable text without a shebang, and stack overflow on long command lists. Lead addressed these and QA verified 14 cases, including a 160,000-assignment input.
-- Lead designed the interfaces, implemented variable storage and the executor, and is integrating pipelines, heredocs and builtins.
-- OpenCode's skill catalog was verified locally. No paid OpenCode calls were submitted in this development run. The observed usage alert was a Codex warning, not exhaustion. No live automatic handoff occurred.
+## Open pull requests
+
+| PR | Head | Subject | State |
+| --- | --- | --- | --- |
+| #35 | `434d779` | History, history expansion and `fc` | Awaiting independent QA on this head and CI |
+| #36 | `78a1753` | Keep the input line after an interrupt (#34) | Awaiting independent QA on this head and CI |
+
+Both pull requests change `tests/editor_pty.py`. After one is merged, the other needs `main` merged in and must be verified again.
+
+## Recent merges
+
+- #33: process substitution and nested here-document parsing (`fe297f2`).
+- #32: mandatory acceptance defects, including wait behavior with inherited signal masks.
+- #31: tab-stripping here-documents (`<<-`).
+- #30: arithmetic expansion `$((...))`.
+- #28, #26, #27: expansion context, quote-aware word expansion, reaping finished background jobs while the prompt waits.
+- #24: `test` builtin.
+- #25: command groups, subshells and command substitution.
+
+## Tests
+
+- Standard checks are `make test`, `make sanitize`, `make test-fds` and `make test-pty`. The CI jobs are ubuntu, macos and sanitizers.
+- Tests that use the PTY set `HISTFILE=""` so that they never write to a user's history file.
+- The team has not yet run the final acceptance audit (#9) on `main`. Until it does, no mandatory or modular row is marked complete beyond what the table above states.
 
 ## Next
 
-Finish independent redirection and builtin review. Then implement job control, signal handling and PTY-driven editing. Defer the final conformance and leak claims until the full feature set is integrated.
+1. Independent QA and CI for #35 and #36, then merge them in order.
+2. Alias, unalias and hash (#14), then the rest of #13 (completion and `set -o vi`/`emacs`).
+3. Script control structures and functions (#15), argument completion (#16).
+4. Final acceptance audit (#9) and POSIX conformance and quality audit (#17) on the integrated revision.
