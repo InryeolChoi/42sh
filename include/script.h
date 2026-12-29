@@ -11,6 +11,12 @@ char *sh_script_read(const char *path, int *status);
 
 int sh_eval_builtin(struct sh_state *state, char *const argv[]);
 
+/*
+ * Run a script in this shell. The status is that of its last command, or 1 with
+ * SH_SPECIAL_ERROR after a diagnostic if it cannot be read.
+ */
+int sh_source_file(struct sh_state *state, const char *path);
+
 /* The dot builtin: run a script in this shell. */
 int sh_source_builtin(struct sh_state *state, char *const argv[]);
 

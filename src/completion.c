@@ -5,6 +5,7 @@
 #include "candidates.h"
 #include "function.h"
 #include "position.h"
+#include "quote.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -214,7 +215,14 @@ static bool scan_inside(struct scanner *sc, bool single_quotes)
         sc->at += 2;
         return true;
     case '$':
-        return scan_dollar(sc);
+        if (!single_quotes || text[1] != '\'')
+            return scan_dollar(sc);
+        /* Names are not completed in such quotes. */
+        end = sh_dollar_quote_end(text + 2);
+        if (!end)
+            return false;
+        sc->at += (size_t)(end - text);
+        return true;
     case '`':
         for (size_t i = sc->depth; i > 0; i--) {
             if (sc->frames[i].kind == '`') {
@@ -280,7 +288,8 @@ static bool scan_command(struct scanner *sc)
     case '>':
         sh_position_operator(&frame->place, SH_OUT);
         frame->no_file = text[0] == '<' && text[1] == '<';
-        sc->at += text[1] == *text || text[1] == '&';
+        sc->at += text[1] == *text || text[1] == '&'
+            || (text[1] == (*text == '<' ? '>' : '|'));
         sc->at += frame->no_file && text[2] == '-';
         break;
     case '(':
@@ -296,8 +305,12 @@ static bool scan_command(struct scanner *sc)
             end_command(frame, SH_CLOSE);
         break;
     case ';':
-        sc->at += text[1] == ';';
-        end_command(frame, text[1] == ';' ? SH_DSEMI : SH_SEMI);
+        if (text[1] == ';' || text[1] == '&') {
+            sc->at++;
+            end_command(frame, SH_DSEMI);
+        } else {
+            end_command(frame, SH_SEMI);
+        }
         break;
     case '\n':
         end_command(frame, SH_NEWLINE);
@@ -434,6 +447,12 @@ static bool interpret(const char *word, const char *separators, struct sh_text *
             sh_text_append(out, &c, 1);
         } else if (c == '`' || ((c == '<' || c == '>') && !quote)) {
             return false;
+        } else if (c == '$' && !quote && *word == '\'') {
+            word++;
+            while (sh_dollar_quote_next(&word, &c))
+                sh_text_append(out, &c, 1);
+            if (!*word++)
+                return false;
         } else if (c == '$') {
             bool braced = *word == '{';
             size_t length = name_length(word + braced);
@@ -620,6 +639,12 @@ static void quote_typed(const char *text, size_t begin)
                 break;
         } else if (c == quote) {
             quote = 0;
+        } else if (!quote && c == '$' && text[i + 1] == '\'') {
+            const char *end = sh_dollar_quote_end(text + i + 2);
+
+            if (!end)
+                break;
+            i = (size_t)(end - text) - 1;
         } else if (!quote && (c == '\'' || c == '"')) {
             quote = c;
         } else if (c == '!' && quote != '\'' && i >= line) {

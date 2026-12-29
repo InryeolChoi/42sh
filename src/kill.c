@@ -57,8 +57,11 @@ static int list(char *const numbers[])
 static int kill_job(const struct sh_state *state, const char *spec, int signal)
 {
     struct sh_job *job = NULL;
-    enum sh_job_lookup found = state->jobs ? sh_jobs_find(state->jobs, spec, &job) : SH_JOB_NONE;
+    struct sh_jobs view;
+    enum sh_job_lookup found = SH_JOB_NONE;
 
+    if (state->jobs)
+        found = sh_jobs_find(sh_jobs_visible(state->jobs, &view), spec, &job);
     if (found != SH_JOB_FOUND)
         return complain(spec, found == SH_JOB_AMBIGUOUS ? "ambiguous job" : "no such job");
     if (sh_job_signal(job, signal) != 0)

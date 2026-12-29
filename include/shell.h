@@ -9,7 +9,8 @@
 enum sh_token_kind {
     SH_WORD, SH_NEWLINE, SH_SEMI, SH_AMP, SH_AND, SH_OR, SH_PIPE,
     SH_IN, SH_OUT, SH_APPEND, SH_HEREDOC, SH_HEREDOC_STRIP, SH_DUP_IN,
-    SH_DUP_OUT, SH_END, SH_OPEN, SH_CLOSE, SH_DSEMI
+    SH_DUP_OUT, SH_CLOBBER, SH_READ_WRITE, SH_END, SH_OPEN, SH_CLOSE, SH_DSEMI,
+    SH_FALL_THROUGH /* ";&" */
 };
 
 struct sh_token {
@@ -61,6 +62,7 @@ struct sh_node {
     char **words;
     size_t word_count;
     struct sh_redir *redirs;
+    bool falls_through; /* An SH_ITEM: the list of the next one runs, too. */
     unsigned references; /* Of functions, besides the tree. sh_node_free drops one. */
 };
 
@@ -89,6 +91,7 @@ struct sh_state {
     struct sh_var *vars;
     struct sh_jobs *jobs;
     const char *command_line;
+    bool echoed; /* What is evaluated is part of what verbose has already printed. */
     size_t line; /* The number of its first line in the input that it is from. */
     size_t command_begin;
     size_t command_end;
@@ -96,6 +99,7 @@ struct sh_state {
     bool exec_in_place;
     int last_status;
     bool interactive;
+    bool reads_input; /* Commands come from the standard input. */
     bool exit_requested;
     pid_t last_pid;
     pid_t pid; /* That of the shell, also in its subshells. */
@@ -106,6 +110,8 @@ struct sh_state {
     unsigned loops; /* Around the current command, in its function. */
     unsigned functions;
     unsigned depth;
+    unsigned options; /* Of enum sh_option. */
+    unsigned tested; /* If not 0, a failure is expected and errexit does nothing. */
     size_t option_offset; /* Of getopts in its argument. Setting OPTIND resets it. */
 };
 
@@ -146,9 +152,10 @@ bool sh_eval_stream(struct sh_state *state, FILE *input);
 bool sh_eval_text(struct sh_state *state, const char *text);
 /*
  * Run commands in the middle of another one, such as eval. The status is that of
- * the last one, or 0 if there is none. False after a syntax error.
+ * the last one, or 0 if there is none. False after a syntax error. echoed: the text
+ * is part of a command, so verbose does not print it again.
  */
-bool sh_eval_source(struct sh_state *state, const char *text, size_t first_line);
+bool sh_eval_source(struct sh_state *state, const char *text, size_t first_line, bool echoed);
 const char *sh_substitution_end(const char *source);
 const char *sh_procsub_end(const char *source);
 char *sh_capture_expansion(const struct sh_state *state, const char **raw, int *status);

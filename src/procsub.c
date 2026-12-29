@@ -4,6 +4,7 @@
 #include "jobs.h"
 #include "position.h"
 #include "trap.h"
+#include "quote.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -108,7 +109,7 @@ static void reset_signals(void)
  * keeps a pipe open and the reader sees the end of the file.
  */
 static void run_list(const struct sh_state *state, const char *list,
-    int ends[2], bool output)
+    int ends[2], bool output, const sigset_t *before)
 {
     struct sh_state copy = *state;
     struct sh_jobs jobs;
@@ -129,15 +130,17 @@ static void run_list(const struct sh_state *state, const char *list,
     close(ends[0]);
     close(ends[1]);
     reset_signals();
+    sigprocmask(SIG_SETMASK, before, NULL);
     if (state->interactive)
         signal(SIGTERM, SIG_DFL);
     sh_trap_enter_child();
     /* The list waits for its own children only. */
-    sh_jobs_init(&jobs, -1);
+    sh_jobs_inherit(&jobs, state->jobs, NULL);
     copy.jobs = &jobs;
     copy.interactive = false;
     copy.exec_in_place = false;
     copy.exit_requested = false;
+    copy.echoed = true;
     if (!sh_eval_text(&copy, list))
         copy.last_status = 0;
     copy.last_status = sh_trap_finish(&copy, copy.last_status);
@@ -360,6 +363,10 @@ static bool word_refers(const char *text, const char *name)
     while (*text) {
         if (*text == '\\' && text[1]) {
             text += 2;
+        } else if (text[0] == '$' && text[1] == '\'' && !quoted) {
+            text = sh_dollar_quote_end(text + 2);
+            if (!text)
+                return true;
         } else if (*text == '\'' && !quoted) {
             text = strchr(text + 1, '\'');
             if (!text)
@@ -432,7 +439,8 @@ static bool is_export(const char *text)
 static bool is_redirection(enum sh_token_kind kind)
 {
     return kind == SH_IN || kind == SH_OUT || kind == SH_APPEND
-        || kind == SH_DUP_IN || kind == SH_DUP_OUT;
+        || kind == SH_DUP_IN || kind == SH_DUP_OUT
+        || kind == SH_CLOBBER || kind == SH_READ_WRITE;
 }
 
 /* The 7 of 7>file: digits with the operator right behind them, as the parser
@@ -652,15 +660,16 @@ char *sh_procsub_create(const struct sh_state *state, const char *list,
     pid_t child;
     int keep;
     char *path;
+    sigset_t before;
 
     /* The child must not inherit output that is still in a buffer. */
     if (fflush(NULL) == EOF)
         return NULL;
     if (!make_pipe(ends))
         return NULL;
-    child = fork();
+    child = sh_fork(state->interactive || !sh_trap_is_set(SIGINT), &before);
     if (child == 0) {
-        run_list(state, list, ends, output);
+        run_list(state, list, ends, output, &before);
         _exit(127);
     }
     if (child < 0) {

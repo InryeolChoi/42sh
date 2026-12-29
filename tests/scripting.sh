@@ -387,7 +387,7 @@ expect 'missing file' 127 "$(status missing)"
 expect 'directory' 126 "$(status "$work")"
 printf 'echo\0' >binary
 expect 'binary' 126 "$(status binary)"
-expect 'option' 2 "$(status -x)"
+expect 'unknown option' 2 "$(status -Z)"
 expect 'syntax error' 2 "$(status -c 'if true; then fi')"
 expect 'missing end' 2 "$(status -c 'while true; do echo')"
 expect 'return outside' 1 "$(status -c 'return 3')"

@@ -1,6 +1,7 @@
 #include "shell.h"
 #include "heredoc.h"
 #include "position.h"
+#include "quote.h"
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -91,6 +92,16 @@ static enum sh_parse_result lex_take(struct lexer *lx, size_t count)
         lx->text[lx->text_len++] = lx->source[lx->pos++];
     }
     return SH_PARSE_OK;
+}
+
+/* The rest of a $'...' that starts at begin, from its opening quote on. */
+static enum sh_parse_result lex_take_dollar_quote(struct lexer *lx, size_t begin)
+{
+    const char *end = sh_dollar_quote_end(lx->source + lx->pos + 1);
+
+    if (!end)
+        return lex_fail(lx, begin, SH_PARSE_INCOMPLETE);
+    return lex_take(lx, (size_t)(end - lx->source) - lx->pos);
 }
 
 /* Open a construct starting at begin and take its last introducing byte. */
@@ -187,6 +198,8 @@ static enum sh_parse_result lex_take_dollar(struct lexer *lx)
             result = lex_push(lx, 'A', lx->pos);
         return result;
     }
+    if (next == '\'' && !(lx->depth > 0 && lx->frames[lx->depth - 1].quoted))
+        return lex_take_dollar_quote(lx, begin);
     /* $$ is a complete parameter: its second $ introduces nothing. */
     return next == '$' ? lex_take(lx, 1) : SH_PARSE_OK;
 }
@@ -231,6 +244,12 @@ static enum sh_parse_result lex_take_delimiter(struct lexer *lx)
 
         if (!quote && lex_is_delimiter(c))
             break;
+        if (!quote && c == '$' && lx->source[lx->pos + 1] == '\'') {
+            result = lex_take(lx, 1);
+            if (result == SH_PARSE_OK)
+                result = lex_take_dollar_quote(lx, lx->pos - 1);
+            continue;
+        }
         if (c == quote)
             quote = '\0';
         else if (!quote && (c == '\'' || c == '"'))
@@ -358,7 +377,8 @@ static void lex_follow(struct lexer *lx, struct lex_frame *frame)
     else if (*at == '<' || *at == '>')
         sh_position_operator(&frame->position, SH_OUT);
     else if (*at == ';')
-        sh_position_operator(&frame->position, at[1] == ';' ? SH_DSEMI : SH_SEMI);
+        sh_position_operator(&frame->position,
+            at[1] == ';' || at[1] == '&' ? SH_DSEMI : SH_SEMI);
     else if ((*at == '&' || *at == '|') && !joined)
         sh_position_operator(&frame->position, *at == '|' ? SH_PIPE : SH_AMP);
 }
@@ -420,7 +440,8 @@ static enum sh_parse_result lex_take_word(struct lexer *lx, bool stop_at_close)
             result = mode == '"' ? lex_pop(lx) : lex_push(lx, c, lx->pos);
         } else if (mode == '(' && c == '\n') {
             result = lex_take_bodies(lx);
-        } else if (mode == '(' && c == ';' && lx->source[lx->pos + 1] == ';') {
+        } else if (mode == '(' && c == ';'
+            && (lx->source[lx->pos + 1] == ';' || lx->source[lx->pos + 1] == '&')) {
             result = lex_take(lx, 2);
         } else if (mode == '(' && (c == '(' || c == ')')
             && sh_position_in_pattern(&top->position)) {
@@ -481,9 +502,11 @@ static enum sh_parse_result lex_operator(struct lexer *lx)
         /* Two-byte operators precede their one-byte prefixes. */
         {'&', '&', SH_AND}, {'&', '\0', SH_AMP},
         {'|', '|', SH_OR}, {'|', '\0', SH_PIPE},
-        {'<', '<', SH_HEREDOC}, {'<', '&', SH_DUP_IN}, {'<', '\0', SH_IN},
+        {'<', '<', SH_HEREDOC}, {'<', '&', SH_DUP_IN}, {'<', '>', SH_READ_WRITE},
+        {'<', '\0', SH_IN}, {'>', '|', SH_CLOBBER},
         {'>', '>', SH_APPEND}, {'>', '&', SH_DUP_OUT}, {'>', '\0', SH_OUT},
-        {';', ';', SH_DSEMI}, {';', '\0', SH_SEMI}, {'\n', '\0', SH_NEWLINE},
+        {';', ';', SH_DSEMI}, {';', '&', SH_FALL_THROUGH}, {';', '\0', SH_SEMI},
+        {'\n', '\0', SH_NEWLINE},
         {'(', '\0', SH_OPEN}, {')', '\0', SH_CLOSE},
     };
     size_t begin = lx->pos;

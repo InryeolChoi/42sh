@@ -142,7 +142,7 @@ static void run_action(struct sh_state *state, int signal)
         return;
     }
     state->jump = SH_JUMP_NONE;
-    sh_eval_source(state, action, sh_line_number(state));
+    sh_eval_source(state, action, sh_line_number(state), true);
     free(action);
     /* It can leave what it came into the middle of, too. */
     if (state->jump != SH_JUMP_NONE || state->exit_requested)
@@ -190,7 +190,7 @@ int sh_trap_finish(struct sh_state *state, int status)
     state->exit_requested = false;
     state->exec_in_place = false;
     state->jump = SH_JUMP_NONE;
-    sh_eval_source(state, action, sh_line_number(state));
+    sh_eval_source(state, action, sh_line_number(state), true);
     free(action);
     if (!state->exit_requested)
         state->last_status = status;

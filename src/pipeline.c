@@ -1,5 +1,6 @@
 #include "pipeline.h"
 #include "jobs.h"
+#include "options.h"
 #include "trap.h"
 
 #include <errno.h>
@@ -88,18 +89,21 @@ static pid_t start_stage(struct sh_state *state, struct sh_jobs *jobs, struct sh
                         const struct sh_node *stage, int input, const int ends[2],
                         bool foreground)
 {
-    pid_t pid = fork();
+    pid_t pid = sh_jobs_fork(jobs, job, foreground);
     bool null_input = !foreground && !jobs->control;
     struct sh_jobs own;
     int status;
 
     if (pid != 0)
         return pid;
-    sh_jobs_child(jobs, job, foreground);
     sh_trap_enter_child();
-    sh_jobs_destroy(jobs);
-    /* The stage waits for its own children only. */
-    sh_jobs_init(&own, -1);
+    /* The stage waits for its own children only, but "jobs | cat" shows those of the shell. */
+    if (foreground && stage->kind == SH_COMMAND) {
+        sh_jobs_inherit(&own, jobs, job);
+    } else {
+        sh_jobs_destroy(jobs);
+        sh_jobs_init(&own, -1);
+    }
     state->jobs = &own;
     if (!connect_input(input, null_input)
         || (ends[1] >= 0 && dup2(ends[1], STDOUT_FILENO) < 0)) {
@@ -136,9 +140,14 @@ int sh_run_pipeline(struct sh_state *state, const struct sh_node *node, bool for
     items = stages(node, &count);
     if (!items)
         return 1;
+    /* A stage can show what has ended by now. */
+    if (jobs->first)
+        sh_jobs_reap(jobs);
     command = sh_command_text(state);
     job = sh_job_new(jobs, command ? command : "pipeline", count);
     free(command);
+    if (job)
+        job->pipefail = sh_option_on(state, SH_PIPEFAIL);
     if (!foreground && job)
         sh_job_remember_status(job);
     if (!job) {

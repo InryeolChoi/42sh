@@ -17,6 +17,7 @@ if pid == 0:
     # A background job of a script ignores it, and so would the commands here.
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     os.environ.update(TERM="dumb", INPUTRC="/dev/null", HISTFILE="")
+    os.environ["SELF"] = shell
     os.execv(shell, [shell])
 
 
@@ -194,9 +195,68 @@ try:
     os.kill(pid, signal.SIGUSR1)
     enter(b"echo then$((1+1))", rb"U2\r\nthen2\r" + END)
 
+    # Without job control Ctrl-Z stops nothing, and Ctrl-C still ends the command.
+    enter(b"set +m; fg", rb"no job control\r" + END)
+    start(b"sleep 30; echo no$((1+1))")
+    os.write(terminal, b"\x1a")
+    time.sleep(0.2)
+    out = stop(b"\x03")
+    assert b"no2" not in out, out
+    # What runs in the background goes on: at the prompt, and behind another command.
+    enter(b"later() { sleep 2; echo function; }", END)
+    for job, word in (
+        (b"sh -c 'sleep 2; echo command' &", b"command"),
+        (b"(sleep 2; echo subshell) &", b"subshell"),
+        (b"sleep 2 | { cat; echo pipeline; } &", b"pipeline"),
+        (b"later &", b"function"),
+    ):
+        enter(job, END)
+        os.write(terminal, b"dropped")
+        until(rb"dropped")
+        os.write(terminal, b"\x03")
+        until(END)
+        start(b"sleep 30")
+        stop(b"\x03")
+        out = enter(b"wait $!; echo status$?", rb"\nstatus\d+\r")
+        assert b"\n" + word + b"\r" in out, (job, out)
+        assert b"status0" in out, (job, out)
+    enter(b"set -m", END)
+    # A script with job control ends when Ctrl-C ends its job.
+    start(b"$SELF -c 'set -m; sleep 30; echo no'")
+    out = stop(b"\x03")
+    assert b"\nno\r" not in out, out
+    enter(b"echo own$((1+1))", rb"\nown2\r" + END)
+    # With notify the end of a job is told while a line is typed, which stays.
+    enter(b"set -b; sleep 0.5 &", END)
+    os.write(terminal, b"echo ty")
+    until(rb"Done[^\n]*sleep 0.5 &\r\n[^\n]*echo ty")
+    enter(b"ped", rb"\ntyped\r" + END)
+    # Neither an unset parameter nor noexec ends an interactive shell.
+    enter(b"set -un; echo $unset_one; echo no$((1+1))", rb"parameter not set\r" + END)
+    enter(b"set +un -o ignoreeof; echo on$((1+1))", rb"\non2\r" + END)
+    os.write(terminal, b"\x04")
+    until(rb'use "exit"[^\n]*\r' + END)
+    enter(b"set +o ignoreeof +b", END)
+
     # So does the shell after nesting too deeply.
     enter(b"deep() { deep; }; deep; echo no$((1+1))", rb"too deeply\r" + END)
     enter(b"echo still$((1+1))", rb"\nstill2\r" + END)
+    # The parts of a pipeline and a substitution show the jobs of the shell.
+    enter(b"sleep 30 &", END)
+    enter(b"jobs | cat", rb"\n\[\d+\] \+ Running sleep 30 &\r" + END)
+    enter(b"kill $(jobs -p %%); wait $!; echo gone$?", rb"\ngone143\r\n[^$]*" + re.escape(PROMPT))
+    enter(b"set -o pipefail", END)
+    start(b"sleep 30 | true")
+    stop(b"\x03")
+    enter(b"echo status$?", rb"\nstatus130\r" + END)
+    enter(b"(sleep 1; exit 3) | true &", END)
+    enter(b"wait $!; echo status$?", rb"\nstatus3\r")
+    enter(b"set +o pipefail", END)
+    # The quote stays open, and "!" in it is no event.
+    enter(b"echo $'a", rb"\n> ")
+    enter(b"b\\' !! c'", rb"\nb' !! c\r" + END)
+    enter(b"case a in a) echo one$((1));&", rb"\n> ")
+    enter(b"b) echo two$((2));; esac", rb"\none1\r\ntwo2\r" + END)
     os.write(terminal, b"exit 7\r")
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:

@@ -59,9 +59,9 @@ char *sh_script_read(const char *path, int *status)
 }
 
 /* Run the text as if it stood here. What is wrong with it ends some shells. */
-static int run_text(struct sh_state *state, const char *text, size_t first_line)
+static int run_text(struct sh_state *state, const char *text, size_t first_line, bool echoed)
 {
-    return sh_eval_source(state, text, first_line) ? state->last_status
+    return sh_eval_source(state, text, first_line, echoed) ? state->last_status
                                                    : state->last_status | SH_SPECIAL_ERROR;
 }
 
@@ -87,7 +87,7 @@ int sh_eval_builtin(struct sh_state *state, char *const argv[])
             *end++ = ' ';
         end = stpcpy(end, argv[i]);
     }
-    status = run_text(state, text, sh_line_number(state));
+    status = run_text(state, text, sh_line_number(state), true);
     free(text);
     return status;
 }
@@ -124,12 +124,28 @@ static char *find_script(const struct sh_state *state, const char *name)
     }
 }
 
+int sh_source_file(struct sh_state *state, const char *path)
+{
+    int status;
+    char *text = sh_script_read(path, &status);
+
+    if (!text)
+        return 1 | SH_SPECIAL_ERROR;
+    /* A return ends the script as it does a function. */
+    state->functions++;
+    status = run_text(state, text, 1, false);
+    state->functions--;
+    if (state->jump == SH_JUMP_RETURN)
+        state->jump = SH_JUMP_NONE;
+    free(text);
+    return status;
+}
+
 int sh_source_builtin(struct sh_state *state, char *const argv[])
 {
     size_t first = argv[1] && strcmp(argv[1], "--") == 0 ? 2 : 1;
     struct sh_params outer = state->params;
     char *path;
-    char *text;
     int status;
 
     if (!argv[first]) {
@@ -137,28 +153,21 @@ int sh_source_builtin(struct sh_state *state, char *const argv[])
         return 2 | SH_SPECIAL_ERROR;
     }
     path = find_script(state, argv[first]);
-    if (!path)
+    if (!path) {
         fprintf(stderr, "42sh: .: %s: not found\n", argv[first]);
-    text = path ? sh_script_read(path, &status) : NULL;
-    free(path);
-    if (!text)
         return 1 | SH_SPECIAL_ERROR;
+    }
     /* Without arguments it sees, and can set, those of its caller. */
     if (argv[first + 1]) {
         state->params = (struct sh_params){.items = (char **)argv + first + 1};
         while (state->params.items[state->params.count])
             state->params.count++;
     }
-    /* A return ends the script as it does a function. */
-    state->functions++;
-    status = run_text(state, text, 1);
-    state->functions--;
-    if (state->jump == SH_JUMP_RETURN)
-        state->jump = SH_JUMP_NONE;
+    status = sh_source_file(state, path);
+    free(path);
     if (argv[first + 1]) {
         sh_params_free(&state->params);
         state->params = outer;
     }
-    free(text);
     return status;
 }
