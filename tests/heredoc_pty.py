@@ -78,14 +78,17 @@ try:
     # An error does not hold up the lines behind it, but an interrupt drops them.
     paste(b"echo a )\necho after$((1+1))")
     until_prompt(b"after2\r\n")
-    paste(b"echo up$((1+1)); sleep 30\necho dropped$((1+1))")
-    until(b"up2\r\n")
-    time.sleep(0.2)
-    os.write(terminal, b"\x03")
-    out = until(PROMPT)
-    os.write(terminal, b"echo status$?\r")
-    out += until_prompt(b"status130\r\n")
-    assert b"dropped2" not in out, out
+    # It does so whatever else runs on the line that is interrupted.
+    for rest in (b"", b"; /bin/true", b"; (exit 0)", b" || /bin/echo no", b"; sleep 0 | cat"):
+        paste(b"echo up$((1+1)); sleep 30" + rest + b"\necho dropped$((1+1))")
+        until(b"up2\r\n")
+        time.sleep(0.2)
+        os.write(terminal, b"\x03")
+        out = until(PROMPT)
+        os.write(terminal, b"echo done$((1+1)) status$?\r")
+        out += until_prompt(b"done2 status")
+        assert b"dropped2" not in out, (rest, out)
+        assert rest or b"done2 status130\r\n" in out, out
     # The status of the interrupt is no reason to drop anything later.
     os.write(terminal, b"(exit 130)\r")
     until(PROMPT)
