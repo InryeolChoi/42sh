@@ -52,6 +52,17 @@ for list in '( %s )' '{ %s; } | cat' '{ %s; } & wait'; do
 3'
 done
 test "$("$shell" -c 'sleep 0 & p=$!; (test "$!" = "$p" && echo same)')" = same
+# A child that ended with 130 does not end the wait for the rest.
+test "$("$shell" -c '/bin/sh -c "exit 130" & a=$!
+/bin/sh -c "sleep 0.2; echo last; exit 5" & c=$!
+wait $a; echo $?; wait $a $c; echo $?')" = '130
+last
+5'
+# Temporary assignments see the last background process, and so does the command.
+test "$("$shell" -c 'sleep 0 & p=$!; saved=$! /bin/sh -c '\''echo "$saved"'\'' | grep -cx "$p"
+a=1 b=$! c=2 /bin/sh -c '\''echo "$b"'\'' | grep -cx "$p"; a=1 wait $!; echo $?')" = '1
+1
+0'
 status=0
 "$shell" -c 'wait 1' >"$work/wait-out" 2>"$work/wait-error" || status=$?
 test "$status" -eq 127

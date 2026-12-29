@@ -183,6 +183,7 @@ static bool copy_state(struct sh_state *copy, const struct sh_state *state)
 
     *copy = (struct sh_state){
         .last_status = state->last_status,
+        .last_pid = state->last_pid,
         .jobs = state->jobs,
         .command_line = state->command_line,
         .command_begin = state->command_begin,
@@ -324,21 +325,15 @@ static int run_with_assignments(struct sh_state *state, const struct sh_node *no
     int status = 1;
 
     if (first == 0) {
-        if (strcmp(argv[0], "exit") != 0)
-            state->exit_warning = false;
         if (sh_is_builtin(argv[0]))
             return builtin(state, state, argv, node->redirs);
         return run_external(state, state, argv, node->redirs);
     }
     if (special_builtin(argv[0])) {
-        if (strcmp(argv[0], "exit") != 0)
-            state->exit_warning = false;
         if (!apply_assignments(state, NULL, node, first, true, NULL))
             return expansion_failed(state);
         return builtin(state, state, argv, node->redirs);
     }
-    if (strcmp(argv[0], "exit") != 0)
-        state->exit_warning = false;
     if (!copy_state(&child, state))
         return 1;
     if (!apply_assignments(&child, state, node, first, true, NULL)) {
@@ -385,6 +380,7 @@ static int command(struct sh_state *state, const struct sh_node *node)
     struct sh_fields fields = {0};
     int substatus = 0;
     int status;
+    bool expanded;
 
     while (first < node->word_count) {
         char *name = assignment_name(node->words[first]);
@@ -393,7 +389,11 @@ static int command(struct sh_state *state, const struct sh_node *node)
         free(name);
         first++;
     }
-    if (!expand_words(state, node, first, &fields, &substatus))
+    expanded = expand_words(state, node, first, &fields, &substatus);
+    /* Whatever is not another exit makes the next one warn again. */
+    if (!expanded || fields.count == 0 || strcmp(fields.items[0], "exit") != 0)
+        state->exit_warning = false;
+    if (!expanded)
         status = expansion_failed(state);
     else if (fields.count == 0)
         status = run_without_command(state, node, first, substatus);
@@ -481,6 +481,7 @@ static int execute_leaf(struct sh_state *state, const struct sh_node *node)
     }
     if (node->kind == SH_GROUP)
         return execute_group(state, node);
+    state->exit_warning = false;
     if (node->kind == SH_SUBSHELL) {
         state->command_begin = node->begin;
         state->command_end = node->end;

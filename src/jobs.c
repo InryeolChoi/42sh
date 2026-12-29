@@ -18,6 +18,9 @@ static const int job_signals[SH_JOBS_SIGNALS] = {
 /* Attempts to be moved to the foreground; an orphaned group never stops. */
 #define FOREGROUND_TRIES 16
 
+/* The signal that told a waiting shell to stop, or zero. */
+static volatile sig_atomic_t wait_signal;
+
 static void set_signal(int signal, void (*handler)(int))
 {
     struct sigaction action = {.sa_handler = handler};
@@ -439,90 +442,119 @@ static int wait_status(int status)
     return WEXITSTATUS(status);
 }
 
-int sh_jobs_wait_pid(struct sh_jobs *jobs, pid_t pid)
+static void note_signal(int signal)
+{
+    if (signal != SIGCHLD)
+        wait_signal = signal;
+}
+
+void sh_jobs_watch_begin(const struct sh_jobs *jobs, struct sh_jobs_watch *watch)
+{
+    sigset_t held;
+
+    sigaction(SIGINT, NULL, &watch->interrupt);
+    sigaction(SIGTSTP, NULL, &watch->suspend);
+    sigemptyset(&held);
+    sigaddset(&held, SIGCHLD);
+    /* A shell without a handler is meant to end by SIGINT, or to ignore it. */
+    if (watch->interrupt.sa_handler != SIG_DFL
+        && watch->interrupt.sa_handler != SIG_IGN)
+        sigaddset(&held, SIGINT);
+    if (jobs->control)
+        sigaddset(&held, SIGTSTP);
+    sigprocmask(SIG_BLOCK, &held, &watch->mask);
+    wait_signal = 0;
+    sigaction(SIGCHLD, NULL, &watch->child);
+    set_signal(SIGCHLD, note_signal);
+    if (sigismember(&held, SIGINT))
+        set_signal(SIGINT, note_signal);
+    if (sigismember(&held, SIGTSTP))
+        set_signal(SIGTSTP, note_signal);
+}
+
+void sh_jobs_watch_end(const struct sh_jobs_watch *watch)
+{
+    /* Before the mask, so that a late signal meets the shell's own action. */
+    sigaction(SIGCHLD, &watch->child, NULL);
+    sigaction(SIGINT, &watch->interrupt, NULL);
+    sigaction(SIGTSTP, &watch->suspend, NULL);
+    sigprocmask(SIG_SETMASK, &watch->mask, NULL);
+}
+
+/*
+ * Sleep until the process ends or stops, which is then recorded, and return
+ * zero, or until a signal tells the shell to stop waiting, and return that.
+ */
+static int await_process(struct sh_jobs *jobs, struct sh_job *job,
+    struct sh_process *process, const struct sh_jobs_watch *watch)
+{
+    int options = WNOHANG | (jobs->control ? WUNTRACED : 0);
+
+    while (!wait_process(jobs, job, process, options)) {
+        if (wait_signal)
+            return wait_signal;
+        sigsuspend(&watch->mask);
+    }
+    return 0;
+}
+
+int sh_jobs_wait_pid(struct sh_jobs *jobs, pid_t pid,
+    const struct sh_jobs_watch *watch, int *status)
 {
     struct sh_job *owner = NULL;
     struct sh_process *process = find_process(jobs, pid, &owner);
-    int status;
+    int raw;
 
     if (!process) {
-        if (sh_jobs_take_completed(jobs, pid, &status))
-            return wait_status(status);
-        errno = ECHILD;
-        return 127;
-    }
-    if (process->state == SH_JOB_STOPPED)
-        return 128 + WSTOPSIG(process->status);
-    if (process->state == SH_JOB_DONE) {
-        if (sh_jobs_take_completed(jobs, pid, &status))
-            return wait_status(status);
-        return sh_job_status(owner);
-    }
-    for (;;) {
-        pid_t result = waitpid(pid, &status, 0);
-
-        if (result == pid) {
-            record(jobs, owner, process, status);
-            return wait_status(status);
+        if (sh_jobs_take_completed(jobs, pid, &raw)) {
+            *status = wait_status(raw);
+        } else {
+            *status = 127;
+            errno = ECHILD;
         }
-        if (result < 0 && errno == EINTR)
-            return -1;
-        if (result < 0 && errno == ECHILD) {
-            process->lost = true;
-            set_state(jobs, owner, process, SH_JOB_DONE, 0);
-            return 127;
-        }
-        if (result == 0)
-            return 0;
+        return 0;
     }
-}
+    if (process->state == SH_JOB_RUNNING) {
+        int signal = await_process(jobs, owner, process, watch);
 
-int sh_jobs_wait_job(struct sh_jobs *jobs, struct sh_job *job)
-{
-    const struct sh_process *process;
-
-    for (size_t i = 0; i < job->count; i++) {
-        struct sh_process *process = &job->processes[i];
-
-        if (process->state == SH_JOB_STOPPED)
-            continue;
-        if (process->state == SH_JOB_DONE)
-            continue;
-        for (;;) {
-            int raw;
-
-            if (waitpid(process->pid, &raw, 0) == process->pid) {
-                record(jobs, job, process, raw);
-                break;
-            }
-            if (errno == EINTR)
-                return -1;
-            if (errno == ECHILD) {
-                process->lost = true;
-                set_state(jobs, job, process, SH_JOB_DONE, 0);
-                break;
-            }
-        }
+        if (signal)
+            return signal;
     }
-    process = deciding(job);
-    if (!process)
-        return 127;
-    if (process->state == SH_JOB_STOPPED)
-        return 128 + WSTOPSIG(process->status);
     if (process->lost)
-        return 127;
-    if (WIFSIGNALED(process->status))
-        return 128 + WTERMSIG(process->status);
-    return WEXITSTATUS(process->status);
+        *status = 127;
+    else if (process->state == SH_JOB_STOPPED)
+        *status = 128 + WSTOPSIG(process->status);
+    else
+        *status = wait_status(process->status);
+    return 0;
 }
 
-int sh_jobs_wait_all(struct sh_jobs *jobs)
+int sh_jobs_wait_job(struct sh_jobs *jobs, struct sh_job *job,
+    const struct sh_jobs_watch *watch, int *status)
+{
+    for (size_t i = 0; i < job->count; i++) {
+        if (job->processes[i].state == SH_JOB_RUNNING) {
+            int signal = await_process(jobs, job, &job->processes[i], watch);
+
+            if (signal)
+                return signal;
+        }
+    }
+    *status = sh_job_status(job);
+    return 0;
+}
+
+int sh_jobs_wait_all(struct sh_jobs *jobs, const struct sh_jobs_watch *watch)
 {
     for (struct sh_job *job = jobs->first; job; job = job->next) {
+        int status;
+        int signal;
+
         if (sh_job_state(job) == SH_JOB_STOPPED)
             continue;
-        if (sh_jobs_wait_job(jobs, job) < 0)
-            return -1;
+        signal = sh_jobs_wait_job(jobs, job, watch, &status);
+        if (signal)
+            return signal;
     }
     return 0;
 }

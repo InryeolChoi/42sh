@@ -450,54 +450,57 @@ static bool parse_pid(const char *text, pid_t *pid)
     return true;
 }
 
+/*
+ * Wait for one operand of wait. Zero with its *status, or the signal that told
+ * the shell to stop waiting.
+ */
+static int wait_operand(struct sh_jobs *jobs, const char *operand,
+                        const struct sh_jobs_watch *watch, int *status)
+{
+    struct sh_job *job;
+    pid_t pid;
+    int signal;
+
+    if (operand[0] == '%') {
+        if (sh_jobs_find(jobs, operand, &job) == SH_JOB_FOUND)
+            return sh_jobs_wait_job(jobs, job, watch, status);
+        diagnostic("wait", "no such job");
+        *status = 127;
+        return 0;
+    }
+    if (!parse_pid(operand, &pid)) {
+        diagnostic("wait", "invalid process id");
+        *status = 1;
+        return 0;
+    }
+    errno = 0;
+    signal = sh_jobs_wait_pid(jobs, pid, watch, status);
+    if (!signal && *status == 127 && errno == ECHILD)
+        diagnostic("wait", "not a child of this shell");
+    return signal;
+}
+
 static int wait_builtin(struct sh_state *state, char *const argv[])
 {
+    struct sh_jobs_watch watch;
     int status = 0;
+    int signal = 0;
 
     if (!state->jobs)
         return 0;
-    if (!argv[1]) {
-        if (sh_jobs_wait_all(state->jobs) < 0) {
-            sh_editor_take_interrupt();
-            fputc('\n', stderr);
-            return 130;
-        }
-        return 0;
-    }
-    for (size_t i = 1; argv[i]; i++) {
-        struct sh_job *job;
-        pid_t pid;
-
-        if (argv[i][0] == '%') {
-            enum sh_job_lookup result = sh_jobs_find(state->jobs, argv[i], &job);
-
-            if (result != SH_JOB_FOUND) {
-                diagnostic("wait", "no such job");
-                status = 127;
-            } else {
-                status = sh_jobs_wait_job(state->jobs, job);
-                if (status < 0) {
-                    sh_editor_take_interrupt();
-                    fputc('\n', stderr);
-                    status = 130;
-                }
-            }
-        } else if (!parse_pid(argv[i], &pid)) {
-            diagnostic("wait", "invalid process id");
-            status = 1;
-        } else {
-            errno = 0;
-            status = sh_jobs_wait_pid(state->jobs, pid);
-            if (status < 0) {
-                sh_editor_take_interrupt();
-                fputc('\n', stderr);
-                status = 130;
-            } else if (status == 127 && errno == ECHILD) {
-                diagnostic("wait", "not a child of this shell");
-            }
-        }
-    }
-    return status;
+    sh_jobs_watch_begin(state->jobs, &watch);
+    /* Ctrl-C may have come just before the watch began. */
+    if (sh_editor_take_interrupt())
+        signal = SIGINT;
+    else if (!argv[1])
+        signal = sh_jobs_wait_all(state->jobs, &watch);
+    for (size_t i = 1; argv[i] && !signal; i++)
+        signal = wait_operand(state->jobs, argv[i], &watch, &status);
+    sh_jobs_watch_end(&watch);
+    if (!signal)
+        return status;
+    fputc('\n', stderr);
+    return 128 + signal;
 }
 
 static int job_lookup(struct sh_jobs *jobs, const char *name, const char *spec,
