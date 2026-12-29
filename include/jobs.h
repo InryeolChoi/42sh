@@ -55,6 +55,7 @@ struct sh_job {
     struct termios modes; /* Terminal modes of the job when it stopped. */
     unsigned long recency;
     char *command;
+    bool remember_status; /* Keep this job's last process status. */
     size_t capacity;
     size_t count;
     struct sh_process processes[];
@@ -62,8 +63,16 @@ struct sh_job {
 
 #define SH_JOBS_SIGNALS 5
 
+struct sh_completed {
+    struct sh_completed *next;
+    pid_t pid;
+    int status;
+};
+
 struct sh_jobs {
     struct sh_job *first; /* Ascending id. */
+    struct sh_completed *completed; /* Finished background statuses, newest first. */
+    size_t completed_count;
     unsigned long recency;
     bool control;
     bool child;
@@ -96,6 +105,9 @@ void sh_jobs_destroy(struct sh_jobs *jobs);
 /* Create a job able to hold capacity processes. Null when out of memory. */
 struct sh_job *sh_job_new(struct sh_jobs *jobs, const char *command,
     size_t capacity);
+
+/* Mark the job whose final process status is retained for wait. */
+void sh_job_remember_status(struct sh_job *job);
 
 /* Parent side of fork. False only if capacity is exceeded. */
 bool sh_job_add(struct sh_job *job, pid_t pid);
@@ -149,5 +161,49 @@ enum sh_job_state sh_job_state(const struct sh_job *job);
 
 /* Shell status of a stopped or completed job, from its last process. */
 int sh_job_status(const struct sh_job *job);
+
+/* True when at least one registered job is stopped. */
+bool sh_jobs_have_stopped(const struct sh_jobs *jobs);
+
+/* True when at least one registered job is still running. */
+bool sh_jobs_have_running(const struct sh_jobs *jobs);
+
+/* What to restore after sh_jobs_watch_end. */
+struct sh_jobs_watch {
+    struct sigaction child;
+    struct sigaction interrupt;
+    struct sigaction suspend;
+    sigset_t mask;
+};
+
+/*
+ * The functions below that wait need a watch, begun once for all of them. In
+ * between, SIGCHLD is held back until the shell sleeps, and so are SIGINT, if
+ * the shell handles it, and SIGTSTP under job control. None can be missed.
+ */
+void sh_jobs_watch_begin(const struct sh_jobs *jobs, struct sh_jobs_watch *watch);
+void sh_jobs_watch_end(const struct sh_jobs_watch *watch);
+
+/*
+ * These return zero once there is a status, which may well be 130 if a child
+ * ended with it. Otherwise they return the signal, SIGINT or SIGTSTP, that told
+ * the shell to stop waiting; the job is as it was and *status is not set.
+ * Under job control a process that stops, or was stopped, ends the wait for it
+ * with 128 + its stop signal.
+ */
+
+/* Wait for one process. An unknown one gives 127 with errno ECHILD. */
+int sh_jobs_wait_pid(struct sh_jobs *jobs, pid_t pid,
+    const struct sh_jobs_watch *watch, int *status);
+
+/* Wait for all processes in a job; its status is that of the last one. */
+int sh_jobs_wait_job(struct sh_jobs *jobs, struct sh_job *job,
+    const struct sh_jobs_watch *watch, int *status);
+
+/* Wait for all running jobs. Stopped jobs are left alone. */
+int sh_jobs_wait_all(struct sh_jobs *jobs, const struct sh_jobs_watch *watch);
+
+/* Find a retained finished status. False when it is unknown. */
+bool sh_jobs_take_completed(struct sh_jobs *jobs, pid_t pid, int *status);
 
 #endif

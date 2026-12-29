@@ -97,6 +97,14 @@ static struct sh_node *parse_join(enum sh_node_kind kind, struct sh_node *left,
     node->kind = kind;
     node->left = left;
     node->right = right;
+    if (left) {
+        node->begin = left->begin;
+        node->end = left->end;
+    }
+    if (right) {
+        node->begin = left ? node->begin : right->begin;
+        node->end = right->end;
+    }
     return node;
 }
 
@@ -144,6 +152,7 @@ static enum sh_parse_result parse_command_into(struct parser *ps,
     size_t end = ps->pos;
     int unused;
 
+    node->begin = ps->items[ps->pos].begin;
     while (parse_kind(ps, end) == SH_WORD || parse_is_redir(parse_kind(ps, end)))
         end++;
     /* Upper bound on the words, plus a null terminator. */
@@ -165,6 +174,7 @@ static enum sh_parse_result parse_command_into(struct parser *ps,
         node->word_count++;
         ps->pos++;
     }
+    node->end = ps->items[ps->pos - 1].end;
     return SH_PARSE_OK;
 }
 
@@ -204,6 +214,8 @@ static enum sh_parse_result parse_group(struct parser *ps, struct sh_node **out,
     struct sh_node *node;
     struct sh_redir **tail;
     enum sh_parse_result result;
+    size_t opening = ps->items[ps->pos].begin;
+    size_t closing;
     int unused;
 
     if (ps->nesting >= 128)
@@ -221,6 +233,7 @@ static enum sh_parse_result parse_group(struct parser *ps, struct sh_node **out,
         sh_node_free(body);
         return result;
     }
+    closing = ps->items[ps->pos].end;
     ps->pos++;
     node = parse_join(group, body, NULL);
     if (!node)
@@ -229,6 +242,10 @@ static enum sh_parse_result parse_group(struct parser *ps, struct sh_node **out,
     while (result == SH_PARSE_OK && (parse_is_redir(parse_kind(ps, ps->pos))
         || parse_io_number(ps, ps->pos, &unused)))
         result = parse_redir(ps, &tail);
+    node->begin = opening;
+    node->end = closing;
+    if (result == SH_PARSE_OK && ps->pos > 0)
+        node->end = ps->items[ps->pos - 1].end;
     if (result != SH_PARSE_OK) {
         sh_node_free(node);
         return result;
@@ -343,8 +360,13 @@ static enum sh_parse_result parse_program(struct parser *ps, struct sh_node **ro
             sh_node_free(item);
             return parse_fail(ps, SH_PARSE_SYNTAX);
         }
-        if (separator == SH_AMP)
+        if (separator == SH_AMP) {
+            size_t separator_end = ps->items[ps->pos].end;
+
             result = parse_extend(ps, SH_ASYNC, &item, NULL);
+            if (result == SH_PARSE_OK)
+                item->end = separator_end;
+        }
         if (result == SH_PARSE_OK && *root)
             result = parse_extend(ps, SH_SEQUENCE, root, item);
         else if (result == SH_PARSE_OK)
