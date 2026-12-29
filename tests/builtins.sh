@@ -175,7 +175,8 @@ compare 'times'
 compare_out 'ulimit -n 100; ulimit -n; ulimit -Sn; ulimit -Hn'
 compare_out 'ulimit -S -n 50; ulimit -n; ulimit -Hn'
 compare_out 'ulimit -c 0; ulimit -c'
-compare 'ulimit -x'
+# -x is a real option of Linux Bash (file locks), so use a letter that no Bash has.
+compare 'ulimit -@'
 compare 'ulimit -n 99999999999'
 test "$("$shell" -c 'ulimit -a' | grep -c '(')" -ge 6
 # A shell started in a directory that was removed still runs its command or script.
