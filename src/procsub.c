@@ -32,11 +32,17 @@ static size_t waiting_count;
 static size_t waiting_capacity;
 static sigset_t saved_mask;
 
-/* Does the command redirect this descriptor? */
+/* Does the command redirect this descriptor, or copy it? */
 static bool reserved(const struct sh_redir *redirs, int fd)
 {
     for (; redirs; redirs = redirs->next) {
+        char name[32];
+
         if (redirs->fd == fd)
+            return true;
+        snprintf(name, sizeof name, "%d", fd);
+        if ((redirs->kind == SH_DUP_IN || redirs->kind == SH_DUP_OUT)
+            && strcmp(redirs->word, name) == 0)
             return true;
     }
     return false;
@@ -110,6 +116,8 @@ static void run_list(const struct sh_state *state, const char *list,
     waiting_count = 0;
     for (struct entry *entry = entries; entry; entry = entry->next)
         close(entry->fd);
+    entries = NULL;
+    current = NULL;
     if (output) {
         if (dup2(ends[0], STDIN_FILENO) < 0)
             _exit(1);
@@ -219,7 +227,8 @@ static bool remember(pid_t child)
             }
         }
     }
-    if (ok)
+    /* It may have ended before the signal was blocked. */
+    if (ok && waitpid(child, NULL, WNOHANG) == 0)
         waiting[waiting_count++] = child;
     unblock_chld();
     return ok;

@@ -58,6 +58,68 @@ test "$("$shell" -c 'false <(echo x); echo "$?"')" = 1
 test "$("$shell" -c 'echo <(echo x) 10</dev/null' | norm)" = /dev/fd/N
 test "$("$shell" -c 'echo <(echo x) 10</dev/null' | grep -c '/dev/fd/10$')" = 0
 
+# The rest of the line with "<<" is still part of the list, and several bodies
+# follow in order. Both kinds of substitution use the same rule.
+for list in 'cat <<A - <<B
+)a
+A
+)b
+B
+' 'cat <<E; echo ")
+("
+)b
+E
+' 'cat <<\E
+)b
+E
+' 'cat <<"E F"
+)b
+E F
+' 'cat <<-E
+	)b
+	E
+' 'cat <<E
+)b
+E' '(cat <<E) | cat
+)b
+E
+' 'cat <<E # )
+)b
+E
+'; do
+    out=$("$shell" -c "cat <( $list)")
+    test "${out%%b*}" = ')'
+    test "$("$shell" -c "echo \"\$( $list)\"")" = "$out"
+done
+test "$("$shell" -c 'cat <<A - <(cat <<B
+b)
+B
+)
+a
+A')" = 'a
+b)'
+test "$("$shell" -c 'echo $((echo a # )
+) | cat)')" = a
+
+# The lines of a list inside a list are not the body of the outer document.
+test "$("$shell" -c 'cat <(cat <<A - <(cat <<B
+b)
+B
+)
+a)
+A
+)')" = 'a)
+b)'
+
+# A list does not see the substitutions of the command around it.
+test "$("$shell" -c 'cat <(echo a) <(cat <(echo b) <(echo c))')" = 'a
+b
+c'
+# A descriptor that the command copies is never taken for a substitution.
+if "$shell" -c 'cat <(echo x) <&10' >/dev/null 2>&1; then
+    exit 1
+fi
+
 # The scopes of the commands are paired, however deep the groups nest.
 open=''
 shut=''

@@ -22,6 +22,13 @@ struct lex_frame {
     size_t begin;
 };
 
+/* A here-document of a substitution whose body has not been reached yet. */
+struct lex_document {
+    char *delimiter;
+    bool strip;
+    size_t substitution; /* The frame it belongs to. */
+};
+
 struct lexer {
     const char *source;
     size_t pos;
@@ -33,6 +40,9 @@ struct lexer {
     size_t depth;
     size_t frame_cap;
     size_t parens;
+    struct lex_document *documents;
+    size_t document_count;
+    size_t document_cap;
     struct sh_tokens *out;
     size_t token_cap;
 };
@@ -96,9 +106,29 @@ static enum sh_parse_result lex_push(struct lexer *lx, char kind, size_t begin)
     return lex_take(lx, 1);
 }
 
+/* Forget the pending here-documents from the given one on. */
+static void lex_drop_documents(struct lexer *lx, size_t first)
+{
+    while (lx->document_count > first)
+        free(lx->documents[--lx->document_count].delimiter);
+}
+
+static void lex_release(struct lexer *lx)
+{
+    lex_drop_documents(lx, 0);
+    free(lx->documents);
+    free(lx->text);
+    free(lx->frames);
+}
+
 static enum sh_parse_result lex_pop(struct lexer *lx)
 {
+    size_t kept = lx->document_count;
+
     lx->depth--;
+    while (kept > 0 && lx->documents[kept - 1].substitution >= lx->depth)
+        kept--;
+    lex_drop_documents(lx, kept);
     if (lx->frames[lx->depth].kind == '(' || lx->frames[lx->depth].kind == 'A')
         lx->parens--;
     return lex_take(lx, 1);
@@ -170,99 +200,127 @@ static bool lex_procsub(const struct lexer *lx, char c)
 }
 
 /*
- * A here-document inside a substitution. Its body starts on the line after
- * the command and ends at the line with the delimiter. The text of the body
- * is taken as it is, as the words of a document are.
+ * The frame of the substitution that holds the current place. Subshells
+ * inside it share its lines, and so its here-documents.
+ */
+static size_t lex_substitution(const struct lexer *lx)
+{
+    size_t frame = lx->depth - 1;
+
+    while (frame > 0 && lx->source[lx->frames[frame].begin] == '('
+        && lx->frames[frame - 1].kind == '(')
+        frame--;
+    return frame;
+}
+
+/* Take the raw delimiter of a here-document, up to an unquoted blank or
+   operator. */
+static enum sh_parse_result lex_take_delimiter(struct lexer *lx)
+{
+    enum sh_parse_result result = SH_PARSE_OK;
+    char quote = '\0';
+
+    while (result == SH_PARSE_OK && lx->source[lx->pos]) {
+        char c = lx->source[lx->pos];
+
+        if (!quote && lex_is_delimiter(c))
+            break;
+        if (c == quote)
+            quote = '\0';
+        else if (!quote && (c == '\'' || c == '"'))
+            quote = c;
+        else if (c == '\\' && quote != '\'' && lx->source[lx->pos + 1])
+            result = lex_take(lx, 1);
+        if (result == SH_PARSE_OK)
+            result = lex_take(lx, 1);
+    }
+    return result;
+}
+
+/*
+ * A "<<" inside a substitution. The rest of its line is ordinary text, and
+ * the body follows the next newline, so only the delimiter is noted here.
  */
 static enum sh_parse_result lex_take_heredoc(struct lexer *lx)
 {
-    enum sh_parse_result result = SH_PARSE_OK;
+    enum sh_parse_result result = lex_take(lx, 2);
+    void *documents = lx->documents;
+    struct lex_document document = {.substitution = lex_substitution(lx)};
+    size_t begin;
     char *raw;
-    char *delimiter;
-    size_t start;
-    bool strip = false;
 
-    result = lex_take(lx, 2); /* the "<<" */
-    if (result != SH_PARSE_OK)
-        return result;
-    if (lx->source[lx->pos] == '-') {
-        strip = true;
+    if (result == SH_PARSE_OK && lx->source[lx->pos] == '-') {
+        document.strip = true;
         result = lex_take(lx, 1);
-        if (result != SH_PARSE_OK)
-            return result;
     }
-    /* The delimiter is the word that follows the operator. */
-    while (lx->source[lx->pos] == ' ' || lx->source[lx->pos] == '\t')
-        lex_take(lx, 1);
-    start = lx->pos;
-    {
-        char quote = '\0';
-
-        while (lx->source[lx->pos]) {
-            char c = lx->source[lx->pos];
-
-            if (quote) {
-                if (c == quote)
-                    quote = '\0';
-            } else if (c == '\'' || c == '"') {
-                quote = c;
-            } else if (strchr(" \t\n;&|()<>", c)) {
-                break;
-            }
-            result = lex_take(lx, 1);
-            if (result != SH_PARSE_OK)
-                return result;
-        }
-    }
-    raw = malloc(lx->pos - start + 1);
-    if (!raw)
-        return lex_fail(lx, lx->pos, SH_PARSE_NOMEM);
-    memcpy(raw, lx->source + start, lx->pos - start);
-    raw[lx->pos - start] = '\0';
-    delimiter = malloc(strlen(raw) + 1);
-    if (!delimiter) {
-        free(raw);
-        return lex_fail(lx, lx->pos, SH_PARSE_NOMEM);
-    }
-    sh_heredoc_delimiter(raw, delimiter);
-    free(raw);
-    if (!*delimiter) {
-        /* Without a word there is no document, only the operator. */
-        free(delimiter);
-        return SH_PARSE_OK;
-    }
-    /* The body starts on the line after the command. */
-    while (result == SH_PARSE_OK && lx->source[lx->pos]
-        && lx->source[lx->pos] != '\n')
+    while (result == SH_PARSE_OK
+        && (lx->source[lx->pos] == ' ' || lx->source[lx->pos] == '\t'))
         result = lex_take(lx, 1);
-    if (result == SH_PARSE_OK && lx->source[lx->pos] != '\n') {
-        free(delimiter);
-        return lex_fail(lx, lx->pos, SH_PARSE_INCOMPLETE);
-    }
+    begin = lx->pos;
     if (result == SH_PARSE_OK)
-        result = lex_take(lx, 1); /* the newline */
-    /* The body: the lines up to the one with the delimiter. */
+        result = lex_take_delimiter(lx);
+    /* Without a word there is no document; the list is refused later. */
+    if (result != SH_PARSE_OK || lx->pos == begin)
+        return result;
+    if (!lex_reserve(&documents, &lx->document_cap, lx->document_count,
+        sizeof *lx->documents))
+        return lex_fail(lx, begin, SH_PARSE_NOMEM);
+    lx->documents = documents;
+    raw = malloc(lx->pos - begin + 1);
+    document.delimiter = malloc(lx->pos - begin + 1);
+    if (!raw || !document.delimiter) {
+        free(raw);
+        free(document.delimiter);
+        return lex_fail(lx, begin, SH_PARSE_NOMEM);
+    }
+    memcpy(raw, lx->source + begin, lx->pos - begin);
+    raw[lx->pos - begin] = '\0';
+    sh_heredoc_delimiter(raw, document.delimiter);
+    free(raw);
+    lx->documents[lx->document_count++] = document;
+    return SH_PARSE_OK;
+}
+
+/*
+ * Take one body as it is, with the line that ends it. As in Bash, the ")" of
+ * the substitution may follow the delimiter on that line.
+ */
+static enum sh_parse_result lex_take_body(struct lexer *lx,
+    const struct lex_document *document)
+{
+    enum sh_parse_result result = SH_PARSE_OK;
+    size_t wanted = strlen(document->delimiter);
+
     while (result == SH_PARSE_OK) {
         const char *line = lx->source + lx->pos;
         size_t length = strcspn(line, "\n");
-        size_t offset = 0;
+        size_t tabs = document->strip ? strspn(line, "\t") : 0;
 
-        if (line[length] == '\0') {
-            result = lex_fail(lx, lx->pos, SH_PARSE_INCOMPLETE);
-            break;
-        }
-        if (strip) {
-            while (offset < length && line[offset] == '\t')
-                offset++;
-        }
+        if (strncmp(line + tabs, document->delimiter, wanted) == 0
+            && line[tabs + wanted] == ')')
+            return lex_take(lx, tabs + wanted);
+        if (line[length] == '\0')
+            return lex_fail(lx, lx->pos, SH_PARSE_INCOMPLETE);
         result = lex_take(lx, length + 1);
-        if (result != SH_PARSE_OK)
+        if (length == tabs + wanted
+            && memcmp(line + tabs, document->delimiter, wanted) == 0)
             break;
-        if (strlen(delimiter) == length - offset
-            && memcmp(line + offset, delimiter, length - offset) == 0)
-            break; /* the delimiter ends the body */
     }
-    free(delimiter);
+    return result;
+}
+
+/* A newline in a list: the bodies of the here-documents before it follow. */
+static enum sh_parse_result lex_take_bodies(struct lexer *lx)
+{
+    enum sh_parse_result result = lex_take(lx, 1);
+    size_t substitution = lex_substitution(lx);
+    size_t first = lx->document_count;
+
+    while (first > 0 && lx->documents[first - 1].substitution == substitution)
+        first--;
+    for (size_t i = first; result == SH_PARSE_OK && i < lx->document_count; i++)
+        result = lex_take_body(lx, &lx->documents[i]);
+    lex_drop_documents(lx, first);
     return result;
 }
 
@@ -276,7 +334,8 @@ static enum sh_parse_result lex_take_word(struct lexer *lx, bool stop_at_close)
         const struct lex_frame *top =
             lx->depth > 0 ? &lx->frames[lx->depth - 1] : NULL;
         char mode = top ? top->kind : '\0';
-        bool comment = boundary && mode == '(';
+        bool list = mode == '(' || mode == 'A';
+        bool comment = boundary && list;
         char c;
 
         if (lx->parens == 0) {
@@ -289,14 +348,17 @@ static enum sh_parse_result lex_take_word(struct lexer *lx, bool stop_at_close)
             return lex_fail(lx, top->begin, SH_PARSE_INCOMPLETE);
         if (!top && lex_is_delimiter(c) && !lex_procsub(lx, c))
             break;
-        boundary = mode == '(' && lex_is_delimiter(c);
+        boundary = list && lex_is_delimiter(c);
         if (c == '\\') {
             if (lx->source[lx->pos + 1] == '\0')
                 return lex_fail(lx, lx->pos, SH_PARSE_INCOMPLETE);
-            if (mode == '(' && lx->source[lx->pos + 1] == '\n')
+            if (list && lx->source[lx->pos + 1] == '\n')
                 boundary = comment;
             result = lex_take(lx, 2);
-        } else if (!top && lex_procsub(lx, c)) {
+        } else if (mode == '(' && c == '<' && lx->source[lx->pos + 1] == '<') {
+            result = lex_take_heredoc(lx);
+            boundary = false;
+        } else if ((!top || mode == '(') && lex_procsub(lx, c)) {
             /* The '<' or '>' and the list are one word. */
             size_t begin = lx->pos;
 
@@ -313,16 +375,16 @@ static enum sh_parse_result lex_take_word(struct lexer *lx, bool stop_at_close)
             boundary = lx->depth > 0 && lx->source[lx->pos - 1] == '(';
         } else if (c == '"') {
             result = mode == '"' ? lex_pop(lx) : lex_push(lx, c, lx->pos);
-        } else if (mode == '(' && c == '<' && lx->source[lx->pos + 1] == '<') {
-            result = lex_take_heredoc(lx);
+        } else if (mode == '(' && c == '\n') {
+            result = lex_take_bodies(lx);
         } else if ((c == '}' && mode == '{')
-            || (c == ')' && (mode == '(' || mode == 'A'))) {
+            || (c == ')' && list)) {
             result = lex_pop(lx);
             if (stop_at_close && lx->depth == 0)
                 break;
-        } else if (c == '(' && (mode == '(' || mode == 'A')) {
+        } else if (c == '(' && list) {
             /* Inside an expression the parentheses are no command list. */
-            result = lex_push(lx, mode == 'A' ? 'A' : '(', lx->pos);
+            result = lex_push(lx, mode, lx->pos);
         } else if (c == '#' && comment) {
             result = lex_take(lx, strcspn(lx->source + lx->pos, "\n"));
         } else {
@@ -433,8 +495,7 @@ const char *sh_substitution_end(const char *source)
 
     if (result == SH_PARSE_OK)
         result = lex_take_word(&lx, true);
-    free(lx.text);
-    free(lx.frames);
+    lex_release(&lx);
     return result == SH_PARSE_OK && lx.depth == 0 ? source + lx.pos : NULL;
 }
 
@@ -452,8 +513,7 @@ const char *sh_procsub_end(const char *source)
         result = lex_push(&lx, '(', 0);
     if (result == SH_PARSE_OK)
         result = lex_take_word(&lx, true);
-    free(lx.text);
-    free(lx.frames);
+    lex_release(&lx);
     return result == SH_PARSE_OK && lx.depth == 0 ? source + lx.pos : NULL;
 }
 
@@ -466,8 +526,7 @@ enum sh_parse_result sh_lex(const char *source, struct sh_tokens *out,
     out->items = NULL;
     out->count = 0;
     result = lex_all(&lx);
-    free(lx.text);
-    free(lx.frames);
+    lex_release(&lx);
     if (result != SH_PARSE_OK) {
         sh_tokens_free(out);
         if (error)
