@@ -79,7 +79,9 @@ def signal_and_stop_restore_settings():
 
 def listing_process_ids_keeps_finished_jobs():
     listing = run(b"sh -c 'exit 9' & p=$!; sleep .3; jobs -p; jobs; wait $p; echo status=$?")
-    assert b"Done(9)" in listing and b"status=9" in listing, listing
+    assert b"Done(9)" in listing, listing
+    listing = run(b"sh -c 'exit 9' & p=$!; sleep .3; jobs -p; wait $p; echo status=$?")
+    assert b"status=9" in listing, listing
     listing = run(b"sh -c 'exit 8' & sleep .3; jobs -p")
     assert b"Done(8)" in listing, listing
 
@@ -104,6 +106,23 @@ def resuming_in_background_updates_last_process_id():
     assert b"status=6" in run(b"bg; wait $!; echo status=$?")
 
 
+def reported_and_foreground_jobs_are_forgotten():
+    for option in (b"", b"-l", b"%1", b"-l %1"):
+        listing = run(b"sh -c 'exit 9' & p=$!; sleep .3; jobs " + option
+                      + b"; wait $p; echo status=$?")
+        assert b"Done(9)" in listing and b"status=127" in listing, listing
+    finished = run(b"sh -c 'sleep .3; exit 7' & p=$!; fg %1; echo first=$?; "
+                   b"wait $p; echo second=$?")
+    assert b"first=7" in finished and b"second=127" in finished, finished
+    run(b"sleep 30 & p=$!")
+    stop(b"%1")
+    run(b"kill -KILL $p; fg; wait $p; echo status=$?")
+    assert b"status=127" in run(b"wait $p; echo status=$?")
+    waited = run(b"sh -c 'exit 6' & p=$!; wait $p; echo first=$?; wait $p; echo second=$?")
+    assert b"first=6" in waited and b"second=127" in waited, waited
+    assert b"exit 6" not in run(b"jobs")
+
+
 try:
     read_until(PROMPT)
     background_readers_stop()
@@ -111,6 +130,7 @@ try:
     signal_and_stop_restore_settings()
     listing_process_ids_keeps_finished_jobs()
     resuming_in_background_updates_last_process_id()
+    reported_and_foreground_jobs_are_forgotten()
     os.write(tty, b"exit\r")
     deadline = time.monotonic() + 10
     while os.waitpid(pid, os.WNOHANG)[0] == 0:

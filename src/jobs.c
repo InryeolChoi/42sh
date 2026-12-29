@@ -473,6 +473,15 @@ bool sh_jobs_record_status(struct sh_jobs *jobs, pid_t pid, int status)
     return false;
 }
 
+static void drop_completed(struct sh_jobs *jobs, struct sh_completed **link)
+{
+    struct sh_completed *completed = *link;
+
+    *link = completed->next;
+    free(completed);
+    jobs->completed_count--;
+}
+
 bool sh_jobs_take_completed(struct sh_jobs *jobs, pid_t pid, int *status)
 {
     struct sh_completed **link = &jobs->completed;
@@ -482,11 +491,21 @@ bool sh_jobs_take_completed(struct sh_jobs *jobs, pid_t pid, int *status)
 
         if (completed->pid == pid) {
             *status = completed->status;
+            drop_completed(jobs, link);
             return true;
         }
         link = &completed->next;
     }
     return false;
+}
+
+static void forget_job(struct sh_jobs *jobs, struct sh_job *job)
+{
+    int status;
+
+    if (job->count > 0)
+        sh_jobs_take_completed(jobs, job->processes[job->count - 1].pid, &status);
+    sh_job_discard(jobs, job);
 }
 
 static struct sh_process *find_process(struct sh_jobs *jobs, pid_t pid,
@@ -651,7 +670,7 @@ int sh_jobs_wait_pid(struct sh_jobs *jobs, pid_t pid,
         }
         return 0;
     }
-    if (owner->pipefail && process == &owner->processes[owner->count - 1])
+    if (process == &owner->processes[owner->count - 1])
         return sh_jobs_wait_job(jobs, owner, watch, status);
     if (process->state == SH_JOB_RUNNING) {
         int signal = wait_for_process(jobs, owner, process, watch);
@@ -680,21 +699,28 @@ int sh_jobs_wait_job(struct sh_jobs *jobs, struct sh_job *job,
         }
     }
     *status = sh_job_status(job);
+    if (sh_job_state(job) == SH_JOB_DONE)
+        forget_job(jobs, job);
     return 0;
 }
 
 int sh_jobs_wait_all(struct sh_jobs *jobs, const struct sh_jobs_watch *watch)
 {
-    for (struct sh_job *job = jobs->first; job; job = job->next) {
+    struct sh_job *next;
+
+    for (struct sh_job *job = jobs->first; job; job = next) {
         int status;
         int signal;
 
+        next = job->next;
         if (sh_job_state(job) == SH_JOB_STOPPED)
             continue;
         signal = sh_jobs_wait_job(jobs, job, watch, &status);
         if (signal)
             return signal;
     }
+    while (jobs->completed)
+        drop_completed(jobs, &jobs->completed);
     return 0;
 }
 
@@ -809,7 +835,7 @@ int sh_job_foreground(struct sh_jobs *jobs, struct sh_job *job, bool resume)
     }
     status = sh_job_status(job);
     if (sh_job_state(job) == SH_JOB_DONE)
-        sh_job_discard(jobs, job);
+        forget_job(jobs, job);
     return status;
 }
 
@@ -939,8 +965,12 @@ static void report_jobs(struct sh_jobs *jobs, const struct sh_job *only,
         if (format == SH_JOB_PGID)
             continue;
         job->changed = false;
-        if (sh_job_state(job) == SH_JOB_DONE)
+        if (sh_job_state(job) != SH_JOB_DONE)
+            continue;
+        if (changed_only)
             sh_job_discard(jobs, job);
+        else
+            forget_job(jobs, job);
     }
 }
 

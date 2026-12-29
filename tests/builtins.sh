@@ -26,8 +26,8 @@ status=0
 out=$("$shell" -c 'sleep 30 & pid=$!; kill "$pid"; wait "$pid"') || status=$?
 test "$status" -eq 143
 status=0
-out=$("$shell" -c 'sleep 0 & pid=$!; wait "$pid"; wait "$pid"') || status=$?
-test "$status" -eq 0
+out=$("$shell" -c 'sleep 0 & pid=$!; wait "$pid"; wait "$pid"' 2>/dev/null) || status=$?
+test "$status" -eq 127
 status=0
 out=$("$shell" -c 'sleep 0 & wait; printf "status=%s\\n" "$?"') || status=$?
 test "$status" -eq 0
@@ -42,9 +42,42 @@ out=$("$shell" -c '( /bin/sh -c "exit 4" & wait $!; echo $? )')
 test "$out" = 4
 out=$("$shell" -c 'x=$(/bin/sh -c "sleep 0.2; exit 5" & wait $!; echo $?); echo $x')
 test "$out" = 5
-out=$("$shell" -c 'sleep 0 & p=$!; wait "$p"; echo $?; wait "$p"; echo $?')
-test "$out" = '0
-0'
+known() {
+    out=$("$shell" -c "$1" 2>/dev/null) || true
+    if [ "$out" != "$2" ]; then
+        printf 'builtins: %s\nwant: %s\ngot: %s\n' "$1" "$2" "$out" >&2
+        exit 1
+    fi
+}
+start='sh -c "exit 9" & p=$!; sh -c "exit 8" & q=$!'
+known "$start; wait \$p; echo \$?; wait \$p; echo \$?; wait \$q; echo \$?" '9
+127
+8'
+known "$start; wait \$q \$p; echo \$?; wait \$q; echo \$?" '9
+127'
+known "$start; wait \$p \$p; echo \$?" 127
+known "$start; wait; echo \$?; wait \$p; echo \$?" '0
+127'
+known "$start; wait %1; echo \$?; wait \$p; echo \$?; wait \$q; echo \$?" '9
+127
+8'
+known "$start; sleep 0.3; jobs >/dev/null; wait \$p; echo \$?; wait \$q; echo \$?" '127
+127'
+known "$start; sleep 0.3; jobs %1 >/dev/null; wait \$p; echo \$?; wait \$q; echo \$?" '127
+8'
+known "$start; sleep 0.3; jobs -l %1 >/dev/null; wait \$p; echo \$?" 127
+known "$start; sleep 0.3; jobs -p >/dev/null; wait \$p; echo \$?" 9
+known "$start; sleep 0.3; x=\$(jobs); wait \$p; echo \$?" 9
+known "$start; (wait \$p; echo \$?); wait \$p; echo \$?" '127
+9'
+known "sleep 5 & p=\$!; jobs >/dev/null; kill \$p; wait \$p; echo \$?; wait \$p; echo \$?" '143
+127'
+known 'sleep 0.3 | sh -c "exit 4" & p=$!; wait $p; echo $?; jobs; wait $p; echo $?' '4
+127'
+known 'trap : USR1; sh -c "sleep 0.5; exit 5" & p=$!; (sleep 0.2; kill -USR1 $$) &
+wait $p; [ $? -gt 128 ] && echo interrupted; wait $p; echo $?; wait $p; echo $?' 'interrupted
+5
+127'
 # Every kind of child shell waits for its own children.
 for list in '( %s )' '{ %s; } | cat' '{ %s; } & wait'; do
     text=$(printf "$list" '/bin/sh -c "sleep 0.1; echo in; exit 3" & wait $!; echo $?')
