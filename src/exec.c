@@ -319,6 +319,45 @@ static int builtin(struct sh_state *state, struct sh_state *redir_state,
     return status;
 }
 
+static bool restore_variable(struct sh_state *state, const struct sh_state *before,
+                             const char *name)
+{
+    const struct sh_var *old = sh_var_find(before, name);
+
+    sh_var_unset(state, name);
+    if (!old)
+        return true;
+    return old->has_value ? sh_var_set(state, name, old->value, old->exported)
+                          : sh_var_export(state, name);
+}
+
+/*
+ * fc runs commands in this shell, so it cannot get a copy of the state with the
+ * assignments. They are made here and taken back afterwards.
+ */
+static int run_fc_with_assignments(struct sh_state *state, const struct sh_node *node,
+                                   char **argv, size_t first)
+{
+    struct sh_state before;
+    int status;
+
+    if (!copy_state(&before, state))
+        return 1;
+    if (apply_assignments(state, NULL, node, first, true, NULL))
+        status = builtin(state, state, argv, node->redirs);
+    else
+        status = expansion_failed(state);
+    for (size_t i = 0; i < first; i++) {
+        char *name = assignment_name(node->words[i]);
+
+        if (!name || !restore_variable(state, &before, name))
+            status = 1;
+        free(name);
+    }
+    sh_state_destroy(&before);
+    return status;
+}
+
 static int run_with_assignments(struct sh_state *state, const struct sh_node *node,
                                 char **argv, size_t first)
 {
@@ -335,6 +374,8 @@ static int run_with_assignments(struct sh_state *state, const struct sh_node *no
             return expansion_failed(state);
         return builtin(state, state, argv, node->redirs);
     }
+    if (strcmp(argv[0], "fc") == 0)
+        return run_fc_with_assignments(state, node, argv, first);
     if (!copy_state(&child, state))
         return 1;
     if (!apply_assignments(&child, state, node, first, true, NULL)) {

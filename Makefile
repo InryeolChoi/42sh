@@ -79,6 +79,7 @@ test-pty: $(NAME)
 	python3 tests/procsub_pty.py ./$(NAME)
 	python3 tests/wait_pty.py ./$(NAME)
 	python3 tests/heredoc_pty.py ./$(NAME)
+	python3 tests/history_pty.py ./$(NAME)
 
 sanitize:
 	$(MAKE) BUILD_DIR=build/sanitize NAME=build/sanitize/42sh CFLAGS="-std=c11 -Wall -Wextra -Werror -Wpedantic -g -O1 -fsanitize=address,undefined" LDFLAGS="-fsanitize=address,undefined" test
