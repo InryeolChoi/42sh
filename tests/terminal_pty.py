@@ -144,6 +144,17 @@ def signals_reach_jobs_that_just_started():
     run(b"set -m")
 
 
+def interrupted_first_stage_ends_the_loop():
+    for pipeline in (b"sh -c 'kill -INT $$' | true", b"! sh -c 'kill -INT $$' | true",
+                     b"sh -c 'kill -INT $$' | sh -c 'sleep .1; exit 3'"):
+        output = run(b"for i in 1 2; do " + pipeline + b"; echo turn=$i; done; echo after=$i")
+        output += run(b"echo status=$?")
+        assert b"turn=1" not in output and b"after=1" not in output, (pipeline, output)
+        assert b"status=130" in output, (pipeline, output)
+    output = run(b"for i in 1 2; do sh -c 'kill -TERM $$' | true; echo turn=$i; done")
+    assert b"turn=2" in output, output
+
+
 try:
     read_until(PROMPT)
     background_readers_stop()
@@ -153,6 +164,7 @@ try:
     resuming_in_background_updates_last_process_id()
     reported_and_foreground_jobs_are_forgotten()
     signals_reach_jobs_that_just_started()
+    interrupted_first_stage_ends_the_loop()
     os.write(tty, b"exit\r")
     deadline = time.monotonic() + 10
     while os.waitpid(pid, os.WNOHANG)[0] == 0:

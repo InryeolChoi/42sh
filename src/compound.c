@@ -58,17 +58,20 @@ void sh_handle_interruption(struct sh_state *state)
     }
     sh_trap_run_pending(state);
     if (!state->interactive) {
-        if (signal == SIGINT && !sh_trap_is_set(SIGINT))
+        if (signal == SIGINT && !sh_trap_is_set(SIGINT)) {
+            state->last_status = 128 + SIGINT;
             state->exit_requested = true;
+        }
         return;
     }
     if (sh_editor_take_interrupt() && !sh_trap_is_set(SIGINT)) {
         signal = SIGINT;
-        state->last_status = 128 + SIGINT;
         if (state->jobs)
             state->jobs->interruption = SIGINT;
         fputc('\n', stderr);
     }
+    if (signal == SIGINT)
+        state->last_status = 128 + SIGINT;
     if (signal == SIGINT || (signal && state->loop_depth > 0))
         state->jump = SH_JUMP_INTERRUPT;
 }

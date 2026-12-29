@@ -811,14 +811,25 @@ static void reclaim_terminal(struct sh_jobs *jobs, struct sh_job *job)
         set_terminal_modes(jobs->terminal, &jobs->modes);
 }
 
+static bool any_process_interrupted(const struct sh_job *job)
+{
+    for (size_t i = 0; i < job->count; i++) {
+        const struct sh_process *process = &job->processes[i];
+
+        if (process->state == SH_JOB_DONE && !process->lost
+            && WIFSIGNALED(process->status) && WTERMSIG(process->status) == SIGINT)
+            return true;
+    }
+    return false;
+}
+
 static void describe_interruption(const struct sh_job *job)
 {
     const struct sh_process *process = process_deciding_status(job);
 
     if (!process || process->lost)
         return;
-    if (process->state == SH_JOB_STOPPED
-        || (WIFSIGNALED(process->status) && WTERMSIG(process->status) == SIGINT))
+    if (process->state == SH_JOB_STOPPED || any_process_interrupted(job))
         fputc('\n', stderr);
     else if (WIFSIGNALED(process->status)
         && WTERMSIG(process->status) != SIGPIPE)
@@ -833,7 +844,7 @@ static int interrupting_signal(const struct sh_job *job)
         return 0;
     if (process->state == SH_JOB_STOPPED)
         return WSTOPSIG(process->status);
-    return WIFSIGNALED(process->status) && WTERMSIG(process->status) == SIGINT ? SIGINT : 0;
+    return any_process_interrupted(job) ? SIGINT : 0;
 }
 
 int sh_job_foreground(struct sh_jobs *jobs, struct sh_job *job, bool resume)
