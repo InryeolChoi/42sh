@@ -1,6 +1,7 @@
 #include "pipeline.h"
 #include "jobs.h"
 #include "options.h"
+#include "redir.h"
 #include "trap.h"
 
 #include <errno.h>
@@ -10,7 +11,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 
-static const struct sh_node **stages(const struct sh_node *node, size_t *count)
+static const struct sh_node **collect_stages(const struct sh_node *node, size_t *count)
 {
     const struct sh_node *branch = node;
     const struct sh_node **result;
@@ -36,7 +37,7 @@ static const struct sh_node **stages(const struct sh_node *node, size_t *count)
     return result;
 }
 
-static int close_extra(int fd)
+static int close_if_open(int fd)
 {
     if (fd >= 0)
         close(fd);
@@ -54,12 +55,12 @@ static bool open_pipe(int ends[2])
             if (copy < 0) {
                 int error = errno;
 
-                close_extra(ends[0]);
-                close_extra(ends[1]);
+                close_if_open(ends[0]);
+                close_if_open(ends[1]);
                 errno = error;
                 return false;
             }
-            close_extra(ends[i]);
+            close_if_open(ends[i]);
             ends[i] = copy;
         }
     }
@@ -77,12 +78,28 @@ static bool connect_input(int input, bool use_null)
         input = temporary;
     }
     if (input >= 0 && input != STDIN_FILENO && dup2(input, STDIN_FILENO) < 0) {
-        close_extra(temporary);
+        close_if_open(temporary);
         return false;
     }
     if (temporary > STDIN_FILENO)
-        close_extra(temporary);
+        close_if_open(temporary);
     return true;
+}
+
+static bool is_compound(const struct sh_node *node)
+{
+    switch (node->kind) {
+    case SH_SUBSHELL:
+    case SH_GROUP:
+    case SH_IF:
+    case SH_WHILE:
+    case SH_UNTIL:
+    case SH_FOR:
+    case SH_CASE:
+        return true;
+    default:
+        return false;
+    }
 }
 
 static pid_t start_stage(struct sh_state *state, struct sh_jobs *jobs, struct sh_job *job,
@@ -96,8 +113,8 @@ static pid_t start_stage(struct sh_state *state, struct sh_jobs *jobs, struct sh
 
     if (pid != 0)
         return pid;
-    sh_trap_enter_child();
-    /* The stage waits for its own children only, but "jobs | cat" shows those of the shell. */
+    sh_trap_reset_in_child(state);
+    sh_redir_close_saved_in_child();
     if (foreground && stage->kind == SH_COMMAND) {
         sh_jobs_inherit(&own, jobs, job);
     } else {
@@ -110,50 +127,39 @@ static pid_t start_stage(struct sh_state *state, struct sh_jobs *jobs, struct sh
         perror("42sh: pipeline setup");
         _exit(1);
     }
-    close_extra(input);
-    close_extra(ends[0]);
-    close_extra(ends[1]);
+    close_if_open(input);
+    close_if_open(ends[0]);
+    close_if_open(ends[1]);
     state->exec_in_place = stage->kind == SH_COMMAND;
-    status = sh_trap_finish(state, sh_execute(state, stage));
+    state->runs_in_own_process = is_compound(stage);
+    if (stage->kind != SH_COMMAND)
+        state->interactive = false;
+    status = sh_trap_run_exit(state, sh_execute(state, stage));
     if (fflush(NULL) == EOF && !status)
         status = 1;
     _exit(status);
 }
 
-int sh_run_pipeline(struct sh_state *state, const struct sh_node *node, bool foreground)
+static struct sh_job *create_job(const struct sh_state *state, struct sh_jobs *jobs,
+                                 size_t count, bool foreground)
 {
-    struct sh_jobs local;
-    struct sh_jobs *jobs = state->jobs;
-    const struct sh_node **items;
-    struct sh_job *job;
-    char *command;
-    size_t count;
-    int previous = -1;
-    int result = 1;
+    char *command = sh_command_text(state);
+    struct sh_job *job = sh_job_new(jobs, command ? command : "pipeline", count);
 
-    if (!jobs) {
-        sh_jobs_init(&local, -1);
-        jobs = &local;
-    }
-    if (fflush(NULL) == EOF)
-        return 1;
-    items = stages(node, &count);
-    if (!items)
-        return 1;
-    /* A stage can show what has ended by now. */
-    if (jobs->first)
-        sh_jobs_reap(jobs);
-    command = sh_command_text(state);
-    job = sh_job_new(jobs, command ? command : "pipeline", count);
     free(command);
-    if (job)
-        job->pipefail = sh_option_on(state, SH_PIPEFAIL);
-    if (!foreground && job)
+    if (!job)
+        return NULL;
+    job->pipefail = sh_option_on(state, SH_PIPEFAIL);
+    if (!foreground)
         sh_job_remember_status(job);
-    if (!job) {
-        free(items);
-        return 1;
-    }
+    return job;
+}
+
+static void start_stages(struct sh_state *state, struct sh_jobs *jobs, struct sh_job *job,
+                         const struct sh_node *const *items, size_t count, bool foreground)
+{
+    int previous = -1;
+
     for (size_t i = 0; i < count; i++) {
         int ends[2] = {-1, -1};
         pid_t pid;
@@ -163,11 +169,11 @@ int sh_run_pipeline(struct sh_state *state, const struct sh_node *node, bool for
             break;
         }
         pid = start_stage(state, jobs, job, items[i], previous, ends, foreground);
-        previous = close_extra(previous);
-        close_extra(ends[1]);
+        previous = close_if_open(previous);
+        close_if_open(ends[1]);
         if (pid < 0) {
             perror("42sh: fork");
-            close_extra(ends[0]);
+            close_if_open(ends[0]);
             break;
         }
         sh_job_add(job, pid);
@@ -175,22 +181,54 @@ int sh_run_pipeline(struct sh_state *state, const struct sh_node *node, bool for
             state->last_pid = pid;
         previous = ends[0];
     }
-    close_extra(previous);
-    free(items);
-    if (job->count != count) {
-        if (job->count) {
-            sh_job_signal(job, SIGKILL);
-            sh_job_foreground(jobs, job, false);
-        } else {
-            sh_job_discard(jobs, job);
-        }
-    } else if (foreground) {
-        result = sh_job_foreground(jobs, job, false);
-    } else {
-        if (state->interactive)
-            fprintf(stderr, "[%d] %ld\n", job->id, (long)job->pgid);
-        result = sh_job_background(jobs, job, false);
+    close_if_open(previous);
+}
+
+static int finish_pipeline(const struct sh_state *state, struct sh_jobs *jobs, struct sh_job *job,
+                           size_t count, bool foreground)
+{
+    if (job->count == 0) {
+        sh_job_discard(jobs, job);
+        return 1;
     }
+    if (job->count != count) {
+        sh_job_signal(job, SIGKILL);
+        sh_job_foreground(jobs, job, false);
+        return 1;
+    }
+    if (foreground)
+        return sh_job_foreground(jobs, job, false);
+    if (state->interactive)
+        fprintf(stderr, "[%d] %ld\n", job->id, (long)job->pgid);
+    return sh_job_background(jobs, job, false);
+}
+
+int sh_run_pipeline(struct sh_state *state, const struct sh_node *node, bool foreground)
+{
+    struct sh_jobs local;
+    struct sh_jobs *jobs = state->jobs;
+    const struct sh_node **items;
+    struct sh_job *job;
+    size_t count;
+    int result = 1;
+
+    if (fflush(NULL) == EOF)
+        return 1;
+    items = collect_stages(node, &count);
+    if (!items)
+        return 1;
+    if (!jobs) {
+        sh_jobs_init(&local, -1);
+        jobs = &local;
+    }
+    if (jobs->first)
+        sh_jobs_reap(jobs);
+    job = create_job(state, jobs, count, foreground);
+    if (job) {
+        start_stages(state, jobs, job, items, count, foreground);
+        result = finish_pipeline(state, jobs, job, count, foreground);
+    }
+    free(items);
     if (!state->jobs)
         sh_jobs_destroy(&local);
     return result;

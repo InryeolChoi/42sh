@@ -6,17 +6,20 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* In PS1 an exclamation mark is the number of the next command and two are one. */
-static char *number_commands(const char *text)
+static char *insert_command_number(const char *text)
 {
     char number[32];
     size_t size = 1;
     char *result;
     char *end;
 
-    snprintf(number, sizeof number, "%d", sh_history_next());
-    for (const char *at = text; *at; at++)
-        size += *at == '!' ? strlen(number) : 1;
+    snprintf(number, sizeof number, "%d", sh_history_next_number());
+    for (const char *at = text; *at; at++) {
+        if (*at == '!')
+            size += strlen(number);
+        else
+            size++;
+    }
     result = malloc(size);
     if (!result)
         return NULL;
@@ -52,12 +55,11 @@ char *sh_prompt(struct sh_state *state, const char *name)
     text = sh_expand_heredoc(state, raw);
     state->options = options;
     state->last_status = status;
-    /* After an error, which was reported, it is still a prompt. */
     if (!text)
         return raw;
     free(raw);
     if (strcmp(name, "PS1") == 0) {
-        raw = number_commands(text);
+        raw = insert_command_number(text);
         free(text);
         text = raw;
     }

@@ -1,6 +1,8 @@
 #include "shell.h"
+#include "fatal_signal.h"
 #include "jobs.h"
 #include "procsub.h"
+#include "redir.h"
 #include "trap.h"
 
 #include <errno.h>
@@ -17,7 +19,7 @@ struct captured {
     size_t capacity;
 };
 
-static bool capture_append(struct captured *output, const char *text, size_t length)
+static bool append_captured(struct captured *output, const char *text, size_t length)
 {
     if (length >= SIZE_MAX - output->used)
         return false;
@@ -39,7 +41,7 @@ static bool capture_append(struct captured *output, const char *text, size_t len
     return true;
 }
 
-static void evaluate_child(struct sh_state state, const char *source, const int pipefd[2],
+static void evaluate_in_child(struct sh_state state, const char *source, const int pipefd[2],
     const sigset_t *before)
 {
     struct sigaction standard = {.sa_handler = SIG_DFL};
@@ -51,30 +53,31 @@ static void evaluate_child(struct sh_state state, const char *source, const int 
             _exit(1);
         close(pipefd[1]);
     }
-    sh_procsub_keep(&state, source);
+    sh_procsub_close_unused(&state, source);
     sigemptyset(&standard.sa_mask);
     sigaction(SIGINT, &standard, NULL);
     sigaction(SIGQUIT, &standard, NULL);
     sigprocmask(SIG_SETMASK, before, NULL);
     if (state.interactive)
         sigaction(SIGTERM, &standard, NULL);
-    sh_trap_enter_child();
+    sh_trap_reset_in_child(&state);
+    sh_redir_close_saved_in_child();
     sh_jobs_inherit(&jobs, state.jobs, NULL);
     state.jobs = &jobs;
     state.interactive = false;
     state.exec_in_place = false;
     state.exit_requested = false;
-    state.echoed = true;
+    state.already_echoed = true;
     if (!sh_eval_text(&state, source))
         state.last_status = 0;
-    state.last_status = sh_trap_finish(&state, state.last_status);
+    state.last_status = sh_trap_run_exit(&state, state.last_status);
     if (fflush(NULL) == EOF && state.last_status == 0)
         state.last_status = 1;
     sh_jobs_destroy(&jobs);
     _exit(state.last_status);
 }
 
-static char *read_capture(int fd)
+static char *read_all_output(int fd)
 {
     struct captured output = {0};
     char chunk[4096];
@@ -82,9 +85,11 @@ static char *read_capture(int fd)
 
     do {
         do {
+            sh_fatal_signal_wait_begin();
             length = read(fd, chunk, sizeof(chunk));
+            sh_fatal_signal_wait_end();
         } while (length < 0 && errno == EINTR);
-        if (length < 0 || !capture_append(&output, chunk, (size_t)length)) {
+        if (length < 0 || !append_captured(&output, chunk, (size_t)length)) {
             free(output.text);
             return NULL;
         }
@@ -95,7 +100,7 @@ static char *read_capture(int fd)
     return output.text;
 }
 
-char *sh_capture_subshell(const struct sh_state *state, const char *source, int *result)
+char *sh_capture_output(const struct sh_state *state, const char *source, int *result)
 {
     int pipefd[2];
     sigset_t before;
@@ -107,15 +112,15 @@ char *sh_capture_subshell(const struct sh_state *state, const char *source, int 
         return NULL;
     if (state->jobs && state->jobs->first)
         sh_jobs_reap(state->jobs);
-    child = sh_fork(state->interactive || !sh_trap_is_set(SIGINT), &before);
+    child = sh_fork_holding_sigint(state->interactive || !sh_trap_is_set(SIGINT), &before);
     if (child == 0)
-        evaluate_child(*state, source, pipefd, &before);
+        evaluate_in_child(*state, source, pipefd, &before);
     close(pipefd[1]);
     if (child < 0) {
         close(pipefd[0]);
         return NULL;
     }
-    output = read_capture(pipefd[0]);
+    output = read_all_output(pipefd[0]);
     close(pipefd[0]);
     while (waitpid(child, &status, 0) < 0) {
         if (errno != EINTR) {
@@ -134,7 +139,7 @@ char *sh_capture_subshell(const struct sh_state *state, const char *source, int 
     return output;
 }
 
-static char *backtick_source(const char **raw)
+static char *take_backtick_command(const char **raw)
 {
     const char *scan = *raw + 1;
     char *command = malloc(strlen(scan) + 1);
@@ -156,15 +161,15 @@ static char *backtick_source(const char **raw)
     return command;
 }
 
-char *sh_capture_expansion(const struct sh_state *state, const char **raw, int *status)
+char *sh_capture_substitution(const struct sh_state *state, const char **raw, int *status)
 {
     char *command;
     char *output;
 
     if (**raw == '`') {
-        command = backtick_source(raw);
+        command = take_backtick_command(raw);
     } else {
-        const char *end = sh_substitution_end(*raw);
+        const char *end = sh_substitution_text_end(*raw);
 
         if (!end)
             return NULL;
@@ -173,7 +178,7 @@ char *sh_capture_expansion(const struct sh_state *state, const char **raw, int *
     }
     if (!command)
         return NULL;
-    output = sh_capture_subshell(state, command, status);
+    output = sh_capture_output(state, command, status);
     free(command);
     return output;
 }

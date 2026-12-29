@@ -58,16 +58,16 @@ char *sh_script_read(const char *path, int *status)
     return text;
 }
 
-/* Run the text as if it stood here. What is wrong with it ends some shells. */
-static int run_text(struct sh_state *state, const char *text, size_t first_line, bool echoed)
+static int run_script_text(struct sh_state *state, const char *text, size_t first_line, bool echoed)
 {
-    return sh_eval_source(state, text, first_line, echoed) ? state->last_status
-                                                   : state->last_status | SH_SPECIAL_ERROR;
+    if (!sh_eval_source(state, text, first_line, echoed))
+        return state->last_status | SH_SPECIAL_ERROR;
+    return state->last_status;
 }
 
 int sh_eval_builtin(struct sh_state *state, char *const argv[])
 {
-    size_t first = argv[1] && strcmp(argv[1], "--") == 0 ? 2 : 1;
+    size_t first = sh_first_operand(argv);
     size_t length = 1;
     char *text;
     char *end;
@@ -87,7 +87,7 @@ int sh_eval_builtin(struct sh_state *state, char *const argv[])
             *end++ = ' ';
         end = stpcpy(end, argv[i]);
     }
-    status = run_text(state, text, sh_line_number(state), true);
+    status = run_script_text(state, text, sh_line_number(state), true);
     free(text);
     return status;
 }
@@ -99,11 +99,9 @@ static bool readable_file(const char *path)
     return stat(path, &info) == 0 && !S_ISDIR(info.st_mode) && access(path, R_OK) == 0;
 }
 
-/* The path to read: a name without a slash is searched in PATH. Null if there is none. */
 static char *find_script(const struct sh_state *state, const char *name)
 {
-    const struct sh_var *variable = sh_var_find(state, "PATH");
-    const char *path = variable && variable->has_value ? variable->value : "";
+    const char *path = sh_var_value(state, "PATH", "");
 
     if (strchr(name, '/'))
         return strdup(name);
@@ -114,7 +112,10 @@ static char *find_script(const struct sh_state *state, const char *name)
 
         if (!full)
             return NULL;
-        snprintf(full, size, "%.*s/%s", length ? (int)length : 1, length ? path : ".", name);
+        if (length == 0)
+            snprintf(full, size, "./%s", name);
+        else
+            snprintf(full, size, "%.*s/%s", (int)length, path, name);
         if (readable_file(full))
             return full;
         free(full);
@@ -131,10 +132,9 @@ int sh_source_file(struct sh_state *state, const char *path)
 
     if (!text)
         return 1 | SH_SPECIAL_ERROR;
-    /* A return ends the script as it does a function. */
-    state->functions++;
-    status = run_text(state, text, 1, false);
-    state->functions--;
+    state->function_depth++;
+    status = run_script_text(state, text, 1, false);
+    state->function_depth--;
     if (state->jump == SH_JUMP_RETURN)
         state->jump = SH_JUMP_NONE;
     free(text);
@@ -143,7 +143,7 @@ int sh_source_file(struct sh_state *state, const char *path)
 
 int sh_source_builtin(struct sh_state *state, char *const argv[])
 {
-    size_t first = argv[1] && strcmp(argv[1], "--") == 0 ? 2 : 1;
+    size_t first = sh_first_operand(argv);
     struct sh_params outer = state->params;
     char *path;
     int status;
@@ -157,7 +157,6 @@ int sh_source_builtin(struct sh_state *state, char *const argv[])
         fprintf(stderr, "42sh: .: %s: not found\n", argv[first]);
         return 1 | SH_SPECIAL_ERROR;
     }
-    /* Without arguments it sees, and can set, those of its caller. */
     if (argv[first + 1]) {
         state->params = (struct sh_params){.items = (char **)argv + first + 1};
         while (state->params.items[state->params.count])

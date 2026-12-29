@@ -42,7 +42,6 @@ void sh_candidates_add(struct sh_candidates *list, const char *word, const char 
 
     if (list->failed)
         return;
-    /* One more for the null that ends the list, and one for the common part. */
     if (list->count + 2 >= list->capacity) {
         size_t capacity = list->capacity ? list->capacity * 2 : 32;
         char **grown = realloc(list->words, capacity * sizeof *grown);
@@ -64,7 +63,7 @@ void sh_candidates_add(struct sh_candidates *list, const char *word, const char 
     list->words[list->count++] = copy.data;
 }
 
-static int by_name(const void *a, const void *b)
+static int compare_candidates(const void *a, const void *b)
 {
     return strcmp(*(char *const *)a, *(char *const *)b);
 }
@@ -75,7 +74,7 @@ void sh_candidates_sort(struct sh_candidates *list)
 
     if (list->count == 0)
         return;
-    qsort(list->words, list->count, sizeof *list->words, by_name);
+    qsort(list->words, list->count, sizeof *list->words, compare_candidates);
     for (size_t i = 1; i < list->count; i++) {
         if (strcmp(list->words[kept], list->words[i]) == 0)
             free(list->words[i]);
@@ -85,7 +84,7 @@ void sh_candidates_sort(struct sh_candidates *list)
     list->count = kept + 1;
 }
 
-size_t sh_candidates_common(const struct sh_candidates *list)
+size_t sh_candidates_common_length(const struct sh_candidates *list)
 {
     const char *first = list->words[0];
     size_t length = strlen(first);
@@ -96,7 +95,6 @@ size_t sh_candidates_common(const struct sh_candidates *list)
         while (same < length && first[same] == list->words[i][same])
             same++;
         if (same < length) {
-            /* A byte of UTF-8 that continues a character is 10xxxxxx. */
             while (same > 0 && (((unsigned char)first[same] & 0xC0) == 0x80
                 || ((unsigned char)list->words[i][same] & 0xC0) == 0x80))
                 same--;

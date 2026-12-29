@@ -10,7 +10,7 @@ endif
 endif
 LDLIBS += -lreadline
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror -Wpedantic -O2
-SOURCES = src/main.c src/vars.c src/lexer.c src/parser.c src/expand.c src/arithmetic.c src/exec.c src/pipeline.c src/redir.c src/heredoc.c src/editor.c src/builtins.c src/jobs.c src/test_builtin.c src/input.c src/substitute.c src/procsub.c src/history.c src/alias.c src/hash.c src/completion.c src/candidates.c src/manual.c src/arguments.c src/position.c src/function.c src/compound.c src/read.c src/getopts.c src/script.c src/command.c src/signals.c src/trap.c src/kill.c src/options.c src/pathname.c src/prompt.c src/startup.c src/quote.c src/process_builtins.c
+SOURCES = src/main.c src/vars.c src/lexer.c src/parser.c src/expand.c src/arithmetic.c src/exec.c src/pipeline.c src/redir.c src/heredoc.c src/editor.c src/builtins.c src/jobs.c src/test_builtin.c src/input.c src/substitute.c src/procsub.c src/history.c src/alias.c src/hash.c src/completion.c src/candidates.c src/manual.c src/arguments.c src/position.c src/function.c src/compound.c src/read.c src/getopts.c src/script.c src/command.c src/signals.c src/trap.c src/kill.c src/options.c src/pathname.c src/prompt.c src/startup.c src/quote.c src/fatal_signal.c src/process_builtins.c
 OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
 
 .PHONY: all clean fclean re test test-fds test-pty sanitize
@@ -36,15 +36,15 @@ $(BUILD_DIR)/test-vars: tests/vars.c $(BUILD_DIR)/vars.o
 $(BUILD_DIR)/test-redir: tests/redir.c $(filter-out $(BUILD_DIR)/main.o,$(OBJECTS))
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(READLINE_LDFLAGS) $(LDLIBS)
 
-$(BUILD_DIR)/test-jobs: tests/jobs.c $(BUILD_DIR)/jobs.o
+$(BUILD_DIR)/test-jobs: tests/jobs.c $(BUILD_DIR)/jobs.o $(BUILD_DIR)/fatal_signal.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $^
 
 $(BUILD_DIR)/test-history: tests/history.c $(BUILD_DIR)/history.o $(BUILD_DIR)/vars.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/history.c $(BUILD_DIR)/history.o $(BUILD_DIR)/vars.o $(READLINE_LDFLAGS) $(LDLIBS)
 
 # The test includes src/expand.c to count and fail its allocations.
-$(BUILD_DIR)/test-expansion: tests/expansion.c src/expand.c include/expansion.h include/heredoc.h include/procsub.h include/shell.h $(BUILD_DIR)/vars.o $(BUILD_DIR)/lexer.o $(BUILD_DIR)/arithmetic.o $(BUILD_DIR)/alias.o $(BUILD_DIR)/position.o $(BUILD_DIR)/function.o $(BUILD_DIR)/parser.o $(BUILD_DIR)/procsub.o $(BUILD_DIR)/pathname.o $(BUILD_DIR)/jobs.o $(BUILD_DIR)/heredoc.o $(BUILD_DIR)/quote.o
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/expansion.c $(BUILD_DIR)/vars.o $(BUILD_DIR)/lexer.o $(BUILD_DIR)/arithmetic.o $(BUILD_DIR)/alias.o $(BUILD_DIR)/position.o $(BUILD_DIR)/function.o $(BUILD_DIR)/parser.o $(BUILD_DIR)/procsub.o $(BUILD_DIR)/pathname.o $(BUILD_DIR)/jobs.o $(BUILD_DIR)/heredoc.o $(BUILD_DIR)/quote.o
+$(BUILD_DIR)/test-expansion: tests/expansion.c src/expand.c include/expansion.h include/heredoc.h include/procsub.h include/shell.h $(BUILD_DIR)/vars.o $(BUILD_DIR)/lexer.o $(BUILD_DIR)/arithmetic.o $(BUILD_DIR)/alias.o $(BUILD_DIR)/position.o $(BUILD_DIR)/function.o $(BUILD_DIR)/parser.o $(BUILD_DIR)/procsub.o $(BUILD_DIR)/pathname.o $(BUILD_DIR)/jobs.o $(BUILD_DIR)/fatal_signal.o $(BUILD_DIR)/heredoc.o $(BUILD_DIR)/quote.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/expansion.c $(BUILD_DIR)/vars.o $(BUILD_DIR)/lexer.o $(BUILD_DIR)/arithmetic.o $(BUILD_DIR)/alias.o $(BUILD_DIR)/position.o $(BUILD_DIR)/function.o $(BUILD_DIR)/parser.o $(BUILD_DIR)/procsub.o $(BUILD_DIR)/pathname.o $(BUILD_DIR)/jobs.o $(BUILD_DIR)/fatal_signal.o $(BUILD_DIR)/heredoc.o $(BUILD_DIR)/quote.o
 
 $(BUILD_DIR)/test-arithmetic: tests/arithmetic.c include/arithmetic.h include/shell.h $(BUILD_DIR)/vars.o $(BUILD_DIR)/arithmetic.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/arithmetic.c $(BUILD_DIR)/vars.o $(BUILD_DIR)/arithmetic.o
@@ -98,6 +98,7 @@ test-pty: $(NAME)
 	python3 tests/arguments_pty.py ./$(NAME)
 	python3 tests/modes_pty.py ./$(NAME)
 	python3 tests/prompt_pty.py ./$(NAME)
+	python3 tests/hangup_pty.py ./$(NAME)
 
 sanitize:
 	$(MAKE) BUILD_DIR=build/sanitize NAME=build/sanitize/42sh CFLAGS="-std=c11 -Wall -Wextra -Werror -Wpedantic -g -O1 -fsanitize=address,undefined" LDFLAGS="-fsanitize=address,undefined" test

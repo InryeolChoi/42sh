@@ -201,3 +201,13 @@ for builtin in umask times 'ulimit -n'; do
     "$shell" -c "trap '' PIPE; { sleep 0.2; $builtin; echo one >'$work/after'; } | true" >/dev/null 2>&1 || true
     test -f "$work/after"
 done
+status=0
+"$shell" -c 'type echo 1>&-' 2>"$work/type-error" || status=$?
+test "$status" = 1
+grep -q 'write error' "$work/type-error"
+! grep -q 'not found' "$work/type-error"
+status=0
+"$shell" -c 'command -v echo 1>&-' 2>"$work/command-error" || status=$?
+test "$status" = 1
+grep -q 'write error' "$work/command-error"
+! grep -q 'not found' "$work/command-error"

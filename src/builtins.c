@@ -23,24 +23,23 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static const char *lookup(const struct sh_state *state, const char *name)
-{
-    const struct sh_var *var = sh_var_find(state, name);
-
-    return var && var->has_value ? var->value : NULL;
-}
-
-static int diagnostic(const char *name, const char *message)
+static int print_error(const char *name, const char *message)
 {
     fprintf(stderr, "42sh: %s: %s\n", name, message);
     return 1;
 }
 
-/* The same for a command that is used wrongly. */
-static int usage(const char *name, const char *message)
+static int print_usage_error(const char *name, const char *message)
 {
-    diagnostic(name, message);
+    print_error(name, message);
     return 2;
+}
+
+size_t sh_first_operand(char *const argv[])
+{
+    if (argv[1] && strcmp(argv[1], "--") == 0)
+        return 2;
+    return 1;
 }
 
 static int echo_builtin(char *const argv[])
@@ -83,12 +82,12 @@ static int exit_builtin(struct sh_state *state, char *const argv[])
     errno = 0;
     value = strtoimax(argv[1], &end, 10);
     if (errno == ERANGE || end == argv[1] || *end != '\0') {
-        diagnostic("exit", "numeric argument required");
+        print_error("exit", "numeric argument required");
         state->exit_requested = true;
         return 2;
     }
     if (argv[2]) {
-        diagnostic("exit", "too many arguments");
+        print_error("exit", "too many arguments");
         if (!state->interactive)
             state->exit_requested = true;
         return 1;
@@ -121,9 +120,9 @@ static char *current_directory(void)
     return NULL;
 }
 
-static char *logical_current(const struct sh_state *state)
+static char *logical_current_directory(const struct sh_state *state)
 {
-    const char *pwd = lookup(state, "PWD");
+    const char *pwd = sh_var_value(state, "PWD", NULL);
     struct stat named;
     struct stat actual;
 
@@ -133,16 +132,13 @@ static char *logical_current(const struct sh_state *state)
     return current_directory();
 }
 
-/* Returns false only when memory runs out. If the current directory cannot
-   be determined (for example, it was removed), PWD is left unset and the
-   shell carries on. */
 bool sh_init_pwd(struct sh_state *state)
 {
     char *path;
     bool ok;
 
     errno = 0;
-    path = logical_current(state);
+    path = logical_current_directory(state);
     if (!path)
         return errno != ENOMEM;
     ok = sh_var_set(state, "PWD", path, true);
@@ -170,7 +166,7 @@ static char *join_path(const char *prefix, size_t length, const char *suffix)
     return full;
 }
 
-static bool normalize(char *path)
+static bool remove_dot_components(char *path)
 {
     char *read = path + 1;
     char *write = path + 1;
@@ -211,14 +207,18 @@ static bool normalize(char *path)
     return true;
 }
 
-static char *cd_attempt(const char *old_path, const char *target, bool physical)
+static char *try_change_directory(const char *old_path, const char *target, bool physical)
 {
-    char *resolved = physical || !old_path ? strdup(target)
-        : join_path(old_path, strlen(old_path), target);
+    char *resolved;
 
+    if (physical || !old_path)
+        resolved = strdup(target);
+    else
+        resolved = join_path(old_path, strlen(old_path), target);
     if (!resolved)
         return NULL;
-    if ((!physical && resolved[0] == '/' && !normalize(resolved)) || chdir(resolved) != 0) {
+    if ((!physical && resolved[0] == '/' && !remove_dot_components(resolved))
+        || chdir(resolved) != 0) {
         int error = errno;
 
         free(resolved);
@@ -240,25 +240,27 @@ static bool search_cdpath(const char *target)
 static char *change_directory(const struct sh_state *state, const char *old_path,
                               const char *target, bool physical, bool *print_path)
 {
-    const char *search = lookup(state, "CDPATH");
+    const char *search = sh_var_value(state, "CDPATH", NULL);
 
     while (search && search_cdpath(target)) {
-        const char *colon = strchr(search, ':');
-        size_t length = colon ? (size_t)(colon - search) : strlen(search);
+        size_t length = strcspn(search, ":");
         char *candidate = join_path(search, length, target);
         char *new_path;
 
         if (!candidate)
             return NULL;
-        new_path = cd_attempt(old_path, candidate, physical);
+        new_path = try_change_directory(old_path, candidate, physical);
         free(candidate);
         if (new_path) {
             *print_path = *print_path || length != 0;
             return new_path;
         }
-        search = colon ? colon + 1 : NULL;
+        search += length;
+        if (*search == '\0')
+            break;
+        search++;
     }
-    return cd_attempt(old_path, target, physical);
+    return try_change_directory(old_path, target, physical);
 }
 
 static int pwd_builtin(const struct sh_state *state, char *const argv[])
@@ -275,16 +277,19 @@ static int pwd_builtin(const struct sh_state *state, char *const argv[])
         }
         for (size_t j = 1; argv[i][j]; j++) {
             if (argv[i][j] != 'L' && argv[i][j] != 'P') {
-                diagnostic("pwd", "usage: pwd [-LP]");
+                print_error("pwd", "usage: pwd [-LP]");
                 return 2;
             }
             physical = argv[i][j] == 'P';
         }
         i++;
     }
-    path = physical ? current_directory() : logical_current(state);
+    if (physical)
+        path = current_directory();
+    else
+        path = logical_current_directory(state);
     if (!path)
-        return diagnostic("pwd", strerror(errno));
+        return print_error("pwd", strerror(errno));
     if (dprintf(STDOUT_FILENO, "%s\n", path) < 0)
         status = 1;
     free(path);
@@ -308,25 +313,35 @@ static int cd_builtin(struct sh_state *state, char *const argv[])
         }
         for (size_t j = 1; argv[i][j]; j++) {
             if (argv[i][j] != 'L' && argv[i][j] != 'P')
-                return usage("cd", "invalid option");
+                return print_usage_error("cd", "invalid option");
             physical = argv[i][j] == 'P';
         }
         i++;
     }
     if (argv[i] && argv[i + 1])
-        return usage("cd", "too many arguments");
+        return print_usage_error("cd", "too many arguments");
     print_path = argv[i] && strcmp(argv[i], "-") == 0;
-    target = argv[i] && !print_path ? argv[i] : lookup(state, print_path ? "OLDPWD" : "HOME");
-    if (!target || !*target)
-        return diagnostic("cd", print_path ? "OLDPWD is not set" : "HOME is not set");
-    old_path = logical_current(state);
+    if (print_path) {
+        target = sh_var_value(state, "OLDPWD", "");
+        if (!*target)
+            return print_error("cd", "OLDPWD is not set");
+    } else if (argv[i]) {
+        target = argv[i];
+        if (!*target)
+            return print_error("cd", "HOME is not set");
+    } else {
+        target = sh_var_value(state, "HOME", "");
+        if (!*target)
+            return print_error("cd", "HOME is not set");
+    }
+    old_path = logical_current_directory(state);
     new_path = change_directory(state, old_path, target, physical, &print_path);
     if (!new_path) {
-        status = diagnostic("cd", strerror(errno));
+        status = print_error("cd", strerror(errno));
     } else {
         if (old_path && !sh_var_set(state, "OLDPWD", old_path, true))
             status = 1;
-        if (!sh_var_writable(state, "PWD") || !sh_var_set(state, "PWD", new_path, true))
+        if (!sh_var_is_writable(state, "PWD") || !sh_var_set(state, "PWD", new_path, true))
             status = 1;
         if (print_path && dprintf(STDOUT_FILENO, "%s\n", new_path) < 0)
             status = 1;
@@ -336,7 +351,7 @@ static int cd_builtin(struct sh_state *state, char *const argv[])
     return status;
 }
 
-static int name_order(const void *left, const void *right)
+static int compare_variable_names(const void *left, const void *right)
 {
     const struct sh_var *const *a = left;
     const struct sh_var *const *b = right;
@@ -360,7 +375,6 @@ bool sh_print_quoted(const char *value)
     return dprintf(STDOUT_FILENO, "'") >= 0;
 }
 
-/* The variables with an attribute, as commands that give it again, or all. */
 enum listing { ALL, EXPORTED, READONLY };
 
 static int list_variables(const struct sh_state *state, enum listing wanted)
@@ -369,8 +383,12 @@ static int list_variables(const struct sh_state *state, enum listing wanted)
     size_t i = 0;
     const struct sh_var *var;
     const struct sh_var **sorted;
-    const char *command = wanted == EXPORTED ? "export " : wanted == READONLY ? "readonly " : "";
+    const char *command = "";
 
+    if (wanted == EXPORTED)
+        command = "export ";
+    else if (wanted == READONLY)
+        command = "readonly ";
     for (var = state->vars; var; var = var->next)
         count++;
     if (!count)
@@ -382,7 +400,7 @@ static int list_variables(const struct sh_state *state, enum listing wanted)
         return 1;
     for (var = state->vars; var; var = var->next)
         sorted[i++] = var;
-    qsort(sorted, count, sizeof(*sorted), name_order);
+    qsort(sorted, count, sizeof(*sorted), compare_variable_names);
     for (i = 0; i < count; i++) {
         bool ok;
 
@@ -405,10 +423,6 @@ static int list_variables(const struct sh_state *state, enum listing wanted)
     return 0;
 }
 
-/*
- * The options are the two editing modes, and one of them is always on. Other
- * operands become the positional parameters.
- */
 static int set_builtin(struct sh_state *state, char *const argv[])
 {
     size_t used;
@@ -417,7 +431,7 @@ static int set_builtin(struct sh_state *state, char *const argv[])
 
     if (!argv[1])
         return list_variables(state, ALL);
-    status = sh_options_take(state, argv + 1, &used, &operands, NULL);
+    status = sh_options_parse(state, argv + 1, &used, &operands, NULL);
     if (status == 2) {
         fputs("usage: set [-+abCefhmnuvx] [-+o [option]] [--] [argument ...]\n", stderr);
         return 2 | SH_SPECIAL_ERROR;
@@ -425,35 +439,52 @@ static int set_builtin(struct sh_state *state, char *const argv[])
     if (status != 0)
         return status;
     if ((operands || argv[1 + used]) && !sh_params_set(&state->params, argv + 1 + used))
-        return diagnostic("set", "out of memory");
+        return print_error("set", "out of memory");
     return 0;
 }
 
-/* export and readonly */
-static int declare_builtin(struct sh_state *state, char *const argv[])
+static int export_or_lock(struct sh_state *state, const char *command, const char *operand,
+                          bool export)
+{
+    const char *equals = strchr(operand, '=');
+    char *name = strndup(operand, strcspn(operand, "="));
+    int status = 0;
+    bool ok;
+
+    if (!name)
+        return print_error(command, "out of memory");
+    if (!sh_is_valid_name(name)) {
+        status = print_error(command, "invalid name") | SH_SPECIAL_ERROR;
+    } else if (equals && !sh_var_is_writable(state, name)) {
+        status = 1 | SH_SPECIAL_ERROR;
+    } else {
+        ok = !equals || sh_var_set(state, name, equals + 1, false);
+        if (ok && export)
+            ok = sh_var_export(state, name);
+        else if (ok)
+            ok = sh_var_set_readonly(state, name);
+        if (!ok)
+            status = print_error(command, "out of memory");
+    }
+    free(name);
+    return status;
+}
+
+static int export_or_readonly_builtin(struct sh_state *state, char *const argv[])
 {
     bool export = strcmp(argv[0], "export") == 0;
-    size_t first = 1;
     int status = 0;
 
-    if (!argv[1] || (strcmp(argv[1], "-p") == 0 && !argv[2]))
-        return list_variables(state, export ? EXPORTED : READONLY);
-    if (strcmp(argv[1], "--") == 0)
-        first++;
-    for (size_t i = first; argv[i]; i++) {
-        const char *equals = strchr(argv[i], '=');
-        char *name = equals ? strndup(argv[i], (size_t)(equals - argv[i])) : strdup(argv[i]);
+    if (!argv[1] || (strcmp(argv[1], "-p") == 0 && !argv[2])) {
+        if (export)
+            return list_variables(state, EXPORTED);
+        return list_variables(state, READONLY);
+    }
+    for (size_t i = sh_first_operand(argv); argv[i]; i++) {
+        int result = export_or_lock(state, argv[0], argv[i], export);
 
-        if (!name)
-            status = diagnostic(argv[0], "out of memory");
-        else if (!sh_name_valid(name))
-            status = diagnostic(argv[0], "invalid name") | SH_SPECIAL_ERROR;
-        else if (equals && !sh_var_writable(state, name))
-            status = 1 | SH_SPECIAL_ERROR;
-        else if ((equals && !sh_var_set(state, name, equals + 1, false))
-            || !(export ? sh_var_export(state, name) : sh_var_lock(state, name)))
-            status = diagnostic(argv[0], "out of memory");
-        free(name);
+        if (result != 0)
+            status = result;
     }
     return status;
 }
@@ -469,16 +500,16 @@ static int unset_builtin(struct sh_state *state, char *const argv[])
     if (argv[i] && strcmp(argv[i], "--") == 0)
         i++;
     else if (argv[i] && argv[i][0] == '-' && argv[i][1])
-        return usage("unset", "invalid option") | SH_SPECIAL_ERROR;
+        return print_usage_error("unset", "invalid option") | SH_SPECIAL_ERROR;
     for (; argv[i]; i++) {
         if (functions)
             sh_function_unset(argv[i]);
-        else if (sh_name_valid(argv[i]) && sh_var_writable(state, argv[i]))
+        else if (sh_is_valid_name(argv[i]) && sh_var_is_writable(state, argv[i]))
             sh_var_unset(state, argv[i]);
-        else if (sh_name_valid(argv[i]))
+        else if (sh_is_valid_name(argv[i]))
             status = 1 | SH_SPECIAL_ERROR;
         else
-            status = diagnostic("unset", "invalid name");
+            status = print_error("unset", "invalid name");
     }
     return status;
 }
@@ -498,12 +529,8 @@ static bool parse_pid(const char *text, pid_t *pid)
     return true;
 }
 
-/*
- * Wait for one operand of wait. Zero with its *status, or the signal that told
- * the shell to stop waiting.
- */
-static int wait_operand(struct sh_jobs *jobs, const char *operand,
-                        const struct sh_jobs_watch *watch, int *status)
+static int wait_for_operand(struct sh_jobs *jobs, const char *operand,
+                            const struct sh_jobs_watch *watch, int *status)
 {
     struct sh_job *job;
     pid_t pid;
@@ -512,23 +539,23 @@ static int wait_operand(struct sh_jobs *jobs, const char *operand,
     if (operand[0] == '%') {
         if (sh_jobs_find(jobs, operand, &job) == SH_JOB_FOUND)
             return sh_jobs_wait_job(jobs, job, watch, status);
-        diagnostic("wait", "no such job");
+        print_error("wait", "no such job");
         *status = 127;
         return 0;
     }
     if (!parse_pid(operand, &pid)) {
-        diagnostic("wait", "invalid process id");
+        print_error("wait", "invalid process id");
         *status = 1;
         return 0;
     }
     errno = 0;
     signal = sh_jobs_wait_pid(jobs, pid, watch, status);
     if (!signal && *status == 127 && errno == ECHILD)
-        diagnostic("wait", "not a child of this shell");
+        print_error("wait", "not a child of this shell");
     return signal;
 }
 
-static int wait_builtin(struct sh_state *state, char *const argv[])
+static int wait_builtin(const struct sh_state *state, char *const argv[])
 {
     struct sh_jobs_watch watch;
     int status = 0;
@@ -537,42 +564,41 @@ static int wait_builtin(struct sh_state *state, char *const argv[])
     if (argv[1] && strcmp(argv[1], "--") == 0)
         argv++;
     else if (argv[1] && argv[1][0] == '-')
-        return usage("wait", "invalid option");
+        return print_usage_error("wait", "invalid option");
     if (!state->jobs)
         return 0;
-    state->jobs->traps = sh_trap_watched();
+    state->jobs->traps = sh_trap_signals_ending_wait();
     sh_jobs_watch_begin(state->jobs, &watch);
-    /* Ctrl-C may have come just before the watch began. */
     if (sh_editor_take_interrupt())
         signal = SIGINT;
     else if (!argv[1])
         signal = sh_jobs_wait_all(state->jobs, &watch);
     for (size_t i = 1; argv[i] && !signal; i++)
-        signal = wait_operand(state->jobs, argv[i], &watch, &status);
+        signal = wait_for_operand(state->jobs, argv[i], &watch, &status);
     sh_jobs_watch_end(&watch);
     state->jobs->traps = NULL;
     if (!signal)
         return status;
-    /* Its action comes next, and then the command behind this. */
     if (sh_trap_is_set(signal))
         return 128 + signal;
-    /* It ends the list or loop around this, as with any other command. */
     state->jobs->interruption = signal;
     fputc('\n', stderr);
     return 128 + signal;
 }
 
-static int job_lookup(struct sh_jobs *jobs, const char *name, const char *spec,
-                      struct sh_job **job)
+static int find_job_or_report(struct sh_jobs *jobs, const char *name, const char *spec,
+                              struct sh_job **job)
 {
     enum sh_job_lookup result = sh_jobs_find(jobs, spec, job);
 
     if (result == SH_JOB_FOUND)
         return 0;
-    return diagnostic(name, result == SH_JOB_AMBIGUOUS ? "ambiguous job" : "job not found");
+    if (result == SH_JOB_AMBIGUOUS)
+        return print_error(name, "ambiguous job");
+    return print_error(name, "job not found");
 }
 
-static int jobs_builtin(struct sh_state *state, char *const argv[])
+static int jobs_builtin(const struct sh_state *state, char *const argv[])
 {
     size_t first = 1;
     int status = 0;
@@ -582,7 +608,7 @@ static int jobs_builtin(struct sh_state *state, char *const argv[])
 
     if (!state->jobs)
         return 0;
-    jobs = sh_jobs_visible(state->jobs, &shown);
+    jobs = sh_jobs_to_show(state->jobs, &shown);
     while (argv[first] && argv[first][0] == '-') {
         const char *option = argv[first++];
 
@@ -593,7 +619,7 @@ static int jobs_builtin(struct sh_state *state, char *const argv[])
         else if (strcmp(option, "-p") == 0)
             format = SH_JOB_PGID;
         else
-            return usage("jobs", "invalid option");
+            return print_usage_error("jobs", "invalid option");
     }
     if (jobs == state->jobs)
         sh_jobs_reap(jobs);
@@ -602,34 +628,33 @@ static int jobs_builtin(struct sh_state *state, char *const argv[])
     for (size_t i = first; argv[i]; i++) {
         struct sh_job *job;
 
-        if (job_lookup(jobs, "jobs", argv[i], &job) != 0)
+        if (find_job_or_report(jobs, "jobs", argv[i], &job) != 0)
             status = 1;
         else
             sh_jobs_print(jobs, job, format, stdout);
     }
-    /* Printing frees the completed ones. */
     if (jobs != state->jobs)
         state->jobs->inherited = jobs->first;
     return status;
 }
 
-static int resume_job(struct sh_state *state, bool foreground, char *const argv[])
+static int fg_or_bg_builtin(const struct sh_state *state, bool foreground, char *const argv[])
 {
     const char *name = foreground ? "fg" : "bg";
-    size_t first = argv[1] && strcmp(argv[1], "--") == 0 ? 2 : 1;
+    size_t first = sh_first_operand(argv);
     int status = 0;
 
     if (!state->jobs || !state->jobs->control)
-        return diagnostic(name, "no job control");
+        return print_error(name, "no job control");
     sh_jobs_reap(state->jobs);
     do {
         struct sh_job *job;
 
-        if (job_lookup(state->jobs, name, argv[first], &job) != 0)
+        if (find_job_or_report(state->jobs, name, argv[first], &job) != 0)
             return 1;
         if (foreground) {
             if (argv[first] && argv[first + 1])
-                return diagnostic(name, "too many operands");
+                return print_error(name, "too many operands");
             dprintf(STDERR_FILENO, "%s\n", job->command);
             return sh_job_foreground(state->jobs, job, true);
         }
@@ -641,15 +666,13 @@ static int resume_job(struct sh_state *state, bool foreground, char *const argv[
     return status;
 }
 
-/* Run the text of an fc command in this shell, while fc itself is running. */
-static int run_history(struct sh_state *state, const char *source)
+static int run_history_command(struct sh_state *state, const char *source)
 {
     const char *line = state->command_line;
     size_t begin = state->command_begin;
     size_t end = state->command_end;
     bool in_place = state->exec_in_place;
 
-    /* fc may be all that is left to do here, but its commands are more. */
     state->exec_in_place = false;
     sh_eval_text(state, source);
     state->exec_in_place = in_place;
@@ -661,7 +684,12 @@ static int run_history(struct sh_state *state, const char *source)
 
 const char *const *sh_builtin_names(void)
 {
-    static const char *const names[] = {":", "cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test", "wait", "fc", "alias", "unalias", "hash", "break", "continue", "return", "shift", "read", "getopts", ".", "command", "eval", "exec", "readonly", "trap", "kill", "pwd", "true", "false", "umask", "times", "ulimit", NULL};
+    static const char *const names[] = {
+        ":", "cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg",
+        "test", "wait", "fc", "alias", "unalias", "hash", "break", "continue", "return",
+        "shift", "read", "getopts", ".", "command", "eval", "exec", "readonly", "trap", "kill",
+        "pwd", "true", "false", "umask", "times", "ulimit", NULL,
+    };
 
     return names;
 }
@@ -696,7 +724,7 @@ int sh_run_builtin(struct sh_state *state, char *const argv[])
     if (strcmp(argv[0], "exit") == 0)
         return exit_builtin(state, argv);
     if (strcmp(argv[0], "export") == 0 || strcmp(argv[0], "readonly") == 0)
-        return declare_builtin(state, argv);
+        return export_or_readonly_builtin(state, argv);
     if (strcmp(argv[0], "set") == 0)
         return set_builtin(state, argv);
     if (strcmp(argv[0], "type") == 0)
@@ -704,7 +732,7 @@ int sh_run_builtin(struct sh_state *state, char *const argv[])
     if (strcmp(argv[0], "jobs") == 0)
         return jobs_builtin(state, argv);
     if (strcmp(argv[0], "fg") == 0 || strcmp(argv[0], "bg") == 0)
-        return resume_job(state, strcmp(argv[0], "fg") == 0, argv);
+        return fg_or_bg_builtin(state, strcmp(argv[0], "fg") == 0, argv);
     if (strcmp(argv[0], "test") == 0)
         return sh_test_builtin(argv);
     if (strcmp(argv[0], "wait") == 0)
@@ -736,6 +764,6 @@ int sh_run_builtin(struct sh_state *state, char *const argv[])
     if (strcmp(argv[0], "getopts") == 0)
         return sh_getopts_builtin(state, argv);
     if (strcmp(argv[0], "fc") == 0)
-        return sh_history_fc(state, argv, run_history);
+        return sh_history_fc(state, argv, run_history_command);
     return unset_builtin(state, argv);
 }

@@ -75,12 +75,12 @@ static void test_free(void *block)
 #include "../src/expand.c"
 
 /* The output is the command after its first byte, a digit for the status. */
-char *sh_capture_expansion(const struct sh_state *read_only, const char **raw,
+char *sh_capture_substitution(const struct sh_state *read_only, const char **raw,
     int *status)
 {
     bool backtick = **raw == '`';
     const char *start = *raw + (backtick ? 1 : 2);
-    const char *close = backtick ? strchr(start, '`') : sh_substitution_end(*raw);
+    const char *close = backtick ? strchr(start, '`') : sh_substitution_text_end(*raw);
 
     (void)read_only;
     captures++;
@@ -108,11 +108,16 @@ bool sh_trap_is_set(int signal)
     return false;
 }
 
-void sh_trap_enter_child(void)
+void sh_trap_reset_in_child(struct sh_state *state)
+{
+    (void)state;
+}
+
+void sh_redir_close_saved_in_child(void)
 {
 }
 
-int sh_trap_finish(struct sh_state *state, int status)
+int sh_trap_run_exit(struct sh_state *state, int status)
 {
     (void)state;
     return status;

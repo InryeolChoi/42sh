@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-size_t sh_heredoc_delimiter(const char *raw, char *out)
+size_t sh_heredoc_unquote_delimiter(const char *raw, char *out)
 {
     size_t len = 0;
     char quote = '\0';
@@ -38,7 +38,7 @@ struct heredoc_buffer {
     size_t capacity;
 };
 
-static bool extend(struct heredoc_buffer *buffer, const char *line, size_t length)
+static bool append_to_buffer(struct heredoc_buffer *buffer, const char *line, size_t length)
 {
     size_t wanted;
     char *data;
@@ -61,7 +61,7 @@ static bool extend(struct heredoc_buffer *buffer, const char *line, size_t lengt
     return true;
 }
 
-static bool continued(const char *line, size_t length)
+static bool ends_with_continuation(const char *line, size_t length)
 {
     size_t slashes = 0;
 
@@ -74,7 +74,7 @@ static bool continued(const char *line, size_t length)
     return slashes % 2 != 0;
 }
 
-static void strip_tabs(char *line, size_t *length)
+static void remove_leading_tabs(char *line, size_t *length)
 {
     size_t offset = 0;
 
@@ -86,8 +86,8 @@ static void strip_tabs(char *line, size_t *length)
     }
 }
 
-static enum sh_parse_result read_body(struct sh_pending_heredoc *doc, const char *word,
-                                      sh_line_reader read_line, void *context)
+static enum sh_parse_result read_heredoc_body(struct sh_pending_heredoc *doc, const char *word,
+                                              sh_line_reader read_line, void *context)
 {
     char *end = malloc(strlen(word) + 1);
     size_t end_length;
@@ -99,7 +99,7 @@ static enum sh_parse_result read_body(struct sh_pending_heredoc *doc, const char
 
     if (!end)
         return SH_PARSE_NOMEM;
-    sh_heredoc_delimiter(word, end);
+    sh_heredoc_unquote_delimiter(word, end);
     doc->expand = strpbrk(word, "'\"\\") == NULL;
     end_length = strlen(end);
     while (1) {
@@ -111,23 +111,27 @@ static enum sh_parse_result read_body(struct sh_pending_heredoc *doc, const char
         if (got < 0)
             break;
         length = (size_t)got;
-        join = doc->expand && continued(line, length);
-        if (!extend(&logical, line, join ? length - 2 : length)) {
+        join = doc->expand && ends_with_continuation(line, length);
+        if (join)
+            length -= 2;
+        if (!append_to_buffer(&logical, line, length)) {
             result = SH_PARSE_NOMEM;
             break;
         }
         if (join)
             continue;
         if (doc->strip)
-            strip_tabs(logical.text, &logical.used);
+            remove_leading_tabs(logical.text, &logical.used);
         length = logical.used;
         if (length && logical.text[length - 1] == '\n')
             length--;
         if (end_length == length && memcmp(logical.text, end, length) == 0) {
-            result = body.text || extend(&body, "", 0) ? SH_PARSE_OK : SH_PARSE_NOMEM;
+            result = SH_PARSE_OK;
+            if (!body.text && !append_to_buffer(&body, "", 0))
+                result = SH_PARSE_NOMEM;
             break;
         }
-        if (!extend(&body, logical.text, logical.used)) {
+        if (!append_to_buffer(&body, logical.text, logical.used)) {
             result = SH_PARSE_NOMEM;
             break;
         }
@@ -162,7 +166,7 @@ enum sh_parse_result sh_collect_heredocs(struct sh_heredocs *docs,
         if (!doc)
             return SH_PARSE_NOMEM;
         doc->strip = tokens->items[i].kind == SH_HEREDOC_STRIP;
-        result = read_body(doc, tokens->items[i + 1].text, read_line, context);
+        result = read_heredoc_body(doc, tokens->items[i + 1].text, read_line, context);
         if (result != SH_PARSE_OK) {
             free(doc);
             return result;

@@ -230,7 +230,7 @@ static void test_expansion(void)
     CHECK(sh_var_find(&state, "BODY") != NULL);
     CHECK(apply_body("a 5<<E", "${UNSET?}", true) == SH_REDIR_EXPANSION);
     before = open_set();
-    CHECK(sh_redir_begin(&state, &broken, &saved) == SH_REDIR_EXPANSION && !saved);
+    CHECK(sh_redir_apply_temporarily(&state, &broken, &saved) == SH_REDIR_EXPANSION && !saved);
     CHECK(open_set() == before);
 }
 
@@ -313,12 +313,12 @@ static void test_save_restore(void)
 
     /* 10 and 11 are where copies would go; 5 starts closed. */
     node = parse("a >x >y 5>z 6>w 10>ten 11>eleven 2>&1 <&-");
-    CHECK(sh_redir_begin(&state, node->redirs, &saved) == 0 && saved);
+    CHECK(sh_redir_apply_temporarily(&state, node->redirs, &saved) == 0 && saved);
     CHECK(!is_open(0) && say(1, "in") && say(2, "ner") && say(10, "10"));
     for (int fd = 12; fd < PROBED_FDS; fd++)
         if (is_open(fd) && fd != report_fd)
             CHECK(fcntl(fd, F_GETFD) & FD_CLOEXEC);
-    CHECK(sh_redir_end(saved) == 0);
+    CHECK(sh_redir_undo(saved) == 0);
     sh_node_free(node);
     CHECK(open_set() == before);
     CHECK(say(1, "outer") && contains("outer", "outer"));
@@ -328,25 +328,25 @@ static void test_save_restore(void)
 
     /* Saving 1 after 10 and 11 must not put its copy on either. */
     node = parse("a 10>ten 11>eleven >x");
-    CHECK(sh_redir_begin(&state, node->redirs, &saved) == 0);
-    CHECK(sh_redir_end(saved) == 0 && open_set() == before);
+    CHECK(sh_redir_apply_temporarily(&state, node->redirs, &saved) == 0);
+    CHECK(sh_redir_undo(saved) == 0 && open_set() == before);
     sh_node_free(node);
     CHECK(say(1, "+") && contains("outer", "outer+"));
 
     node = parse("a >x 5>z 2>x <missing");
-    CHECK(sh_redir_begin(&state, node->redirs, &saved) == 1 && !saved);
+    CHECK(sh_redir_apply_temporarily(&state, node->redirs, &saved) == 1 && !saved);
     sh_node_free(node);
     CHECK(open_set() == before);
     CHECK(say(1, "!") && contains("outer", "outer+!"));
 
-    CHECK(sh_redir_begin(&state, NULL, &saved) == 0 && !saved);
-    CHECK(sh_redir_end(NULL) == 0 && open_set() == before);
+    CHECK(sh_redir_apply_temporarily(&state, NULL, &saved) == 0 && !saved);
+    CHECK(sh_redir_undo(NULL) == 0 && open_set() == before);
 }
 
 static int begin(const char *source, struct sh_redir_saved **saved)
 {
     struct sh_node *node = parse(source);
-    int result = sh_redir_begin(&state, node->redirs, saved);
+    int result = sh_redir_apply_temporarily(&state, node->redirs, saved);
 
     sh_node_free(node);
     return result;
@@ -370,19 +370,19 @@ static void test_hidden_copies(void)
         int result = begin(hidden[i], &saved);
 
         check(result == 1 && !saved, hidden[i], __LINE__);
-        sh_redir_end(saved);
+        sh_redir_undo(saved);
         check(open_set() == before, hidden[i], __LINE__);
     }
 
     /* Opened earlier in the same list. */
     CHECK(begin("a 10>ten 1>&10 11>&$FD 2>&11", &saved) == 0);
     CHECK(say(1, "a") && say(2, "b") && contains("ten", "ab"));
-    CHECK(sh_redir_end(saved) == 0 && open_set() == before);
+    CHECK(sh_redir_undo(saved) == 0 && open_set() == before);
 
     /* Open before the list, so the copies go elsewhere. */
     CHECK(apply("a 10>real") == 0);
     CHECK(begin("a 1>&10", &saved) == 0 && say(1, "r"));
-    CHECK(sh_redir_end(saved) == 0 && contains("real", "r"));
+    CHECK(sh_redir_undo(saved) == 0 && contains("real", "r"));
     CHECK(apply("a 10>&-") == 0 && open_set() == before);
     CHECK(say(1, "o") && contains("outer", "o"));
 }

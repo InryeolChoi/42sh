@@ -1,4 +1,5 @@
 #include "redir.h"
+#include "fatal_signal.h"
 #include "options.h"
 #include "expansion.h"
 #include "heredoc.h"
@@ -12,33 +13,32 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* Keep saved descriptors away from those scripts usually name. */
 #define SAVED_FD_MIN 10
 
 struct sh_redir_saved {
     int fd;
-    int copy;  /* Duplicate of the original, or -1 if fd was closed. */
-    int flags; /* Original descriptor flags. */
-    int moved; /* Where the process substitution at fd went, or -1. */
+    int copy;
+    int flags;
+    int moved;
     struct sh_redir_saved *next;
     struct sh_redir_saved *outer;
 };
 
 static struct sh_redir_saved *active_scope;
 
-static int redir_error(const char *subject, const char *reason)
+static int print_error(const char *subject, const char *reason)
 {
     dprintf(STDERR_FILENO, "42sh: %s: %s\n", subject, reason);
     return 1;
 }
 
-static int redir_fd_error(int fd, int error)
+static int print_fd_error(int fd, int error)
 {
     dprintf(STDERR_FILENO, "42sh: %d: %s\n", fd, strerror(error));
     return 1;
 }
 
-static int redir_dup2(int from, int to)
+static int duplicate_to(int from, int to)
 {
     int result;
 
@@ -48,28 +48,25 @@ static int redir_dup2(int from, int to)
     return result;
 }
 
-/* Would the system accept fd as a new descriptor? */
-static bool redir_fd_allowed(int fd)
+static bool is_fd_allowed(int fd)
 {
     long limit = sysconf(_SC_OPEN_MAX);
 
     return fd >= 0 && (limit < 0 || fd < limit);
 }
 
-/* Move an owned descriptor to its target. open may have hit it already. */
-static int redir_move(int from, int to)
+static int move_fd(int from, int to)
 {
     int error;
 
     if (from == to)
         return 0;
-    error = redir_dup2(from, to) < 0 ? errno : 0;
+    error = duplicate_to(from, to) < 0 ? errno : 0;
     close(from);
-    return error ? redir_fd_error(to, error) : 0;
+    return error ? print_fd_error(to, error) : 0;
 }
 
-/* With noclobber > makes files but only writes to those that are no regular ones. */
-static int redir_open_new(const char *path)
+static int open_without_overwriting(const char *path)
 {
     struct stat status;
     int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0666);
@@ -85,7 +82,7 @@ static int redir_open_new(const char *path)
     return fd;
 }
 
-static int redir_file(const struct sh_state *state, const struct sh_redir *redir,
+static int redirect_to_file(const struct sh_state *state, const struct sh_redir *redir,
     const char *path)
 {
     bool new = redir->kind == SH_OUT && sh_option_on(state, SH_NOCLOBBER);
@@ -99,15 +96,16 @@ static int redir_file(const struct sh_state *state, const struct sh_redir *redir
     else if (redir->kind == SH_READ_WRITE)
         flags = O_RDWR | O_CREAT;
     do {
-        fd = new ? redir_open_new(path) : open(path, flags, 0666);
-    } while (fd < 0 && errno == EINTR); /* Opening a FIFO can block. */
+        sh_fatal_signal_wait_begin();
+        fd = new ? open_without_overwriting(path) : open(path, flags, 0666);
+        sh_fatal_signal_wait_end();
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0)
-        return redir_error(path, strerror(errno));
-    return redir_move(fd, redir->fd);
+        return print_error(path, strerror(errno));
+    return move_fd(fd, redir->fd);
 }
 
-/* Parse a non-empty string of decimal digits that fits an int. */
-static bool redir_number(const char *text, int *number)
+static bool parse_fd_number(const char *text, int *number)
 {
     int value = 0;
 
@@ -122,11 +120,7 @@ static bool redir_number(const char *text, int *number)
     return true;
 }
 
-/*
- * Is fd a private copy? Copies take closed descriptors that no redirection in
- * the list targets, so to the user such an fd is always closed.
- */
-static bool redir_hidden(const struct sh_redir_saved *saved, int fd)
+static bool is_saved_copy(const struct sh_redir_saved *saved, int fd)
 {
     for (const struct sh_redir_saved *scope = saved; scope; scope = scope->outer) {
         for (const struct sh_redir_saved *entry = scope; entry; entry = entry->next) {
@@ -137,28 +131,27 @@ static bool redir_hidden(const struct sh_redir_saved *saved, int fd)
     return false;
 }
 
-static int redir_dup(const struct sh_redir *redir, const char *operand,
+static int redirect_to_fd(const struct sh_redir *redir, const char *operand,
     const struct sh_redir_saved *saved)
 {
     int from;
 
     if (strcmp(operand, "-") == 0) {
-        close(redir->fd); /* Closing a closed descriptor is not an error. */
+        close(redir->fd);
         return 0;
     }
-    if (!redir_number(operand, &from))
-        return redir_error(operand, "invalid file descriptor");
-    if (!redir_fd_allowed(redir->fd))
-        return redir_fd_error(redir->fd, EBADF);
-    if (redir_hidden(saved, from) || sh_procsub_owns(from))
-        return redir_error(operand, strerror(EBADF));
-    if (redir_dup2(from, redir->fd) < 0)
-        return redir_error(operand, strerror(errno));
+    if (!parse_fd_number(operand, &from))
+        return print_error(operand, "invalid file descriptor");
+    if (!is_fd_allowed(redir->fd))
+        return print_fd_error(redir->fd, EBADF);
+    if (is_saved_copy(saved, from) || sh_procsub_owns_fd(from))
+        return print_error(operand, strerror(EBADF));
+    if (duplicate_to(from, redir->fd) < 0)
+        return print_error(operand, strerror(errno));
     return 0;
 }
 
-/* Open one new file twice, then unlink it. Returns 0 or an errno value. */
-static int redir_temp_in(const char *directory, int *reader, int *writer)
+static int open_temporary_file(const char *directory, int *reader, int *writer)
 {
     static const char name[] = "/42sh-XXXXXX";
     size_t length = strlen(directory);
@@ -173,7 +166,6 @@ static int redir_temp_in(const char *directory, int *reader, int *writer)
     if (*writer < 0) {
         error = errno;
     } else {
-        /* A second open gives the command a read-only view at offset 0. */
         *reader = open(path, O_RDONLY);
         if (*reader < 0) {
             error = errno;
@@ -185,7 +177,7 @@ static int redir_temp_in(const char *directory, int *reader, int *writer)
     return error;
 }
 
-static int redir_write_all(int fd, const char *text)
+static int write_all(int fd, const char *text)
 {
     size_t left = strlen(text);
 
@@ -202,8 +194,7 @@ static int redir_write_all(int fd, const char *text)
     return 0;
 }
 
-/* A file, unlike a pipe, holds any amount of text before anyone reads it. */
-static int redir_heredoc(struct sh_state *state,
+static int redirect_to_heredoc(struct sh_state *state,
     const struct sh_redir *redir)
 {
     const struct sh_var *directory;
@@ -214,7 +205,7 @@ static int redir_heredoc(struct sh_state *state,
     int error = ENOENT;
 
     if (!redir->heredoc)
-        return redir_error("here-document", "missing body");
+        return print_error("here-document", "missing body");
     if (redir->heredoc_expand) {
         expanded = sh_expand_heredoc(state, redir->heredoc);
         if (!expanded)
@@ -223,42 +214,38 @@ static int redir_heredoc(struct sh_state *state,
     }
     directory = sh_var_find(state, "TMPDIR");
     if (directory && *directory->value)
-        error = redir_temp_in(directory->value, &reader, &writer);
+        error = open_temporary_file(directory->value, &reader, &writer);
     if (error)
-        error = redir_temp_in("/tmp", &reader, &writer);
+        error = open_temporary_file("/tmp", &reader, &writer);
     if (error) {
         free(expanded);
-        return redir_error("here-document", strerror(error));
+        return print_error("here-document", strerror(error));
     }
-    error = redir_write_all(writer, body);
+    error = write_all(writer, body);
     free(expanded);
     if (close(writer) < 0 && errno != EINTR && !error)
         error = errno;
     if (error) {
         close(reader);
-        return redir_error("here-document", strerror(error));
+        return print_error("here-document", strerror(error));
     }
-    return redir_move(reader, redir->fd);
+    return move_fd(reader, redir->fd);
 }
 
-/*
- * A process substitution is a descriptor that is already open, so the
- * command uses it as it is instead of opening a file of that name.
- */
-static int redir_subst(const struct sh_redir *redir, const char *path, int fd,
+static int redirect_to_process_substitution(const struct sh_redir *redir, const char *path, int fd,
     bool output)
 {
     bool wants_output = redir->kind == SH_OUT || redir->kind == SH_APPEND
         || redir->kind == SH_DUP_OUT || redir->kind == SH_CLOBBER;
 
     if (output != wants_output)
-        return redir_error(path, strerror(EACCES));
-    if (redir_dup2(fd, redir->fd) < 0)
-        return redir_fd_error(redir->fd, errno);
+        return print_error(path, strerror(EACCES));
+    if (duplicate_to(fd, redir->fd) < 0)
+        return print_fd_error(redir->fd, errno);
     return 0;
 }
 
-static int redir_one(struct sh_state *state, const struct sh_redir *redir,
+static int apply_redirection(struct sh_state *state, const struct sh_redir *redir,
     const struct sh_redir_saved *saved)
 {
     bool dup = redir->kind == SH_DUP_IN || redir->kind == SH_DUP_OUT;
@@ -267,35 +254,37 @@ static int redir_one(struct sh_state *state, const struct sh_redir *redir,
     bool output;
     int result;
 
-    /* Check first, so an impossible target does not truncate a file. */
-    if (!dup && !redir_fd_allowed(redir->fd))
-        return redir_fd_error(redir->fd, EBADF);
+    if (!dup && !is_fd_allowed(redir->fd))
+        return print_fd_error(redir->fd, EBADF);
     if (redir->kind == SH_HEREDOC)
-        return redir_heredoc(state, redir);
+        return redirect_to_heredoc(state, redir);
     word = sh_expand_string(state, redir->word);
     if (!word)
         return SH_REDIR_EXPANSION;
-    if (sh_procsub_descriptor(word, &fd, &output)) {
-        result = redir_subst(redir, word, fd, output);
+    if (sh_procsub_find_fd(word, &fd, &output)) {
+        result = redirect_to_process_substitution(redir, word, fd, output);
         free(word);
         return result;
     }
-    result = dup ? redir_dup(redir, word, saved) : redir_file(state, redir, word);
+    if (dup)
+        result = redirect_to_fd(redir, word, saved);
+    else
+        result = redirect_to_file(state, redir, word);
     free(word);
     return result;
 }
 
-static int redir_list(struct sh_state *state,
+static int apply_redirections(struct sh_state *state,
     const struct sh_redir *redirs, const struct sh_redir_saved *saved)
 {
     int result = 0;
 
     for (; redirs && result == 0; redirs = redirs->next)
-        result = redir_one(state, redirs, saved);
+        result = apply_redirection(state, redirs, saved);
     return result;
 }
 
-static bool redir_targets(const struct sh_redir *redirs, int fd)
+static bool is_redirection_target(const struct sh_redir *redirs, int fd)
 {
     for (; redirs; redirs = redirs->next) {
         if (redirs->fd == fd)
@@ -304,12 +293,11 @@ static bool redir_targets(const struct sh_redir *redirs, int fd)
     return false;
 }
 
-/* Duplicate fd where no redirection in the list will overwrite the copy. */
-static int redir_copy(const struct sh_redir *redirs, int fd)
+static int copy_fd_away_from_targets(const struct sh_redir *redirs, int fd)
 {
     int copy = fcntl(fd, F_DUPFD_CLOEXEC, SAVED_FD_MIN);
 
-    while (copy >= 0 && redir_targets(redirs, copy)) {
+    while (copy >= 0 && is_redirection_target(redirs, copy)) {
         int next = copy + 1;
 
         close(copy);
@@ -318,17 +306,17 @@ static int redir_copy(const struct sh_redir *redirs, int fd)
     return copy;
 }
 
-static bool relocate_hidden(const struct sh_redir *redirs)
+static bool move_saved_copies_away(const struct sh_redir *redirs)
 {
     for (struct sh_redir_saved *scope = active_scope; scope; scope = scope->outer) {
         for (struct sh_redir_saved *entry = scope; entry; entry = entry->next) {
             int fd;
 
-            if (entry->copy < 0 || !redir_targets(redirs, entry->copy))
+            if (entry->copy < 0 || !is_redirection_target(redirs, entry->copy))
                 continue;
-            fd = redir_copy(redirs, entry->copy);
+            fd = copy_fd_away_from_targets(redirs, entry->copy);
             if (fd < 0) {
-                redir_fd_error(entry->fd, errno);
+                print_fd_error(entry->fd, errno);
                 return false;
             }
             close(entry->copy);
@@ -342,39 +330,38 @@ int sh_redir_apply(struct sh_state *state, const struct sh_redir *redirs)
 {
     int moved;
 
-    if (!relocate_hidden(redirs))
+    if (!move_saved_copies_away(redirs))
         return 1;
     for (const struct sh_redir *r = redirs; r; r = r->next) {
-        if (!sh_procsub_yield(redirs, r->fd, &moved))
-            return redir_fd_error(r->fd, errno);
+        if (!sh_procsub_move_fd_away(redirs, r->fd, &moved))
+            return print_fd_error(r->fd, errno);
     }
-    return redir_list(state, redirs, active_scope);
+    return apply_redirections(state, redirs, active_scope);
 }
 
-/* A repeated fd is saved again; restoring both copies is harmless. */
-static int redir_save(const struct sh_redir *redirs, int fd,
+static int save_fd(const struct sh_redir *redirs, int fd,
     struct sh_redir_saved **saved)
 {
     struct sh_redir_saved *entry = malloc(sizeof *entry);
 
     if (!entry)
-        return redir_fd_error(fd, ENOMEM);
+        return print_fd_error(fd, ENOMEM);
     entry->fd = fd;
     entry->copy = -1;
-    if (!sh_procsub_yield(redirs, fd, &entry->moved)) {
+    if (!sh_procsub_move_fd_away(redirs, fd, &entry->moved)) {
         int error = errno;
 
         free(entry);
-        return redir_fd_error(fd, error);
+        return print_fd_error(fd, error);
     }
     entry->flags = fcntl(fd, F_GETFD);
     if (entry->flags >= 0) {
-        entry->copy = redir_copy(redirs, fd);
+        entry->copy = copy_fd_away_from_targets(redirs, fd);
         if (entry->copy < 0) {
             int error = errno;
 
             free(entry);
-            return redir_fd_error(fd, error);
+            return print_fd_error(fd, error);
         }
     }
     entry->next = *saved;
@@ -383,31 +370,31 @@ static int redir_save(const struct sh_redir *redirs, int fd,
     return 0;
 }
 
-int sh_redir_begin(struct sh_state *state, const struct sh_redir *redirs,
+int sh_redir_apply_temporarily(struct sh_state *state, const struct sh_redir *redirs,
     struct sh_redir_saved **saved)
 {
     int result = 0;
 
     *saved = NULL;
-    if (!relocate_hidden(redirs))
+    if (!move_saved_copies_away(redirs))
         return 1;
     for (const struct sh_redir *r = redirs; r && result == 0; r = r->next)
-        result = redir_save(redirs, r->fd, saved);
+        result = save_fd(redirs, r->fd, saved);
     if (result == 0) {
         if (*saved) {
             (*saved)->outer = active_scope;
             active_scope = *saved;
         }
-        result = redir_list(state, redirs, active_scope);
+        result = apply_redirections(state, redirs, active_scope);
     }
     if (result != 0) {
-        sh_redir_end(*saved);
+        sh_redir_undo(*saved);
         *saved = NULL;
     }
     return result;
 }
 
-void sh_redir_keep(struct sh_redir_saved *saved)
+void sh_redir_make_permanent(struct sh_redir_saved *saved)
 {
     if (saved && saved == active_scope)
         active_scope = saved->outer;
@@ -421,7 +408,7 @@ void sh_redir_keep(struct sh_redir_saved *saved)
     }
 }
 
-int sh_redir_end(struct sh_redir_saved *saved)
+int sh_redir_undo(struct sh_redir_saved *saved)
 {
     int result = 0;
 
@@ -431,20 +418,31 @@ int sh_redir_end(struct sh_redir_saved *saved)
         if (entry->copy < 0) {
             close(entry->fd);
         } else {
-            if (redir_dup2(entry->copy, entry->fd) < 0
+            if (duplicate_to(entry->copy, entry->fd) < 0
                 || fcntl(entry->fd, F_SETFD, entry->flags) < 0)
                 result = 1;
             close(entry->copy);
         }
     }
-    /* Now every target is free that a process substitution had to leave. */
     while (saved) {
         struct sh_redir_saved *next = saved->next;
 
         if (saved->moved >= 0)
-            sh_procsub_return(saved->moved, saved->fd);
+            sh_procsub_move_fd_back(saved->moved, saved->fd);
         free(saved);
         saved = next;
     }
     return result;
+}
+
+void sh_redir_undo_all(void)
+{
+    while (active_scope)
+        sh_redir_undo(active_scope);
+}
+
+void sh_redir_close_saved_in_child(void)
+{
+    while (active_scope)
+        sh_redir_make_permanent(active_scope);
 }

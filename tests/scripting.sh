@@ -397,4 +397,15 @@ expect 'recursion with everything' 1 \
     "$(status -c 'f() { if true; then for i in 1; do case a in a) { f | cat; f; } >/dev/null;; esac; done; fi; }; g() { { g; }; }; g')"
 "$shell" -c 'i=0; while test $i -lt 20000; do i=$((i+1)); done; echo $i' >out
 expect 'long loop' 20000 "$(cat out)"
+returns_at_once() {
+    started=$(date +%s)
+    "$shell" -c "x=\$($1)" </dev/null
+    [ $(($(date +%s) - started)) -lt 4 ] && echo yes || echo no
+}
+for list in '(sleep 5; true) >/dev/null 2>&1 &' '{ sleep 5; true; } >/dev/null 2>&1 &' \
+    '{ (sleep 5; true) & } >/dev/null 2>&1' 'f() { sleep 5; true; }; f >/dev/null &' \
+    '(sleep 5; true) >/dev/null | cat >/dev/null &'; do
+    expect "no wait for $list" yes "$(returns_at_once "$list")"
+done
+
 echo "scripting: all cases passed"
