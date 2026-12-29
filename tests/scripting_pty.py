@@ -103,6 +103,17 @@ try:
         out += enter(b"echo then$((1+1))", rb"\nthen2\r" + END)
         assert b"no2" not in out, (line, out)
 
+    # A failed expansion ends all that was read with it, but not the shell.
+    enter(b"early() { echo ${1:?}; echo no$((1+1)); }", END)
+    for line in (b"echo ${unset?}", b"early", b"for i in 1 2; do early; done", b"for i in ${unset?}; do :; done",
+                 b"while test 1; do y=$((1/0)); done", b"case ${unset?} in *) ;; esac",
+                 b"echo ${unset?} || echo no$((1+1))", b"{ echo no; } >${unset?}"):
+        out = enter(line + b"; echo no$((1+1))", END)
+        out += enter(b"echo status$?", rb"\nstatus1\r" + END)
+        assert b"no2" not in out, (line, out)
+    # What is pasted behind it still runs.
+    enter(b"\x1b[200~early; echo no$((1+1))\necho then$((1+1))\x1b[201~", rb"\nthen2\r" + END)
+
     # Ctrl-Z stops the command and ends the loop around it.
     enter(b"for i in 1 2; do echo round$((i+1)); sleep 30; done", rb"\nround2\r\n")
     out = stop(b"\x1a")
