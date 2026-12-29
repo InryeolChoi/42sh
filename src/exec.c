@@ -404,8 +404,9 @@ static int run_function(struct sh_state *state, char **argv, const struct sh_red
 }
 
 /*
- * fc and functions run commands in this shell, so they cannot get a copy of the
- * state with the assignments. They are made here and taken back afterwards.
+ * fc and functions run commands in this shell, and read and getopts set variables
+ * of it, so they cannot get a copy of the state with the assignments. They are made
+ * here and taken back afterwards.
  */
 static int run_here_with_assignments(struct sh_state *state, const struct sh_node *node,
                                      char **argv, size_t first)
@@ -453,7 +454,8 @@ static int run_with_assignments(struct sh_state *state, const struct sh_node *no
             return sh_compound_abandon(state);
         return builtin(state, state, argv, node->redirs);
     }
-    if (strcmp(argv[0], "fc") == 0)
+    if (strcmp(argv[0], "fc") == 0 || strcmp(argv[0], "read") == 0
+        || strcmp(argv[0], "getopts") == 0)
         return run_here_with_assignments(state, node, argv, first);
     if (!copy_state(&child, state))
         return 1;

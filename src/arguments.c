@@ -26,7 +26,7 @@ static const struct rule rules[] = {
     {"cd", "", DIRECTORIES}, {"continue", "", NONE}, {"echo", "-n", FILES},
     {"exit", "", NONE}, {"export", "-p", VARIABLES}, {"fc", "-e -l -n -r -s", NONE},
     {"fg", "", JOBS}, {"hash", "-r", COMMANDS}, {"jobs", "-l -p", JOBS},
-    {"return", "", NONE}, {"set", "-- -o", FILES}, {"shift", "", NONE},
+    {"getopts", "", VARIABLES}, {"read", "-d -r", VARIABLES}, {"return", "", NONE}, {"set", "-- -o", FILES}, {"shift", "", NONE},
     {"test", "-b -c -d -e -eq -f -g -ge -gt -L -le -lt -ne -p -r -S -s -u -w -x -z", FILES},
     {"type", "", COMMANDS}, {"unalias", "-a", ALIASES}, {"unset", "-f -v", VARIABLES},
     {"wait", "", JOBS},

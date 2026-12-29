@@ -6,6 +6,7 @@
 #include "jobs.h"
 #include "editor.h"
 #include "function.h"
+#include "input_builtins.h"
 #include "sh_history.h"
 
 #include <errno.h>
@@ -623,7 +624,7 @@ static int run_history(struct sh_state *state, const char *source)
 
 const char *const *sh_builtin_names(void)
 {
-    static const char *const names[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test", "wait", "fc", "alias", "unalias", "hash", "break", "continue", "return", "shift", NULL};
+    static const char *const names[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test", "wait", "fc", "alias", "unalias", "hash", "break", "continue", "return", "shift", "read", "getopts", NULL};
 
     return names;
 }
@@ -671,6 +672,10 @@ int sh_run_builtin(struct sh_state *state, char *const argv[])
         return sh_return_builtin(state, argv);
     if (strcmp(argv[0], "shift") == 0)
         return sh_shift_builtin(state, argv);
+    if (strcmp(argv[0], "read") == 0)
+        return sh_read_builtin(state, argv);
+    if (strcmp(argv[0], "getopts") == 0)
+        return sh_getopts_builtin(state, argv);
     if (strcmp(argv[0], "fc") == 0)
         return sh_history_fc(state, argv, run_history);
     return unset_builtin(state, argv);

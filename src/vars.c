@@ -78,6 +78,8 @@ bool sh_var_set(struct sh_state *state, const char *name, const char *value, boo
     copy = strdup(value);
     if (!copy)
         return false;
+    if (strcmp(name, "OPTIND") == 0)
+        state->option_offset = 0;
     link = var_link(state, name);
     if (*link) {
         free((*link)->value);
@@ -140,6 +142,10 @@ bool sh_state_init(struct sh_state *state, char *const envp[])
         if (!ok)
             goto failure;
     }
+    /* Not what another shell has got to. */
+    sh_var_unset(state, "OPTIND");
+    if (!sh_var_set(state, "OPTIND", "1", false))
+        goto failure;
     return true;
 
 failure:

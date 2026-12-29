@@ -114,6 +114,20 @@ try:
     # What is pasted behind it still runs.
     enter(b"\x1b[200~early; echo no$((1+1))\necho then$((1+1))\x1b[201~", rb"\nthen2\r" + END)
 
+    # read gets a line of the terminal. An interrupt ends it and all around it.
+    os.write(terminal, b"read one two; echo \"<$one><$two>\"\r")
+    time.sleep(0.3)
+    enter(b"a\\", rb"\n> ")
+    enter(b"b c d", rb"\n<ab><c d>\r" + END)
+    os.write(terminal, b"while read one; do echo got$((1+1)); done; echo no$((1+1))\r")
+    time.sleep(0.3)
+    enter(b"a", rb"\ngot2\r\n")
+    os.write(terminal, b"part")
+    time.sleep(0.2)
+    out = stop(b"\x03")
+    out += enter(b"echo status$?", rb"\nstatus130\r" + END)
+    assert b"no2" not in out, out
+
     # Ctrl-Z stops the command and ends the loop around it.
     enter(b"for i in 1 2; do echo round$((i+1)); sleep 30; done", rb"\nround2\r\n")
     out = stop(b"\x1a")

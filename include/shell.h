@@ -104,6 +104,7 @@ struct sh_state {
     unsigned loops; /* Around the current command, in its function. */
     unsigned functions;
     unsigned depth;
+    size_t option_offset; /* Of getopts in its argument. Setting OPTIND resets it. */
 };
 
 enum sh_parse_result sh_lex(const char *source, struct sh_tokens *out, size_t *error);
