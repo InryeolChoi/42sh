@@ -191,6 +191,13 @@ def interrupted_script_runs_its_traps():
         assert result.returncode == status, (script, result)
 
 
+def failed_source_in_a_pipeline_group_keeps_the_line():
+    output = run(b'{ . ./no_such_source_file; echo "42""42"; } | cat')
+    assert b"\r\n4242\r\n" in output, output
+    output = run(b'( . ./no_such_source_file; echo "43""43" )')
+    assert b"\r\n4343\r\n" in output, output
+
+
 try:
     read_until(PROMPT)
     background_readers_stop()
@@ -200,6 +207,7 @@ try:
     resuming_in_background_updates_last_process_id()
     reported_and_foreground_jobs_are_forgotten()
     signals_reach_jobs_that_just_started()
+    failed_source_in_a_pipeline_group_keeps_the_line()
     interrupted_first_stage_ends_the_loop()
     interrupt_trap_lets_the_line_continue()
     interrupted_script_runs_its_traps()

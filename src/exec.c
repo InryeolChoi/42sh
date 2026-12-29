@@ -393,14 +393,14 @@ static int run_builtin(struct sh_state *state, struct sh_state *redir_state,
     int status = flush_and_redirect(redir_state, redirs, &saved);
 
     if (status != 0) {
-        if (!state->interactive && special)
+        if (!state->started_interactive && special)
             state->exit_requested = true;
         return status_after_failed_redirection(redir_state, status);
     }
     if (strcmp(argv[0], "exec") == 0)
         return exec_builtin(state, argv, saved);
     status = sh_run_builtin(state, argv);
-    if ((status & SH_SPECIAL_ERROR) && special && !state->interactive)
+    if ((status & SH_SPECIAL_ERROR) && special && !state->started_interactive)
         state->exit_requested = true;
     status &= SH_SPECIAL_ERROR - 1;
     if (fflush(stdout) == EOF && status == 0)
