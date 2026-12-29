@@ -5,7 +5,7 @@
 
 static struct sh_function *functions;
 
-static struct sh_function **find_link(const char *name)
+static struct sh_function **find_function_link(const char *name)
 {
     struct sh_function **link = &functions;
 
@@ -16,7 +16,7 @@ static struct sh_function **find_link(const char *name)
 
 const struct sh_function *sh_function_find(const char *name)
 {
-    const struct sh_function *function = *find_link(name);
+    const struct sh_function *function = *find_function_link(name);
 
     return function && strcmp(function->name, name) == 0 ? function : NULL;
 }
@@ -32,7 +32,7 @@ const char *sh_function_name(size_t index)
 
 struct sh_function *sh_function_acquire(const char *name)
 {
-    struct sh_function *function = *find_link(name);
+    struct sh_function *function = *find_function_link(name);
 
     if (!function || strcmp(function->name, name) != 0)
         return NULL;
@@ -52,7 +52,7 @@ void sh_function_release(struct sh_function *function)
 
 bool sh_function_unset(const char *name)
 {
-    struct sh_function **link = find_link(name);
+    struct sh_function **link = find_function_link(name);
     struct sh_function *function = *link;
 
     if (!function || strcmp(function->name, name) != 0)
@@ -85,7 +85,7 @@ bool sh_function_define(const char *name, struct sh_node *body, const char *sour
     function->line = line;
     function->uses = 1;
     sh_function_unset(name);
-    link = find_link(name);
+    link = find_function_link(name);
     function->next = *link;
     *link = function;
     return true;

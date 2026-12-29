@@ -35,8 +35,8 @@ struct sh_start {
     bool interactive;
 };
 
-int sh_options_take(struct sh_state *state, char *const argv[], size_t *used, bool *operands,
-                    struct sh_start *start);
+int sh_options_parse(struct sh_state *state, char *const argv[], size_t *used, bool *operands,
+                     struct sh_start *start);
 
 const char *sh_option_name(size_t index);
 

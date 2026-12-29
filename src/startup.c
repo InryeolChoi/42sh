@@ -6,18 +6,21 @@
 #include <string.h>
 #include <unistd.h>
 
-static bool set_default(struct sh_state *state, const char *name, const char *value)
+static bool set_if_unset(struct sh_state *state, const char *name, const char *value)
 {
     return sh_var_find(state, name) || sh_var_set(state, name, value, false);
 }
 
-static bool set_path(struct sh_state *state)
+static bool set_default_path(struct sh_state *state)
 {
     size_t size = confstr(_CS_PATH, NULL, 0);
-    char *path = size > 0 ? malloc(size) : NULL;
-    bool ok = !size || (path && confstr(_CS_PATH, path, size) == size);
+    char *path;
+    bool ok;
 
-    ok = ok && set_default(state, "PATH", size ? path : "/usr/bin:/bin");
+    if (size == 0)
+        return set_if_unset(state, "PATH", "/usr/bin:/bin");
+    path = malloc(size);
+    ok = path && confstr(_CS_PATH, path, size) == size && set_if_unset(state, "PATH", path);
     free(path);
     return ok;
 }
@@ -25,11 +28,11 @@ static bool set_path(struct sh_state *state)
 bool sh_startup_variables(struct sh_state *state)
 {
     sh_var_unset(state, "IFS");
-    if (!sh_var_set(state, "IFS", " \t\n", false) || !set_path(state)
-        || !set_default(state, "PS4", "+ "))
+    if (!sh_var_set(state, "IFS", " \t\n", false) || !set_default_path(state)
+        || !set_if_unset(state, "PS4", "+ "))
         return false;
     return !state->interactive
-        || (set_default(state, "PS1", "42sh$ ") && set_default(state, "PS2", "> "));
+        || (set_if_unset(state, "PS1", "42sh$ ") && set_if_unset(state, "PS2", "> "));
 }
 
 void sh_startup_file(struct sh_state *state)

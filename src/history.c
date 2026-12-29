@@ -29,17 +29,10 @@ static struct {
     int fc_depth;
 } session;
 
-static bool report(const char *subject, const char *reason)
+static bool report_error(const char *subject, const char *reason)
 {
     fprintf(stderr, "42sh: %s: %s\n", subject, reason);
     return false;
-}
-
-static const char *variable(const struct sh_state *state, const char *name)
-{
-    const struct sh_var *var = sh_var_find(state, name);
-
-    return var && var->has_value ? var->value : NULL;
 }
 
 struct text {
@@ -48,7 +41,7 @@ struct text {
     size_t capacity;
 };
 
-static bool add_text(struct text *text, const char *data, size_t length)
+static bool append_text(struct text *text, const char *data, size_t length)
 {
     if (length >= SIZE_MAX / 2 - text->length)
         return false;
@@ -67,19 +60,19 @@ static bool add_text(struct text *text, const char *data, size_t length)
     return true;
 }
 
-static bool add_string(struct text *text, const char *string)
+static bool append_string(struct text *text, const char *string)
 {
-    return add_text(text, string, strlen(string));
+    return append_text(text, string, strlen(string));
 }
 
-static bool is_time(const char *line)
+static bool is_timestamp(const char *line)
 {
     return line[0] == '#' && isdigit((unsigned char)line[1]);
 }
 
-static bool is_escaped_time(const char *line)
+static bool is_escaped_timestamp(const char *line)
 {
-    return *line == '\\' && is_time(line + strspn(line, "\\"));
+    return *line == '\\' && is_timestamp(line + strspn(line, "\\"));
 }
 
 static bool is_blank(const char *text)
@@ -87,7 +80,7 @@ static bool is_blank(const char *text)
     return text[strspn(text, " \t\n")] == '\0';
 }
 
-static void load_entry(struct text *entry, const char *time)
+static void add_loaded_entry(struct text *entry, const char *time)
 {
     if (entry->length > 0 && entry->data[entry->length - 1] == '\n')
         entry->data[--entry->length] = '\0';
@@ -108,20 +101,20 @@ static bool load_lines(FILE *file)
     bool ok = true;
 
     while (ok && getline(&line, &capacity, file) >= 0) {
-        if (is_time(line)) {
-            load_entry(&entry, time);
+        if (is_timestamp(line)) {
+            add_loaded_entry(&entry, time);
             free(time);
             line[strcspn(line, "\n")] = '\0';
             time = strdup(line);
             ok = time != NULL;
             continue;
         }
-        ok = add_string(&entry, line + (time && is_escaped_time(line)));
+        ok = append_string(&entry, line + (time && is_escaped_timestamp(line)));
         if (ok && !time)
-            load_entry(&entry, NULL);
+            add_loaded_entry(&entry, NULL);
     }
     if (ok)
-        load_entry(&entry, time);
+        add_loaded_entry(&entry, time);
     ok = ok && !ferror(file);
     free(entry.data);
     free(time);
@@ -129,7 +122,7 @@ static bool load_lines(FILE *file)
     return ok;
 }
 
-static int open_regular(const char *path, int flags)
+static int open_regular_file(const char *path, int flags)
 {
     struct stat status;
     int fd = open(path, flags | O_CLOEXEC | O_NONBLOCK, 0600);
@@ -144,37 +137,40 @@ static int open_regular(const char *path, int flags)
 
 static bool load_file(const char *path)
 {
-    int fd = open_regular(path, O_RDONLY);
+    int fd = open_regular_file(path, O_RDONLY);
     FILE *file;
     bool ok;
 
     if (fd < 0)
-        return errno == ENOENT || report(path, strerror(errno));
+        return errno == ENOENT || report_error(path, strerror(errno));
     file = fdopen(fd, "r");
     if (!file) {
-        report(path, strerror(errno));
+        report_error(path, strerror(errno));
         close(fd);
         return false;
     }
     ok = load_lines(file);
     fclose(file);
-    return ok || report(path, "cannot read history");
+    return ok || report_error(path, "cannot read history");
 }
 
 static bool encode_entry(struct text *text, const HIST_ENTRY *entry)
 {
     const char *line = entry->line;
+    const char *timestamp = entry->timestamp;
     char now[32];
 
-    snprintf(now, sizeof now, "#%lld", (long long)time(NULL));
-    if (!add_string(text, entry->timestamp && is_time(entry->timestamp)
-            ? entry->timestamp : now) || !add_text(text, "\n", 1))
+    if (!timestamp || !is_timestamp(timestamp)) {
+        snprintf(now, sizeof now, "#%lld", (long long)time(NULL));
+        timestamp = now;
+    }
+    if (!append_string(text, timestamp) || !append_text(text, "\n", 1))
         return false;
     for (;;) {
         size_t length = strcspn(line, "\n");
 
-        if (((is_time(line) || is_escaped_time(line)) && !add_text(text, "\\", 1))
-            || !add_text(text, line, length) || !add_text(text, "\n", 1))
+        if (((is_timestamp(line) || is_escaped_timestamp(line)) && !append_text(text, "\\", 1))
+            || !append_text(text, line, length) || !append_text(text, "\n", 1))
             return false;
         if (!line[length])
             return true;
@@ -212,7 +208,7 @@ static bool write_all(int fd, const char *data, size_t length)
     return true;
 }
 
-static bool append_locked(int fd, const struct text *text)
+static bool append_to_locked_file(int fd, const struct text *text)
 {
     off_t end = lseek(fd, 0, SEEK_END);
     char last = '\n';
@@ -225,12 +221,12 @@ static bool append_locked(int fd, const struct text *text)
         return true;
     error = errno;
     if (ftruncate(fd, end) < 0)
-        report(session.path, strerror(errno));
+        report_error(session.path, strerror(errno));
     errno = error;
     return false;
 }
 
-bool sh_history_persist(void)
+bool sh_history_save(void)
 {
     struct text text = {0};
     HIST_ENTRY **entries = history_list();
@@ -244,12 +240,12 @@ bool sh_history_persist(void)
         ok = encode_entry(&text, entries[i]);
     if (!ok) {
         free(text.data);
-        return report(session.path, strerror(ENOMEM));
+        return report_error(session.path, strerror(ENOMEM));
     }
-    fd = open_regular(session.path, O_RDWR | O_CREAT | O_APPEND);
-    ok = fd >= 0 && lock_file(fd) && append_locked(fd, &text);
+    fd = open_regular_file(session.path, O_RDWR | O_CREAT | O_APPEND);
+    ok = fd >= 0 && lock_file(fd) && append_to_locked_file(fd, &text);
     if (!ok)
-        report(session.path, strerror(errno));
+        report_error(session.path, strerror(errno));
     if (fd >= 0)
         close(fd);
     free(text.data);
@@ -260,15 +256,15 @@ bool sh_history_persist(void)
 
 static char *history_path(const struct sh_state *state)
 {
-    const char *path = variable(state, "HISTFILE");
-    const char *home = variable(state, "HOME");
+    const char *path = sh_var_value(state, "HISTFILE", NULL);
+    const char *home = sh_var_value(state, "HOME", NULL);
     struct text text = {0};
 
     if (path)
         return *path ? strdup(path) : NULL;
     if (!home || !*home)
         return NULL;
-    if (add_string(&text, home) && add_string(&text, DEFAULT_FILE))
+    if (append_string(&text, home) && append_string(&text, DEFAULT_FILE))
         return text.data;
     free(text.data);
     return NULL;
@@ -276,7 +272,7 @@ static char *history_path(const struct sh_state *state)
 
 static int history_size(const struct sh_state *state)
 {
-    const char *text = variable(state, "HISTSIZE");
+    const char *text = sh_var_value(state, "HISTSIZE", NULL);
     char *end;
     long size;
 
@@ -285,10 +281,12 @@ static int history_size(const struct sh_state *state)
     size = strtol(text, &end, 10);
     if (*end)
         return DEFAULT_SIZE;
-    return size > INT_MAX ? INT_MAX : (int)size;
+    if (size > INT_MAX)
+        return INT_MAX;
+    return (int)size;
 }
 
-static int inhibit_expansion(char *line, int index)
+static int is_shell_exclamation_mark(char *line, int index)
 {
     if (index > 0 && line[index - 1] == '$')
         return 1;
@@ -313,7 +311,7 @@ bool sh_history_init(const struct sh_state *state)
     history_comment_char = '#';
     history_quotes_inhibit_expansion = 1;
     history_search_delimiter_chars = ";&()|<>";
-    history_inhibit_expansion_function = inhibit_expansion;
+    history_inhibit_expansion_function = is_shell_exclamation_mark;
     stifle_history(history_size(state));
     session.active = true;
     session.owner = getpid();
@@ -339,7 +337,7 @@ void sh_history_destroy(void)
     memset(&session, 0, sizeof session);
 }
 
-int sh_history_next(void)
+int sh_history_next_number(void)
 {
     return history_base + history_length;
 }
@@ -356,7 +354,7 @@ void sh_history_add(const char *command)
         length--;
     copy = strndup(command, length);
     if (!copy) {
-        report("history", strerror(ENOMEM));
+        report_error("history", strerror(ENOMEM));
         return;
     }
     add_history(copy);
@@ -367,7 +365,7 @@ void sh_history_add(const char *command)
         session.unsaved++;
 }
 
-static void remove_current(void)
+static void remove_current_entry(void)
 {
     if (!session.current || history_length == 0)
         return;
@@ -378,7 +376,7 @@ static void remove_current(void)
     session.current = false;
 }
 
-static const char *open_quote(const char *text)
+static const char *find_open_quote(const char *text)
 {
     const char *quote = "";
     bool word_start = true;
@@ -395,8 +393,10 @@ static const char *open_quote(const char *text)
         } else if (*text == '$' && text[1] == '\'') {
             quote = "$'";
             text++;
-        } else if (*text == '\'' || *text == '"') {
-            quote = *text == '"' ? "\"" : "'";
+        } else if (*text == '\'') {
+            quote = "'";
+        } else if (*text == '"') {
+            quote = "\"";
         } else if (*text == '#' && word_start) {
             text += strcspn(text, "\n");
             if (!*text)
@@ -411,40 +411,48 @@ static const char *open_quote(const char *text)
 enum sh_history_result sh_history_expand(const char *before, const char *line,
     char **expanded)
 {
-    const char *quote = before ? open_quote(before) : "";
+    const char *quote = "";
     size_t length = strlen(line);
     bool newline = length > 0 && line[length - 1] == '\n';
     struct text input = {0};
     struct text output = {0};
     char *result = NULL;
+    const char *without_quote;
     int code = 0;
     bool ok;
 
     *expanded = NULL;
-    ok = add_string(&input, quote)
-        && add_text(&input, line, length - newline);
+    if (before)
+        quote = find_open_quote(before);
+    ok = append_string(&input, quote)
+        && append_text(&input, line, length - newline);
     if (ok) {
         using_history();
         code = history_expand(input.data, &result);
     }
     free(input.data);
     if (ok && code < 0) {
-        report("history", result ? result : "expansion failed");
+        report_error("history", result ? result : "expansion failed");
         free(result);
         return SH_HISTORY_ERROR;
     }
-    ok = ok && result && add_string(&output, result + (strncmp(result, quote, strlen(quote)) == 0 ? strlen(quote) : 0))
-        && (!newline || add_text(&output, "\n", 1));
+    without_quote = result;
+    if (result && strncmp(result, quote, strlen(quote)) == 0)
+        without_quote += strlen(quote);
+    ok = ok && result && append_string(&output, without_quote)
+        && (!newline || append_text(&output, "\n", 1));
     free(result);
     if (!ok) {
         free(output.data);
-        report("history", strerror(ENOMEM));
+        report_error("history", strerror(ENOMEM));
         return SH_HISTORY_ERROR;
     }
     *expanded = output.data;
     if (code == 2)
         return SH_HISTORY_PRINT_ONLY;
-    return code == 1 ? SH_HISTORY_EXPANDED : SH_HISTORY_UNCHANGED;
+    if (code == 1)
+        return SH_HISTORY_EXPANDED;
+    return SH_HISTORY_UNCHANGED;
 }
 
 struct fc_options {
@@ -455,13 +463,13 @@ struct fc_options {
     bool again;
 };
 
-static int fc_error(const char *reason)
+static int fc_print_error(const char *reason)
 {
-    report("fc", reason);
+    report_error("fc", reason);
     return 1;
 }
 
-static int fc_usage(void)
+static int fc_print_usage(void)
 {
     fputs("usage: fc [-r] [-e editor] [first [last]]\n"
         "       fc -l [-nr] [first [last]]\n"
@@ -469,7 +477,7 @@ static int fc_usage(void)
     return 2;
 }
 
-static bool fc_parse(char *const **operands, struct fc_options *options)
+static bool fc_parse_options(char *const **operands, struct fc_options *options)
 {
     char *const *argv = *operands;
 
@@ -483,7 +491,9 @@ static bool fc_parse(char *const **operands, struct fc_options *options)
         }
         for (; *option; option++) {
             if (*option == 'e') {
-                options->editor = option[1] ? option + 1 : *++argv;
+                options->editor = option + 1;
+                if (!option[1])
+                    options->editor = *++argv;
                 if (!options->editor)
                     return false;
                 break;
@@ -500,10 +510,12 @@ static bool fc_parse(char *const **operands, struct fc_options *options)
     if (options->again)
         return !options->list && !options->plain && !options->reverse
             && !options->editor;
-    return options->list ? !options->editor : !options->plain;
+    if (options->list)
+        return !options->editor;
+    return !options->plain;
 }
 
-static bool fc_find(const char *operand, int count, long *index)
+static bool fc_find_entry(const char *operand, int count, long *index)
 {
     bool sign = *operand == '-' || *operand == '+';
     char *end;
@@ -511,8 +523,12 @@ static bool fc_find(const char *operand, int count, long *index)
     if (isdigit((unsigned char)operand[sign])) {
         long number = strtol(operand, &end, 10);
 
+        if (!*end && *operand == '-') {
+            *index = count + number;
+            return true;
+        }
         if (!*end) {
-            *index = *operand == '-' ? count + number : number - history_base;
+            *index = number - history_base;
             return true;
         }
     }
@@ -520,24 +536,26 @@ static bool fc_find(const char *operand, int count, long *index)
         if (strncmp(history_list()[*index]->line, operand, strlen(operand)) == 0)
             return true;
     }
-    return report(operand, "no such command in history");
+    return report_error(operand, "no such command in history");
 }
 
-static long clamp(long index, int count)
+static long limit_index(long index, int count)
 {
     if (index < 0)
         return 0;
-    return index < count ? index : count - 1;
+    if (index >= count)
+        return count - 1;
+    return index;
 }
 
-static bool fc_single(const char *operand, int count, long *index)
+static bool fc_find_single_entry(const char *operand, int count, long *index)
 {
     if (!operand)
         *index = count - 1;
-    else if (!fc_find(operand, count, index))
+    else if (!fc_find_entry(operand, count, index))
         return false;
     if (*index < 0 || *index >= count)
-        return report(operand ? operand : "fc", "no such command in history");
+        return report_error(operand ? operand : "fc", "no such command in history");
     return true;
 }
 
@@ -553,13 +571,13 @@ static int fc_list(long first, long last, bool numbers)
         for (;;) {
             size_t length = strcspn(line, "\n");
             struct text text = {0};
-            bool ok = add_text(&text, "\t", 1) && add_text(&text, line, length)
-                && add_text(&text, "\n", 1)
+            bool ok = append_text(&text, "\t", 1) && append_text(&text, line, length)
+                && append_text(&text, "\n", 1)
                 && write_all(STDOUT_FILENO, text.data, text.length);
 
             free(text.data);
             if (!ok)
-                return fc_error(strerror(errno));
+                return fc_print_error(strerror(errno));
             if (!line[length])
                 break;
             line += length + 1;
@@ -575,7 +593,7 @@ static int fc_execute(struct sh_state *state, const char *source,
     int status;
 
     if (session.fc_depth >= MAX_FC_DEPTH)
-        return fc_error("nested too deeply");
+        return fc_print_error("nested too deeply");
     session.fc_depth++;
     status = run(state, source);
     session.fc_depth--;
@@ -587,19 +605,21 @@ static int fc_replay(struct sh_state *state, const char *source,
 {
     size_t length = strlen(source);
 
-    remove_current();
+    remove_current_entry();
     if (is_blank(source))
         return 0;
-    fprintf(stderr, "%s%s", source, source[length - 1] == '\n' ? "" : "\n");
+    fputs(source, stderr);
+    if (source[length - 1] != '\n')
+        fputc('\n', stderr);
     sh_history_add(source);
     return fc_execute(state, source, run);
 }
 
-static int fc_again(struct sh_state *state, char *const operands[], int count,
+static int fc_run_again(struct sh_state *state, char *const operands[], int count,
     sh_history_runner *run)
 {
-    const char *equals = operands[0] ? strchr(operands[0], '=') : NULL;
-    const char *old = equals ? operands[0] : NULL;
+    const char *equals = NULL;
+    const char *old = NULL;
     const char *line;
     const char *found = NULL;
     struct text text = {0};
@@ -607,12 +627,15 @@ static int fc_again(struct sh_state *state, char *const operands[], int count,
     int status;
     bool ok;
 
-    operands += old != NULL;
+    if (operands[0])
+        equals = strchr(operands[0], '=');
+    if (equals)
+        old = *operands++;
     if (operands[0] && operands[1])
-        return fc_usage();
+        return fc_print_usage();
     if (old && equals == old)
-        return fc_error("empty text to replace");
-    if (!fc_single(operands[0], count, &index))
+        return fc_print_error("empty text to replace");
+    if (!fc_find_single_entry(operands[0], count, &index))
         return 1;
     line = history_list()[index]->line;
     if (old) {
@@ -623,30 +646,32 @@ static int fc_again(struct sh_state *state, char *const operands[], int count,
         if (!*found)
             found = NULL;
         else
-            ok = add_text(&text, line, (size_t)(found - line))
-                && add_string(&text, equals + 1)
-                && add_string(&text, found + length);
+            ok = append_text(&text, line, (size_t)(found - line))
+                && append_string(&text, equals + 1)
+                && append_string(&text, found + length);
     }
     if (!found)
-        ok = add_string(&text, line);
-    status = ok ? fc_replay(state, text.data, run) : fc_error(strerror(ENOMEM));
+        ok = append_string(&text, line);
+    status = ok ? fc_replay(state, text.data, run) : fc_print_error(strerror(ENOMEM));
     free(text.data);
     return status;
 }
 
-static char *fc_write(const struct sh_state *state, long first, long last)
+static char *fc_write_commands_to_file(const struct sh_state *state, long first, long last)
 {
-    const char *directory = variable(state, "TMPDIR");
+    const char *directory = sh_var_value(state, "TMPDIR", NULL);
     long step = first <= last ? 1 : -1;
     struct text path = {0};
     struct text text = {0};
     int fd = -1;
-    bool ok = add_string(&path, directory && *directory ? directory : "/tmp")
-        && add_string(&path, "/42sh-fc-XXXXXX");
+    bool ok;
 
+    if (!directory || !*directory)
+        directory = "/tmp";
+    ok = append_string(&path, directory) && append_string(&path, "/42sh-fc-XXXXXX");
     for (long i = first; ok; i += step) {
-        ok = add_string(&text, history_list()[i]->line)
-            && add_text(&text, "\n", 1);
+        ok = append_string(&text, history_list()[i]->line)
+            && append_text(&text, "\n", 1);
         if (i == last)
             break;
     }
@@ -656,7 +681,7 @@ static char *fc_write(const struct sh_state *state, long first, long last)
         fd = mkstemp(path.data);
     ok = fd >= 0 && write_all(fd, text.data, text.length);
     if (!ok)
-        fc_error(strerror(errno));
+        fc_print_error(strerror(errno));
     if (fd >= 0) {
         close(fd);
         if (!ok)
@@ -669,11 +694,11 @@ static char *fc_write(const struct sh_state *state, long first, long last)
     return NULL;
 }
 
-static bool fc_read(const char *path, struct text *text)
+static bool fc_read_commands_from_file(const char *path, struct text *text)
 {
     char buffer[4096];
     ssize_t length = -1;
-    int fd = open_regular(path, O_RDONLY);
+    int fd = open_regular_file(path, O_RDONLY);
 
     if (fd >= 0) {
         while ((length = read(fd, buffer, sizeof buffer)) > 0) {
@@ -682,40 +707,46 @@ static bool fc_read(const char *path, struct text *text)
                 length = -1;
                 break;
             }
-            if (!add_text(text, buffer, (size_t)length)) {
+            if (!append_text(text, buffer, (size_t)length)) {
                 errno = ENOMEM;
                 length = -1;
                 break;
             }
         }
     }
-    if (length == 0 && !add_text(text, "", 0)) {
+    if (length == 0 && !append_text(text, "", 0)) {
         errno = ENOMEM;
         length = -1;
     }
     if (length < 0)
-        fc_error(strerror(errno));
+        fc_print_error(strerror(errno));
     if (fd >= 0)
         close(fd);
     return length == 0;
 }
 
-static bool editor_command(struct text *text, const char *editor,
+static bool make_editor_command(struct text *text, const char *editor,
     const char *path)
 {
-    if (!add_string(text, editor) || !add_string(text, " '"))
+    if (!append_string(text, editor) || !append_string(text, " '"))
         return false;
     for (; *path; path++) {
-        if (!(*path == '\'' ? add_string(text, "'\\''") : add_text(text, path, 1)))
+        bool ok;
+
+        if (*path == '\'')
+            ok = append_string(text, "'\\''");
+        else
+            ok = append_text(text, path, 1);
+        if (!ok)
             return false;
     }
-    return add_text(text, "'", 1);
+    return append_text(text, "'", 1);
 }
 
-static int fc_edit(struct sh_state *state, const char *editor, long first,
+static int fc_edit_and_run(struct sh_state *state, const char *editor, long first,
     long last, sh_history_runner *run)
 {
-    char *path = fc_write(state, first, last);
+    char *path = fc_write_commands_to_file(state, first, last);
     struct text command = {0};
     struct text text = {0};
     int status;
@@ -723,15 +754,15 @@ static int fc_edit(struct sh_state *state, const char *editor, long first,
     if (!path)
         return 1;
     if (!editor)
-        editor = variable(state, "FCEDIT");
+        editor = sh_var_value(state, "FCEDIT", NULL);
     if (!editor || !*editor)
         editor = "ed";
-    if (editor_command(&command, editor, path))
+    if (make_editor_command(&command, editor, path))
         status = fc_execute(state, command.data, run);
     else
-        status = fc_error(strerror(ENOMEM));
+        status = fc_print_error(strerror(ENOMEM));
     if (status == 0 && !state->exit_requested)
-        status = fc_read(path, &text) ? 0 : 1;
+        status = !fc_read_commands_from_file(path, &text);
     unlink(path);
     if (status == 0 && !state->exit_requested)
         status = fc_replay(state, text.data, run);
@@ -750,26 +781,28 @@ int sh_history_fc(struct sh_state *state, char *const argv[],
     long first;
     long last;
 
-    if (!fc_parse(&operands, &options))
-        return fc_usage();
+    if (!fc_parse_options(&operands, &options))
+        return fc_print_usage();
     if (options.again)
-        return fc_again(state, operands, count, run);
+        return fc_run_again(state, operands, count, run);
     if (operands[0] && operands[1] && operands[2])
-        return fc_usage();
+        return fc_print_usage();
+    if (count == 0 && options.list)
+        return 0;
     if (count == 0)
-        return options.list ? 0 : fc_error("history is empty");
+        return fc_print_error("history is empty");
     if (operands[0] && (options.list || operands[1])) {
         last = count - 1;
-        if (!fc_find(operands[0], count, &first)
-            || (operands[1] && !fc_find(operands[1], count, &last)))
+        if (!fc_find_entry(operands[0], count, &first)
+            || (operands[1] && !fc_find_entry(operands[1], count, &last)))
             return 1;
-        first = clamp(first, count);
-        last = clamp(last, count);
+        first = limit_index(first, count);
+        last = limit_index(last, count);
     } else if (options.list) {
         last = count - 1;
-        first = clamp(count - LIST_LENGTH, count);
+        first = limit_index(count - LIST_LENGTH, count);
     } else {
-        if (!fc_single(operands[0], count, &first))
+        if (!fc_find_single_entry(operands[0], count, &first))
             return 1;
         last = first;
     }
@@ -781,5 +814,5 @@ int sh_history_fc(struct sh_state *state, char *const argv[],
     }
     if (options.list)
         return fc_list(first, last, !options.plain);
-    return fc_edit(state, options.editor, first, last, run);
+    return fc_edit_and_run(state, options.editor, first, last, run);
 }

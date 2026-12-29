@@ -5,11 +5,11 @@
 
 bool sh_history_init(const struct sh_state *state);
 
-bool sh_history_persist(void);
+bool sh_history_save(void);
 
 void sh_history_destroy(void);
 
-int sh_history_next(void);
+int sh_history_next_number(void);
 
 void sh_history_add(const char *command);
 

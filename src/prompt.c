@@ -6,16 +6,20 @@
 #include <stdlib.h>
 #include <string.h>
 
-static char *number_commands(const char *text)
+static char *insert_command_number(const char *text)
 {
     char number[32];
     size_t size = 1;
     char *result;
     char *end;
 
-    snprintf(number, sizeof number, "%d", sh_history_next());
-    for (const char *at = text; *at; at++)
-        size += *at == '!' ? strlen(number) : 1;
+    snprintf(number, sizeof number, "%d", sh_history_next_number());
+    for (const char *at = text; *at; at++) {
+        if (*at == '!')
+            size += strlen(number);
+        else
+            size++;
+    }
     result = malloc(size);
     if (!result)
         return NULL;
@@ -55,7 +59,7 @@ char *sh_prompt(struct sh_state *state, const char *name)
         return raw;
     free(raw);
     if (strcmp(name, "PS1") == 0) {
-        raw = number_commands(text);
+        raw = insert_command_number(text);
         free(text);
         text = raw;
     }

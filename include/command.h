@@ -3,7 +3,7 @@
 
 #include "shell.h"
 
-size_t sh_command_prefix(char *const argv[], bool *standard);
+size_t sh_command_name_index(char *const argv[], bool *standard);
 
 char *sh_standard_path_find(const char *name);
 

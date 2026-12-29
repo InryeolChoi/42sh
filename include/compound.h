@@ -3,18 +3,18 @@
 
 #include "shell.h"
 
-int sh_compound_run(struct sh_state *state, const struct sh_node *node);
+int sh_run_compound(struct sh_state *state, const struct sh_node *node);
 
-int sh_compound_define(struct sh_state *state, const struct sh_node *node);
+int sh_define_function(const struct sh_state *state, const struct sh_node *node);
 
-int sh_compound_abandon(struct sh_state *state);
+int sh_stop_after_error(struct sh_state *state);
 
-void sh_compound_failed(struct sh_state *state);
+void sh_apply_errexit(struct sh_state *state);
 
-void sh_compound_check(struct sh_state *state);
+void sh_handle_interruption(struct sh_state *state);
 
-bool sh_compound_enter(struct sh_state *state);
-void sh_compound_leave(struct sh_state *state);
+bool sh_nesting_enter(struct sh_state *state);
+void sh_nesting_leave(struct sh_state *state);
 
 int sh_break_builtin(struct sh_state *state, char *const argv[]);
 int sh_return_builtin(struct sh_state *state, char *const argv[]);

@@ -1,4 +1,5 @@
 #include "input_builtins.h"
+#include "builtins.h"
 
 #include <limits.h>
 #include <stdlib.h>
@@ -20,15 +21,16 @@ struct finding {
     bool ended;
 };
 
-static size_t current_index(const struct sh_state *state)
+static size_t current_option_index(const struct sh_state *state)
 {
-    const struct sh_var *var = sh_var_find(state, "OPTIND");
-    long value = var && var->has_value ? strtol(var->value, NULL, 10) : 1;
+    long value = strtol(sh_var_value(state, "OPTIND", "1"), NULL, 10);
 
-    return value > 0 && value <= INT_MAX ? (size_t)value : 1;
+    if (value <= 0 || value > INT_MAX)
+        return 1;
+    return (size_t)value;
 }
 
-static void find_error(struct finding *found, bool quiet, bool missing, const char *option)
+static void set_option_error(struct finding *found, bool quiet, bool missing, const char *option)
 {
     if (quiet) {
         found->name = missing ? ':' : '?';
@@ -37,19 +39,23 @@ static void find_error(struct finding *found, bool quiet, bool missing, const ch
         return;
     }
     found->name = '?';
-    fprintf(stderr, "42sh: getopts: %s -- %c\n",
-        missing ? "option requires an argument" : "illegal option", *option);
+    if (missing)
+        fprintf(stderr, "42sh: getopts: option requires an argument -- %c\n", *option);
+    else
+        fprintf(stderr, "42sh: getopts: illegal option -- %c\n", *option);
 }
 
 static struct finding find_option(const char *options, const struct arguments *arguments,
     size_t index, size_t offset)
 {
     struct finding found = {.name = '?', .index = index};
-    const char *word = index <= arguments->count ? arguments->items[index - 1] : "";
+    const char *word = "";
     bool quiet = *options == ':';
     const char *option;
-    const char *known;
+    const char *known = NULL;
 
+    if (index <= arguments->count)
+        word = arguments->items[index - 1];
     if (*word != '-' || !word[1]) {
         found.ended = true;
         return found;
@@ -59,14 +65,17 @@ static struct finding find_option(const char *options, const struct arguments *a
         found.ended = true;
         return found;
     }
-    option = word + (offset > 0 && offset < strlen(word) ? offset : 1);
-    known = *option == ':' ? NULL : strchr(options + quiet, *option);
+    option = word + 1;
+    if (offset > 0 && offset < strlen(word))
+        option = word + offset;
+    if (*option != ':')
+        known = strchr(options + quiet, *option);
     if (option[1])
         found.offset = (size_t)(option + 1 - word);
     else
         found.index++;
     if (!known) {
-        find_error(&found, quiet, false, option);
+        set_option_error(&found, quiet, false, option);
         return found;
     }
     found.name = *option;
@@ -79,7 +88,7 @@ static struct finding find_option(const char *options, const struct arguments *a
     } else if (found.index <= arguments->count) {
         found.argument = arguments->items[found.index++ - 1];
     } else {
-        find_error(&found, quiet, true, option);
+        set_option_error(&found, quiet, true, option);
         return found;
     }
     found.length = strlen(found.argument);
@@ -102,8 +111,9 @@ static bool set_variables(struct sh_state *state, const char *name,
     }
     snprintf(text, sizeof text, "%zu", found->index);
     ok = ok && sh_var_set(state, "OPTIND", text, false)
-        && sh_var_writable(state, name) && sh_var_set(state, name, (char[]){found->name, '\0'}, false);
-    state->option_offset = found->offset;
+        && sh_var_is_writable(state, name)
+        && sh_var_set(state, name, (char[]){found->name, '\0'}, false);
+    state->getopts_offset = found->offset;
     return ok;
 }
 
@@ -111,13 +121,13 @@ int sh_getopts_builtin(struct sh_state *state, char *const argv[])
 {
     struct arguments arguments = {state->params.items, state->params.count};
     struct finding found;
-    size_t first = argv[1] && strcmp(argv[1], "--") == 0 ? 2 : 1;
+    size_t first = sh_first_operand(argv);
 
     if (!argv[first] || !argv[first + 1]) {
         fputs("usage: getopts options name [argument ...]\n", stderr);
         return FAILED;
     }
-    if (!sh_name_valid(argv[first + 1])) {
+    if (!sh_is_valid_name(argv[first + 1])) {
         fprintf(stderr, "42sh: getopts: %s: invalid name\n", argv[first + 1]);
         return FAILED;
     }
@@ -126,7 +136,8 @@ int sh_getopts_builtin(struct sh_state *state, char *const argv[])
         while (arguments.items[arguments.count])
             arguments.count++;
     }
-    found = find_option(argv[first], &arguments, current_index(state), state->option_offset);
+    found = find_option(argv[first], &arguments, current_option_index(state),
+        state->getopts_offset);
     if (!set_variables(state, argv[first + 1], &found)) {
         fputs("42sh: getopts: cannot assign\n", stderr);
         return FAILED;

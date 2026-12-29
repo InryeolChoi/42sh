@@ -79,7 +79,7 @@ struct sh_state {
     struct sh_var *vars;
     struct sh_jobs *jobs;
     const char *command_line;
-    bool echoed;
+    bool already_echoed;
     size_t line;
     size_t command_begin;
     size_t command_end;
@@ -97,12 +97,12 @@ struct sh_state {
     struct sh_params params;
     enum sh_jump jump;
     unsigned jump_count;
-    unsigned loops;
-    unsigned functions;
-    unsigned depth;
+    unsigned loop_depth;
+    unsigned function_depth;
+    unsigned nesting_depth;
     unsigned options;
-    unsigned tested;
-    size_t option_offset;
+    unsigned errexit_suspended;
+    size_t getopts_offset;
 };
 
 enum sh_parse_result sh_lex(const char *source, struct sh_tokens *out, size_t *error);
@@ -113,12 +113,13 @@ void sh_node_free(struct sh_node *node);
 
 bool sh_state_init(struct sh_state *state, char *const envp[]);
 void sh_state_destroy(struct sh_state *state);
-bool sh_name_valid(const char *name);
+bool sh_is_valid_name(const char *name);
+const char *sh_var_value(const struct sh_state *state, const char *name, const char *fallback);
 const struct sh_var *sh_var_find(const struct sh_state *state, const char *name);
 bool sh_var_set(struct sh_state *state, const char *name, const char *value, bool exported);
 bool sh_var_export(struct sh_state *state, const char *name);
-bool sh_var_lock(struct sh_state *state, const char *name);
-bool sh_var_writable(const struct sh_state *state, const char *name);
+bool sh_var_set_readonly(struct sh_state *state, const char *name);
+bool sh_var_is_writable(const struct sh_state *state, const char *name);
 size_t sh_line_number(const struct sh_state *state);
 bool sh_params_set(struct sh_params *params, char *const items[]);
 void sh_params_free(struct sh_params *params);
@@ -133,9 +134,9 @@ int sh_execute(struct sh_state *state, const struct sh_node *node);
 bool sh_eval_stream(struct sh_state *state, FILE *input);
 bool sh_eval_text(struct sh_state *state, const char *text);
 bool sh_eval_source(struct sh_state *state, const char *text, size_t first_line, bool echoed);
-const char *sh_substitution_end(const char *source);
-const char *sh_procsub_end(const char *source);
-char *sh_capture_expansion(const struct sh_state *state, const char **raw, int *status);
-char *sh_capture_subshell(const struct sh_state *state, const char *source, int *status);
+const char *sh_substitution_text_end(const char *source);
+const char *sh_procsub_text_end(const char *source);
+char *sh_capture_substitution(const struct sh_state *state, const char **raw, int *status);
+char *sh_capture_output(const struct sh_state *state, const char *source, int *status);
 
 #endif

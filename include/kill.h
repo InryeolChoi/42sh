@@ -3,6 +3,6 @@
 
 #include "shell.h"
 
-int sh_kill_builtin(struct sh_state *state, char *const argv[]);
+int sh_kill_builtin(const struct sh_state *state, char *const argv[]);
 
 #endif

@@ -12,7 +12,7 @@
 
 #define MAX_PAGE ((size_t)8 * 1024 * 1024)
 
-static bool option_byte(char c)
+static bool is_option_character(char c)
 {
     return isalnum((unsigned char)c) || (c && strchr("-_+?@#.:%!", c));
 }
@@ -33,7 +33,7 @@ static void add_option(struct sh_candidates *list, const char *text, size_t leng
     free(option);
 }
 
-static void add_negatable(struct sh_candidates *list, const char *name, size_t length,
+static void add_negatable_option(struct sh_candidates *list, const char *name, size_t length,
     const char *end, const char *prefix)
 {
     struct sh_text option = {0};
@@ -50,7 +50,8 @@ static void add_negatable(struct sh_candidates *list, const char *name, size_t l
     free(option.data);
 }
 
-static void take_head(struct sh_candidates *list, const char *text, const char *prefix)
+static void add_options_from_heading(struct sh_candidates *list, const char *text,
+    const char *prefix)
 {
     static const char negatable[] = "--[no-]";
 
@@ -59,30 +60,35 @@ static void take_head(struct sh_candidates *list, const char *text, const char *
         return;
     while (*text) {
         bool either = sh_starts_with(text, negatable);
-        const char *name = text + (either ? sizeof negatable - 1 : 0);
+        const char *name = text;
+        const char *end = "";
         size_t length = 0;
 
-        while (option_byte(name[length]))
-            length++;
         if (either)
-            add_negatable(list, name, length, name[length] == '=' ? "=" : "", prefix);
+            name += sizeof negatable - 1;
+        while (is_option_character(name[length]))
+            length++;
+        if (name[length] == '=')
+            end = "=";
+        if (either)
+            add_negatable_option(list, name, length, end, prefix);
         else if (*text == '-')
-            add_option(list, text, length, name[length] == '=' ? "=" : "", prefix);
+            add_option(list, text, length, end, prefix);
         text = name + length;
         text += strcspn(text, " \t,|/");
         text += strspn(text, " \t,|/");
     }
 }
 
-static const char *skip_name(const char *text)
+static const char *skip_escape_name(const char *text)
 {
-    if (*text == '[') {
-        text += strcspn(text, "]");
-        return *text ? text + 1 : text;
-    }
-    for (int left = *text == '(' ? 3 : 1; left > 0 && *text; left--)
-        text++;
-    return text;
+    size_t length = 1;
+
+    if (*text == '[')
+        length = strcspn(text, "]") + 1;
+    else if (*text == '(')
+        length = 3;
+    return text + strnlen(text, length);
 }
 
 static void remove_escapes(char *line)
@@ -110,14 +116,14 @@ static void remove_escapes(char *line)
         } else if (c == 'e') {
             *out++ = '\\';
         } else if (strchr("f*FmMgkn", c)) {
-            in = skip_name(in);
+            in = skip_escape_name(in);
         } else if (c == 's') {
             in += *in == '+' || *in == '-';
             in += strspn(in, "0123456789");
         } else if (c == '(' || c == '[') {
             if (sh_starts_with(in, "hy"))
                 *out++ = '-';
-            in = skip_name(in - 1);
+            in = skip_escape_name(in - 1);
         } else if (strchr("hvwlLoDX", c) && *in == '\'') {
             in += 1 + strcspn(in + 1, "'");
             in += *in == '\'';
@@ -126,7 +132,7 @@ static void remove_escapes(char *line)
     *out = '\0';
 }
 
-static char *next_argument(char **line)
+static char *take_macro_argument(char **line)
 {
     char *begin = *line + strspn(*line, " \t");
     char *in = begin;
@@ -155,67 +161,82 @@ static bool is_macro(const char *word)
         && (!word[2] || (islower((unsigned char)word[2]) && !word[3]));
 }
 
-static void take_mdoc(struct sh_candidates *list, char *line, const char *prefix)
+struct mdoc_line {
+    struct sh_candidates *list;
+    const char *prefix;
+    struct sh_text option;
+    bool in_flag;
+    bool in_name;
+    bool optional;
+};
+
+static void finish_mdoc_option(struct mdoc_line *mdoc, const char *end)
 {
-    struct sh_text option = {0};
-    bool flag = false;
-    bool name = false;
-    bool optional = false;
-    char *word;
+    add_option(mdoc->list, mdoc->option.data, mdoc->option.length, end, mdoc->prefix);
+    mdoc->option.length = 0;
+}
 
-    while (!option.failed) {
-        bool macro;
-        bool flag_macro;
+static bool continues_mdoc_option(const char *word)
+{
+    return strcmp(word, "Ns") == 0 || strcmp(word, "Oo") == 0 || strcmp(word, "Op") == 0;
+}
 
-        word = next_argument(&line);
-        macro = word && is_macro(word);
-        flag_macro = macro && strcmp(word, "Fl") == 0;
+static void take_mdoc_macro(struct mdoc_line *mdoc, const char *macro)
+{
+    bool joins = strcmp(macro, "Ns") == 0;
+
+    mdoc->optional = strcmp(macro, "Op") == 0 || strcmp(macro, "Oo") == 0
+        || (mdoc->optional && joins);
+    if (mdoc->optional && mdoc->option.length > 1)
+        finish_mdoc_option(mdoc, "");
+    mdoc->in_flag = strcmp(macro, "Fl") == 0;
+    mdoc->in_name = strcmp(macro, "Ic") == 0 || strcmp(macro, "Cm") == 0
+        || strcmp(macro, "Sy") == 0;
+    if (mdoc->in_flag)
+        sh_text_append(&mdoc->option, "-", 1);
+    else if (!joins)
+        mdoc->option.length = 0;
+}
+
+static void take_mdoc_text(struct mdoc_line *mdoc, const char *word)
+{
+    size_t length = 0;
+
+    if (mdoc->in_flag && is_option_character(*word)) {
+        while (is_option_character(word[length]))
+            length++;
+        if (mdoc->option.length == 0)
+            sh_text_append(&mdoc->option, "-", 1);
+        sh_text_append(&mdoc->option, word, length);
+    } else if (mdoc->in_name && *word == '-') {
+        add_options_from_heading(mdoc->list, word, mdoc->prefix);
+    }
+}
+
+static void add_options_from_mdoc_line(struct sh_candidates *list, char *line, const char *prefix)
+{
+    struct mdoc_line mdoc = {.list = list, .prefix = prefix};
+
+    while (!mdoc.option.failed) {
+        const char *word = take_macro_argument(&line);
+        bool macro = word && is_macro(word);
+
         if (word && *word == '=' && !macro) {
-            if (option.length > 0 && !optional)
-                add_option(list, option.data, option.length, "=", prefix);
-            option.length = 0;
+            if (mdoc.option.length > 0 && !mdoc.optional)
+                finish_mdoc_option(&mdoc, "=");
+            mdoc.option.length = 0;
         }
-        if (option.length > 0 && strspn(option.data, "-") < option.length
-            && (!word || (strcmp(word, "Ns") != 0 && strcmp(word, "Oo") != 0
-                && strcmp(word, "Op") != 0))) {
-            add_option(list, option.data, option.length, "", prefix);
-            option.length = 0;
-        }
+        if (mdoc.option.length > 0 && strspn(mdoc.option.data, "-") < mdoc.option.length
+            && (!word || !continues_mdoc_option(word)))
+            finish_mdoc_option(&mdoc, "");
         if (!word)
             break;
-        if (macro) {
-            optional = strcmp(word, "Op") == 0 || strcmp(word, "Oo") == 0
-                || (optional && strcmp(word, "Ns") == 0);
-            if (optional && option.length > 1) {
-                add_option(list, option.data, option.length, "", prefix);
-                option.length = 0;
-            }
-            if (flag_macro) {
-                sh_text_append(&option, "-", 1);
-            } else if (strcmp(word, "Ns") != 0) {
-                option.length = 0;
-            }
-            if (strcmp(word, "Ns") != 0) {
-                flag = flag_macro;
-                name = strcmp(word, "Ic") == 0 || strcmp(word, "Cm") == 0
-                    || strcmp(word, "Sy") == 0;
-            } else {
-                flag = false;
-                name = false;
-            }
-        } else if (flag && option_byte(*word)) {
-            size_t length = 0;
-
-            while (option_byte(word[length]))
-                length++;
-            if (option.length == 0)
-                sh_text_append(&option, "-", 1);
-            sh_text_append(&option, word, length);
-        } else if (name && *word == '-') {
-            take_head(list, word, prefix);
-        }
+        if (macro)
+            take_mdoc_macro(&mdoc, word);
+        else
+            take_mdoc_text(&mdoc, word);
     }
-    free(option.data);
+    free(mdoc.option.data);
 }
 
 static char *join_arguments(char *line, bool spaces)
@@ -224,7 +245,7 @@ static char *join_arguments(char *line, bool spaces)
     char *word;
 
     sh_text_append(&text, "", 0);
-    while ((word = next_argument(&line)) != NULL) {
+    while ((word = take_macro_argument(&line)) != NULL) {
         if (spaces && text.length > 0)
             sh_text_append(&text, " ", 1);
         sh_text_append(&text, word, strlen(word));
@@ -236,7 +257,7 @@ static char *join_arguments(char *line, bool spaces)
     return text.data;
 }
 
-static bool one_of(const char *word, const char *const *words)
+static bool is_one_of(const char *word, const char *const *words)
 {
     for (; *words; words++) {
         if (strcmp(word, *words) == 0)
@@ -263,17 +284,17 @@ void sh_manual_parse(char *source, const char *prefix, struct sh_candidates *lis
         remove_escapes(line);
         if (*line != '.' && *line != '\'') {
             if (head)
-                take_head(list, line, prefix);
+                add_options_from_heading(list, line, prefix);
             head = false;
             continue;
         }
         line++;
-        macro = next_argument(&line);
+        macro = take_macro_argument(&line);
         if (!macro)
             continue;
         if (strcmp(macro, "It") == 0) {
             item = strstr(line, "Xo") != NULL;
-            take_mdoc(list, line, prefix);
+            add_options_from_mdoc_line(list, line, prefix);
         } else if (strcmp(macro, "Xc") == 0) {
             item = false;
         } else if (item && strcmp(macro, "Fl") == 0) {
@@ -282,21 +303,21 @@ void sh_manual_parse(char *source, const char *prefix, struct sh_candidates *lis
             sh_text_append(&text, "Fl ", 3);
             sh_text_append(&text, line, strlen(line));
             if (!text.failed)
-                take_mdoc(list, text.data, prefix);
+                add_options_from_mdoc_line(list, text.data, prefix);
             free(text.data);
         } else if (strcmp(macro, "IP") == 0) {
-            char *tag = next_argument(&line);
+            char *tag = take_macro_argument(&line);
 
             if (tag)
-                take_head(list, tag, prefix);
+                add_options_from_heading(list, tag, prefix);
             head = !tag;
-        } else if (one_of(macro, heads)) {
+        } else if (is_one_of(macro, heads)) {
             head = true;
-        } else if (one_of(macro, fonts) && head) {
+        } else if (is_one_of(macro, fonts) && head) {
             char *text = join_arguments(line, !macro[1] || macro[0] == 'S');
 
             if (text)
-                take_head(list, text, prefix);
+                add_options_from_heading(list, text, prefix);
             free(text);
             head = false;
         }
@@ -358,7 +379,7 @@ static char *read_all(int input)
     return text.data;
 }
 
-static char *read_page(const char *path, bool packed)
+static char *read_page_file(const char *path, bool packed)
 {
     int input = -1;
     pid_t child = 0;
@@ -382,7 +403,8 @@ static char *read_page(const char *path, bool packed)
 
 typedef bool (*visitor)(const char *directory, void *context);
 
-static bool visit(const char *parent, size_t length, const char *name, visitor visitor,
+static bool visit_child_directory(const char *parent, size_t length, const char *name,
+    visitor visitor,
     void *context)
 {
     struct sh_text path = {0};
@@ -395,29 +417,22 @@ static bool visit(const char *parent, size_t length, const char *name, visitor v
     return found;
 }
 
-static const char *variable(const struct sh_state *state, const char *name)
-{
-    const struct sh_var *var = sh_var_find(state, name);
-
-    return var && var->has_value ? var->value : "";
-}
-
 static bool visit_directories(const struct sh_state *state, visitor visitor, void *context)
 {
     static const char *const usual[] = {
         "/usr/local/share/man", "/usr/share/man",
         "/Library/Developer/CommandLineTools/usr/share/man", NULL,
     };
-    const char *path = variable(state, "MANPATH");
+    const char *path = sh_var_value(state, "MANPATH", "");
 
     while (*path) {
         size_t length = strcspn(path, ":");
 
-        if (length > 0 && visit(path, length, "", visitor, context))
+        if (length > 0 && visit_child_directory(path, length, "", visitor, context))
             return true;
         path += length + (path[length] == ':');
     }
-    path = variable(state, "PATH");
+    path = sh_var_value(state, "PATH", "");
     while (*path) {
         size_t length = strcspn(path, ":");
         size_t parent = length;
@@ -426,8 +441,8 @@ static bool visit_directories(const struct sh_state *state, visitor visitor, voi
             parent--;
         while (parent > 0 && path[parent - 1] != '/')
             parent--;
-        if (parent > 0 && (visit(path, parent, "share/man", visitor, context)
-            || visit(path, parent, "man", visitor, context)))
+        if (parent > 0 && (visit_child_directory(path, parent, "share/man", visitor, context)
+            || visit_child_directory(path, parent, "man", visitor, context)))
             return true;
         path += length + (path[length] == ':');
     }
@@ -458,16 +473,16 @@ static bool find_page(const char *directory, void *context)
         sh_text_append(&path, ".", 1);
         sh_text_append(&path, section, 1);
         if (!path.failed)
-            page->text = read_page(path.data, false);
+            page->text = read_page_file(path.data, false);
         sh_text_append(&path, ".gz", 3);
         if (!path.failed && !page->text)
-            page->text = read_page(path.data, true);
+            page->text = read_page_file(path.data, true);
         free(path.data);
     }
     return page->text != NULL;
 }
 
-static char *page_of(const struct sh_state *state, const char *name)
+static char *read_manual_page(const struct sh_state *state, const char *name)
 {
     struct page page = {.name = name};
     char *target;
@@ -493,7 +508,7 @@ static char *page_of(const struct sh_state *state, const char *name)
     return page.text;
 }
 
-static const char *last_part(const char *path)
+static const char *file_name_of(const char *path)
 {
     const char *slash = strrchr(path, '/');
 
@@ -505,7 +520,7 @@ void sh_manual_options(const struct sh_state *state, const char *command,
 {
     char *source = NULL;
 
-    command = last_part(command);
+    command = file_name_of(command);
     if (!*command)
         return;
     if (subcommand && *subcommand && !strchr(subcommand, '/')) {
@@ -515,11 +530,11 @@ void sh_manual_options(const struct sh_state *state, const char *command,
         sh_text_append(&name, "-", 1);
         sh_text_append(&name, subcommand, strlen(subcommand));
         if (!name.failed)
-            source = page_of(state, name.data);
+            source = read_manual_page(state, name.data);
         free(name.data);
     }
     if (!source)
-        source = page_of(state, command);
+        source = read_manual_page(state, command);
     if (source)
         sh_manual_parse(source, prefix, list);
     free(source);
@@ -566,7 +581,7 @@ static bool add_subcommands(const char *directory, void *context)
 void sh_manual_subcommands(const struct sh_state *state, const char *command,
     const char *prefix, struct sh_candidates *list)
 {
-    struct subcommands wanted = {last_part(command), prefix, list};
+    struct subcommands wanted = {file_name_of(command), prefix, list};
 
     if (*wanted.command)
         visit_directories(state, add_subcommands, &wanted);

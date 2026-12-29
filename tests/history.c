@@ -107,9 +107,9 @@ static void test_persistence(void)
 
     start(awkward);
     check_text(entries(), expected, "added entries");
-    check(sh_history_persist(), "persist", "");
+    check(sh_history_save(), "persist", "");
     strcpy(saved, get_file(file));
-    check(sh_history_persist(), "persist again", "");
+    check(sh_history_save(), "persist again", "");
     check_text(get_file(file), saved, "nothing is saved twice");
     sh_history_destroy();
     check(history_length == 0, "destroy", "");
@@ -119,7 +119,7 @@ static void test_persistence(void)
     check(sh_history_init(&state), "reload", "");
     check_text(entries(), expected, "round trip");
     sh_history_add("later");
-    check(sh_history_persist(), "persist to loaded file", "");
+    check(sh_history_save(), "persist to loaded file", "");
     check(strncmp(get_file(file), saved, strlen(saved)) == 0, "appends", get_file(file));
     check(sh_history_init(&state), "reload", "");
     check(strstr(entries(), "slash|later|") != NULL, "second session", entries());
@@ -127,14 +127,14 @@ static void test_persistence(void)
     /* Another session saved in the meantime. */
     sh_history_add("mine");
     put_file(file, "#1\ntheirs");
-    check(sh_history_persist(), "persist after another session", "");
+    check(sh_history_save(), "persist after another session", "");
     check(sh_history_init(&state), "reload", "");
     check_text(entries(), "theirs|mine|", "sessions merge, newline repaired");
 
     put_file(file, "plain one\nplain two\n\n");
     check(sh_history_init(&state), "file without times", "");
     sh_history_add("multi\nline");
-    check(sh_history_persist(), "persist to file without times", "");
+    check(sh_history_save(), "persist to file without times", "");
     check(sh_history_init(&state), "reload", "");
     check_text(entries(), "plain one|plain two|multi\nline|", "mixed file");
 
@@ -146,7 +146,7 @@ static void test_persistence(void)
     sh_var_unset(&state, "HISTFILE");
     check(sh_history_init(&state), "default file", "");
     sh_history_add("in home");
-    check(sh_history_persist(), "persist to default file", "");
+    check(sh_history_save(), "persist to default file", "");
     check(stat(".42sh_history", &status) == 0 && (status.st_mode & 0777) == 0600,
         "default file is private", "");
     check(strstr(get_file(".42sh_history"), "in home\n") != NULL, "default file", "");
@@ -170,13 +170,13 @@ static void test_limits(void)
         sh_history_add(name);
     }
     check_text(entries(), "n2|n3|n4|", "size is kept");
-    check(sh_history_persist(), "persist", "");
+    check(sh_history_save(), "persist", "");
     check(strstr(get_file(file), "d\n#") && !strstr(get_file(file), "n1"),
         "only entries still there are saved", get_file(file));
     set("HISTSIZE", "0");
     check(sh_history_init(&state), "no history", "");
     sh_history_add("x");
-    check(history_length == 0 && sh_history_persist(), "no history", entries());
+    check(history_length == 0 && sh_history_save(), "no history", entries());
     set("HISTSIZE", "99999999999999999999");
     check(sh_history_init(&state) && history_length > 3, "huge size", "");
     set("HISTSIZE", "12x");
@@ -187,7 +187,7 @@ static void test_limits(void)
     set("HISTFILE", "/dev/null");
     check(sh_history_init(&state), "a character device is not a file", "");
     sh_history_add("not kept");
-    check(history_length == 1 && sh_history_persist(), "a character device is not written", "");
+    check(history_length == 1 && sh_history_save(), "a character device is not written", "");
     sh_var_unset(&state, "HISTFILE");
 }
 
@@ -205,7 +205,7 @@ static void test_bad_files(void)
     check(!sh_history_init(&state), "a directory is refused", "");
     sh_history_add("still works");
     check_text(entries(), "still works|", "history without file");
-    check(sh_history_persist(), "nothing to save to", "");
+    check(sh_history_save(), "nothing to save to", "");
 
     snprintf(path, sizeof path, "%s/fifo", root);
     check(mkfifo(path, 0600) == 0 || errno == EEXIST, "mkfifo", path);
@@ -215,13 +215,13 @@ static void test_bad_files(void)
     set("HISTFILE", "missing/file");
     check(sh_history_init(&state), "missing file", "");
     sh_history_add("x");
-    check(!sh_history_persist(), "cannot save", "");
-    check(!sh_history_persist(), "entries stay unsaved", "");
+    check(!sh_history_save(), "cannot save", "");
+    check(!sh_history_save(), "entries stay unsaved", "");
 
     set("HISTFILE", "");
     check(sh_history_init(&state), "empty HISTFILE", "");
     sh_history_add("x");
-    check(sh_history_persist(), "empty HISTFILE", "");
+    check(sh_history_save(), "empty HISTFILE", "");
 
     /* A forked child must not save the entries of the shell. */
     put_file(file, "");
@@ -230,7 +230,7 @@ static void test_bad_files(void)
     sh_history_add("once");
     pid = fork();
     if (pid == 0) {
-        sh_history_persist();
+        sh_history_save();
         _exit(0);
     }
     waitpid(pid, &status, 0);
@@ -247,13 +247,13 @@ static void test_bad_files(void)
         _exit(0);
     }
     check(read(ends[0], &byte, 1) == 1, "locked", "");
-    check(!sh_history_persist(), "gives up on a locked file", "");
+    check(!sh_history_save(), "gives up on a locked file", "");
     check_text(get_file(file), "", "locked file is unchanged");
     kill(pid, SIGKILL);
     waitpid(pid, &status, 0);
     close(ends[0]);
     close(ends[1]);
-    check(sh_history_persist(), "retry", "");
+    check(sh_history_save(), "retry", "");
     check(strstr(get_file(file), "once\n") != NULL, "retry saves", get_file(file));
 }
 
@@ -487,7 +487,7 @@ static void test_fc_again(void)
         check_text(errors, expected, "command is shown");
         check(history_length == 6, "fc is replaced", entries());
         check_text(history_list()[5]->line, cases[i].expected, "fc is replaced");
-        check(sh_history_persist() && !strstr(get_file(file), "\nfc\n"),
+        check(sh_history_save() && !strstr(get_file(file), "\nfc\n"),
             "fc is not saved", get_file(file));
     }
     run_status = 0;

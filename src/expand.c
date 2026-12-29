@@ -54,13 +54,13 @@ struct expansion {
     unsigned depth;
 };
 
-static bool scan_text(struct expansion *ex, enum quoting quoting, bool braced);
+static bool expand_text(struct expansion *expansion, enum quoting quoting, bool braced);
 
 static char *expand_to_string(const struct sh_state *state,
     struct sh_state *assignable, const char *raw, enum quoting quoting,
     bool assignment, int *status, unsigned depth);
 
-static bool fail(const char *format, ...)
+static bool print_expansion_error(const char *format, ...)
 {
     va_list args;
 
@@ -72,12 +72,12 @@ static bool fail(const char *format, ...)
     return false;
 }
 
-static bool out_of_memory(void)
+static bool report_out_of_memory(void)
 {
-    return fail("out of memory");
+    return print_expansion_error("out of memory");
 }
 
-static bool reserve(void **items, size_t *capacity, size_t count, size_t extra,
+static bool reserve_items(void **items, size_t *capacity, size_t count, size_t extra,
     size_t size)
 {
     size_t wanted = *capacity ? *capacity : 16;
@@ -87,45 +87,45 @@ static bool reserve(void **items, size_t *capacity, size_t count, size_t extra,
         return true;
     while (wanted - count < extra) {
         if (wanted > SIZE_MAX / 2 / size)
-            return out_of_memory();
+            return report_out_of_memory();
         wanted *= 2;
     }
     grown = realloc(*items, wanted * size);
     if (!grown)
-        return out_of_memory();
+        return report_out_of_memory();
     *items = grown;
     *capacity = wanted;
     return true;
 }
 
-static bool append(struct expansion *ex, const char *text, size_t length,
+static bool append_text(struct expansion *expansion, const char *text, size_t length,
     enum origin origin)
 {
-    void *items = ex->cells.items;
+    void *items = expansion->cells.items;
 
-    if (ex->skipping)
+    if (expansion->skipping)
         return true;
-    if (!reserve(&items, &ex->cells.capacity, ex->cells.count, length,
-            sizeof *ex->cells.items))
+    if (!reserve_items(&items, &expansion->cells.capacity, expansion->cells.count, length,
+            sizeof *expansion->cells.items))
         return false;
-    ex->cells.items = items;
+    expansion->cells.items = items;
     for (size_t i = 0; i < length; i++)
-        ex->cells.items[ex->cells.count++] = (struct cell){text[i], origin};
+        expansion->cells.items[expansion->cells.count++] = (struct cell){text[i], origin};
     return true;
 }
 
-static bool append_empty(struct expansion *ex)
+static bool append_empty_field_marker(struct expansion *expansion)
 {
-    return append(ex, "", 1, EMPTY);
+    return append_text(expansion, "", 1, EMPTY);
 }
 
-static char *cells_to_string(const struct cell *cells, size_t count)
+static char *cells_to_text(const struct cell *cells, size_t count)
 {
     char *text = malloc(count + 1);
     size_t length = 0;
 
     if (!text) {
-        out_of_memory();
+        report_out_of_memory();
         return NULL;
     }
     for (size_t i = 0; i < count; i++) {
@@ -136,7 +136,7 @@ static char *cells_to_string(const struct cell *cells, size_t count)
     return text;
 }
 
-static char *make_pattern(const struct cell *cells, size_t count)
+static char *cells_to_pattern(const struct cell *cells, size_t count)
 {
     char *text = count < SIZE_MAX / 2 ? malloc(count * 2 + 1) : NULL;
     char *escaped_pattern = text ? malloc(count * 2 + 1) : NULL;
@@ -144,7 +144,7 @@ static char *make_pattern(const struct cell *cells, size_t count)
 
     if (!escaped_pattern) {
         free(text);
-        out_of_memory();
+        report_out_of_memory();
         return NULL;
     }
     for (size_t i = 0; i < count; i++) {
@@ -175,7 +175,7 @@ static void free_parameter(struct parameter *parameter)
     free(parameter->joined);
 }
 
-static bool name_char(char c, bool first)
+static bool is_name_character(char c, bool first)
 {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'
         || (!first && c >= '0' && c <= '9');
@@ -192,19 +192,20 @@ static size_t parameter_length(const char *text)
             length++;
         return length;
     }
-    while (name_char(text[length], length == 0))
+    while (is_name_character(text[length], length == 0))
         length++;
     return length;
 }
 
-static char *join_params(const struct sh_state *state, char list)
+static char *join_positional_parameters(const struct sh_state *state, char list)
 {
-    const struct sh_var *ifs = sh_var_find(state, "IFS");
-    char separator = list == '*' && ifs && ifs->has_value ? *ifs->value : ' ';
+    char separator = ' ';
     size_t size = 1;
     size_t length = 0;
     char *text;
 
+    if (list == '*')
+        separator = *sh_var_value(state, "IFS", " ");
     for (size_t i = 0; i < state->params.count; i++)
         size += strlen(state->params.items[i]) + 1;
     text = malloc(size);
@@ -222,7 +223,7 @@ static char *join_params(const struct sh_state *state, char list)
     return text;
 }
 
-static bool special_value(const struct sh_state *state, struct parameter *parameter)
+static bool look_up_special_parameter(const struct sh_state *state, struct parameter *parameter)
 {
     const char *name = parameter->name;
     long number = -1;
@@ -249,9 +250,9 @@ static bool special_value(const struct sh_state *state, struct parameter *parame
         parameter->list = *name;
         if (state->params.count == 0)
             break;
-        parameter->joined = join_params(state, *name);
+        parameter->joined = join_positional_parameters(state, *name);
         if (!parameter->joined)
-            return out_of_memory();
+            return report_out_of_memory();
         parameter->value = parameter->joined;
         break;
     default:
@@ -270,7 +271,7 @@ static bool special_value(const struct sh_state *state, struct parameter *parame
     return true;
 }
 
-static bool read_parameter(struct expansion *ex, struct parameter *parameter,
+static bool read_parameter(struct expansion *expansion, struct parameter *parameter,
     size_t length)
 {
     const struct sh_var *var;
@@ -280,157 +281,171 @@ static bool read_parameter(struct expansion *ex, struct parameter *parameter,
     parameter->list = '\0';
     parameter->name = malloc(length + 1);
     if (!parameter->name)
-        return out_of_memory();
-    memcpy(parameter->name, ex->input, length);
+        return report_out_of_memory();
+    memcpy(parameter->name, expansion->input, length);
     parameter->name[length] = '\0';
-    ex->input += length;
-    if (!name_char(*parameter->name, true)) {
-        bool ok = special_value(ex->state, parameter);
+    expansion->input += length;
+    if (!is_name_character(*parameter->name, true)) {
+        bool ok = look_up_special_parameter(expansion->state, parameter);
 
         if (!ok)
             free_parameter(parameter);
         return ok;
     }
-    var = sh_var_find(ex->state, parameter->name);
+    var = sh_var_find(expansion->state, parameter->name);
     if (var && var->has_value) {
         parameter->value = var->value;
     } else if (!var && strcmp(parameter->name, "LINENO") == 0) {
-        snprintf(parameter->status, sizeof parameter->status, "%zu", sh_line_number(ex->state));
+        snprintf(parameter->status, sizeof parameter->status, "%zu",
+            sh_line_number(expansion->state));
         parameter->value = parameter->status;
     }
     return true;
 }
 
-static bool append_value(struct expansion *ex, const char *value,
-    enum quoting quoting)
+static enum origin result_origin(enum quoting quoting)
 {
-    return !value || append(ex, value, strlen(value),
-        quoting == UNQUOTED ? RESULT : QUOTED);
+    if (quoting == UNQUOTED)
+        return RESULT;
+    return QUOTED;
 }
 
-static bool is_set(const struct expansion *ex, const struct parameter *parameter)
+static bool append_value(struct expansion *expansion, const char *value,
+    enum quoting quoting)
 {
-    if (parameter->value || parameter->list || ex->skipping
-        || !sh_option_on(ex->state, SH_NOUNSET))
+    return !value || append_text(expansion, value, strlen(value), result_origin(quoting));
+}
+
+static bool check_parameter_is_set(const struct expansion *expansion,
+    const struct parameter *parameter)
+{
+    if (parameter->value || parameter->list || expansion->skipping
+        || !sh_option_on(expansion->state, SH_NOUNSET))
         return true;
-    return fail("%s: parameter not set", parameter->name);
+    return print_expansion_error("%s: parameter not set", parameter->name);
 }
 
-static bool append_parameter(struct expansion *ex, const struct parameter *parameter,
+static bool append_parameter(struct expansion *expansion, const struct parameter *parameter,
     enum quoting quoting)
 {
-    const struct sh_params *params = &ex->state->params;
+    const struct sh_params *params = &expansion->state->params;
     bool quoted = quoting != UNQUOTED;
     bool ok = true;
 
-    if (!is_set(ex, parameter))
+    if (!check_parameter_is_set(expansion, parameter))
         return false;
-    if (!parameter->list || !ex->fields || (quoted && parameter->list == '*'))
-        return append_value(ex, parameter->value, quoting);
+    if (!parameter->list || !expansion->fields || (quoted && parameter->list == '*'))
+        return append_value(expansion, parameter->value, quoting);
     if (quoted && params->count == 0)
-        return append(ex, "", 1, NOTHING);
+        return append_text(expansion, "", 1, NOTHING);
     for (size_t i = 0; ok && i < params->count; i++) {
-        ok = i == 0 || append(ex, "", 1, BREAK);
-        ok = ok && (!quoted || append_empty(ex));
-        ok = ok && append_value(ex, params->items[i], quoting);
+        ok = i == 0 || append_text(expansion, "", 1, BREAK);
+        ok = ok && (!quoted || append_empty_field_marker(expansion));
+        ok = ok && append_value(expansion, params->items[i], quoting);
     }
     return ok;
 }
 
-static bool skip_word(struct expansion *ex, enum quoting quoting)
+static bool skip_word(struct expansion *expansion, enum quoting quoting)
 {
     bool ok;
 
-    ex->skipping++;
-    ok = scan_text(ex, quoting, true);
-    ex->skipping--;
+    expansion->skipping++;
+    ok = expand_text(expansion, quoting, true);
+    expansion->skipping--;
     return ok;
 }
 
-static char *separate_word(struct expansion *ex, enum quoting quoting,
+static char *expand_word_separately(struct expansion *expansion, enum quoting quoting,
     char *(*convert)(const struct cell *, size_t))
 {
-    struct cells outer = ex->cells;
-    bool fields = ex->fields;
+    struct cells outer = expansion->cells;
+    bool fields = expansion->fields;
     char *text = NULL;
 
-    ex->cells = (struct cells){0};
-    ex->fields = false;
-    if (scan_text(ex, quoting, true))
-        text = convert(ex->cells.items, ex->cells.count);
-    free(ex->cells.items);
-    ex->cells = outer;
-    ex->fields = fields;
+    expansion->cells = (struct cells){0};
+    expansion->fields = false;
+    if (expand_text(expansion, quoting, true))
+        text = convert(expansion->cells.items, expansion->cells.count);
+    free(expansion->cells.items);
+    expansion->cells = outer;
+    expansion->fields = fields;
     return text;
 }
 
-static bool assign_default(struct expansion *ex, const char *name,
+static bool assign_default(struct expansion *expansion, const char *name,
     enum quoting quoting)
 {
     char *value;
     bool ok;
 
-    if (!sh_name_valid(name))
-        return fail("%s: cannot assign in this way", name);
-    if (!ex->assignable)
-        return fail("%s: cannot assign in this context", name);
-    if (!sh_var_writable(ex->state, name))
+    if (!sh_is_valid_name(name))
+        return print_expansion_error("%s: cannot assign in this way", name);
+    if (!expansion->assignable)
+        return print_expansion_error("%s: cannot assign in this context", name);
+    if (!sh_var_is_writable(expansion->state, name))
         return false;
-    value = separate_word(ex, quoting, cells_to_string);
+    value = expand_word_separately(expansion, quoting, cells_to_text);
     if (!value)
         return false;
-    ok = sh_var_set(ex->assignable, name, value, false) || out_of_memory();
-    ok = ok && append_value(ex, value, quoting);
+    ok = sh_var_set(expansion->assignable, name, value, false) || report_out_of_memory();
+    ok = ok && append_value(expansion, value, quoting);
     free(value);
     return ok;
 }
 
-static bool report_unset(struct expansion *ex, const char *name,
+static bool report_unset_parameter(struct expansion *expansion, const char *name,
     enum quoting quoting, bool colon)
 {
     char *message;
 
-    if (*ex->input == '}')
-        return fail("%s: parameter %snot set", name, colon ? "null or " : "");
-    message = separate_word(ex, quoting, cells_to_string);
+    if (*expansion->input == '}' && colon)
+        return print_expansion_error("%s: parameter null or not set", name);
+    if (*expansion->input == '}')
+        return print_expansion_error("%s: parameter not set", name);
+    message = expand_word_separately(expansion, quoting, cells_to_text);
     if (message)
-        fail("%s: %s", name, message);
+        print_expansion_error("%s: %s", name, message);
     free(message);
     return false;
 }
 
-static bool expand_conditional(struct expansion *ex,
+static bool expand_conditional(struct expansion *expansion,
     const struct parameter *parameter, enum quoting quoting)
 {
-    bool colon = *ex->input == ':';
+    bool colon = *expansion->input == ':';
     bool present = parameter->value && (!colon || *parameter->value);
     char operator;
 
-    ex->input += colon;
-    operator = *ex->input++;
+    expansion->input += colon;
+    operator = *expansion->input++;
+    if (operator == '+' && present)
+        return expand_text(expansion, quoting, true);
     if (operator == '+')
-        return present ? scan_text(ex, quoting, true) : skip_word(ex, quoting);
-    if (present || ex->skipping)
-        return append_parameter(ex, parameter, quoting)
-            && skip_word(ex, quoting);
+        return skip_word(expansion, quoting);
+    if (present || expansion->skipping)
+        return append_parameter(expansion, parameter, quoting)
+            && skip_word(expansion, quoting);
     if (operator == '-')
-        return scan_text(ex, quoting, true);
+        return expand_text(expansion, quoting, true);
     if (operator == '=')
-        return assign_default(ex, parameter->name, quoting);
-    return report_unset(ex, parameter->name, quoting, colon);
+        return assign_default(expansion, parameter->name, quoting);
+    return report_unset_parameter(expansion, parameter->name, quoting, colon);
 }
 
-static const char *trim(char *value, const char *pattern, bool suffix,
+static const char *remove_matching_end(char *value, const char *pattern, bool suffix,
     bool longest)
 {
     size_t length = strlen(value);
 
     for (size_t i = 0; i <= length; i++) {
-        size_t removed = longest ? length - i : i;
-        size_t cut = suffix ? length - removed : removed;
-        char saved = value[cut];
+        size_t cut = i;
+        char saved;
         bool match;
 
+        if (longest != suffix)
+            cut = length - i;
+        saved = value[cut];
         if (suffix) {
             match = fnmatch(pattern, value + cut, 0) == 0;
             if (match)
@@ -440,91 +455,98 @@ static const char *trim(char *value, const char *pattern, bool suffix,
             match = fnmatch(pattern, value, 0) == 0;
             value[cut] = saved;
         }
+        if (match && suffix)
+            return value;
         if (match)
-            return suffix ? value : value + cut;
+            return value + cut;
     }
     return value;
 }
 
-static bool expand_trimmed(struct expansion *ex,
+static bool expand_pattern_removal(struct expansion *expansion,
     const struct parameter *parameter, enum quoting quoting)
 {
-    char operator = *ex->input++;
-    bool longest = *ex->input == operator;
+    char operator = *expansion->input++;
+    bool longest = *expansion->input == operator;
     char *pattern;
     char *value;
     bool ok;
 
-    ex->input += longest;
-    if (!is_set(ex, parameter))
+    expansion->input += longest;
+    if (!check_parameter_is_set(expansion, parameter))
         return false;
-    if (!parameter->value || ex->skipping)
-        return skip_word(ex, UNQUOTED);
+    if (!parameter->value || expansion->skipping)
+        return skip_word(expansion, UNQUOTED);
     value = strdup(parameter->value);
     if (!value)
-        return out_of_memory();
-    pattern = separate_word(ex, UNQUOTED, make_pattern);
-    ok = pattern && append_value(ex,
-        trim(value, pattern, operator == '%', longest), quoting);
+        return report_out_of_memory();
+    pattern = expand_word_separately(expansion, UNQUOTED, cells_to_pattern);
+    ok = pattern && append_value(expansion,
+        remove_matching_end(value, pattern, operator == '%', longest), quoting);
     free(pattern);
     free(value);
     return ok;
 }
 
-static bool expand_length(struct expansion *ex, enum quoting quoting)
+static bool expand_length(struct expansion *expansion, enum quoting quoting)
 {
     struct parameter parameter;
-    char length[32];
+    size_t length = 0;
+    char text[32];
     bool ok;
 
-    ex->input++;
-    if (!read_parameter(ex, &parameter, parameter_length(ex->input)))
+    expansion->input++;
+    if (!read_parameter(expansion, &parameter, parameter_length(expansion->input)))
         return false;
-    snprintf(length, sizeof length, "%zu",
-        parameter.list ? ex->state->params.count
-                       : parameter.value ? strlen(parameter.value) : (size_t)0);
-    ok = is_set(ex, &parameter) && append_value(ex, length, quoting);
+    if (parameter.list)
+        length = expansion->state->params.count;
+    else if (parameter.value)
+        length = strlen(parameter.value);
+    snprintf(text, sizeof text, "%zu", length);
+    ok = check_parameter_is_set(expansion, &parameter) && append_value(expansion, text, quoting);
     free_parameter(&parameter);
     return ok;
 }
 
-static bool expand_operator(struct expansion *ex,
+static bool expand_parameter_operator(struct expansion *expansion,
     const struct parameter *parameter, enum quoting quoting)
 {
-    const char *operator = ex->input;
+    const char *operator = expansion->input;
 
     if (*operator == '}')
-        return append_parameter(ex, parameter, quoting);
+        return append_parameter(expansion, parameter, quoting);
     if (*operator == '%' || *operator == '#')
-        return expand_trimmed(ex, parameter, quoting);
+        return expand_pattern_removal(expansion, parameter, quoting);
     if (*operator == ':')
         operator++;
     if (*operator && strchr("-=?+", *operator))
-        return expand_conditional(ex, parameter, quoting);
-    return fail("${%s%.1s: bad substitution", parameter->name, ex->input);
+        return expand_conditional(expansion, parameter, quoting);
+    return print_expansion_error("${%s%.1s: bad substitution", parameter->name, expansion->input);
 }
 
-static bool expand_braced(struct expansion *ex, enum quoting quoting)
+static bool expand_braced_parameter(struct expansion *expansion, enum quoting quoting)
 {
     enum quoting inner = quoting == UNQUOTED ? UNQUOTED : DOUBLE_QUOTED;
     struct parameter parameter;
     bool ok;
 
-    if (*ex->input == '#' && parameter_length(ex->input + 1) > 0) {
-        ok = expand_length(ex, inner);
-    } else if (parameter_length(ex->input) > 0) {
-        if (!read_parameter(ex, &parameter, parameter_length(ex->input)))
+    if (*expansion->input == '#' && parameter_length(expansion->input + 1) > 0) {
+        ok = expand_length(expansion, inner);
+    } else if (parameter_length(expansion->input) > 0) {
+        if (!read_parameter(expansion, &parameter, parameter_length(expansion->input)))
             return false;
-        ok = expand_operator(ex, &parameter, inner);
+        ok = expand_parameter_operator(expansion, &parameter, inner);
         free_parameter(&parameter);
     } else {
-        ok = fail("${%.1s: bad substitution", ex->input);
+        ok = print_expansion_error("${%.1s: bad substitution", expansion->input);
     }
     if (!ok)
         return false;
-    if (*ex->input != '}')
-        return fail("${: %s", *ex->input ? "bad substitution" : "missing }");
-    ex->input++;
+    if (*expansion->input == '\0')
+        return print_expansion_error("${: missing }");
+    if (*expansion->input != '}')
+        return print_expansion_error("${: bad substitution");
+    expansion->input++;
     return true;
 }
 
@@ -536,73 +558,76 @@ static const char *home_directory(const struct sh_state *state,
 
     if (!*user && home && home->has_value)
         return home->value;
-    entry = *user ? getpwnam(user) : getpwuid(getuid());
+    if (*user)
+        entry = getpwnam(user);
+    else
+        entry = getpwuid(getuid());
     return entry ? entry->pw_dir : NULL;
 }
 
-static bool expand_tilde(struct expansion *ex, bool braced, enum origin origin)
+static bool expand_tilde(struct expansion *expansion, bool braced, enum origin origin)
 {
-    const char *start = ex->input + 1;
+    const char *start = expansion->input + 1;
     const char *end = start;
     const char *home;
     char *user;
     bool ok = true;
 
     while (*end && *end != '/' && !(braced && *end == '}')
-        && !(ex->assignment && !braced && *end == ':')) {
+        && !(expansion->assignment && !braced && *end == ':')) {
         if (strchr("\\'\"$`", *end))
             end = NULL;
         if (!end)
             break;
         end++;
     }
-    if (!end || ex->skipping) {
-        ex->input++;
-        return append(ex, "~", 1, origin);
+    if (!end || expansion->skipping) {
+        expansion->input++;
+        return append_text(expansion, "~", 1, origin);
     }
     user = strndup(start, (size_t)(end - start));
     if (!user)
-        return out_of_memory();
-    home = home_directory(ex->state, user);
+        return report_out_of_memory();
+    home = home_directory(expansion->state, user);
     if (home) {
-        ok = append(ex, home, strlen(home), QUOTED);
-        ex->input = end;
+        ok = append_text(expansion, home, strlen(home), QUOTED);
+        expansion->input = end;
     } else {
-        ok = append(ex, "~", 1, origin);
-        ex->input++;
+        ok = append_text(expansion, "~", 1, origin);
+        expansion->input++;
     }
     free(user);
     return ok;
 }
 
-static bool at_substitution(const char *text)
+static bool is_at_command_substitution(const char *text)
 {
     return *text == '`' || (text[0] == '$' && text[1] == '(' && text[2] != '(');
 }
 
-static bool skip_substitution(struct expansion *ex)
+static bool skip_substitution(struct expansion *expansion)
 {
-    const char *end = ex->input;
+    const char *end = expansion->input;
 
     if (*end == '$') {
-        end = sh_substitution_end(end);
+        end = sh_substitution_text_end(end);
     } else {
         for (end++; *end && *end != '`'; end++)
             end += *end == '\\' && end[1];
         end = *end ? end + 1 : NULL;
     }
     if (!end)
-        return fail("command substitution failed");
-    ex->input = end;
+        return print_expansion_error("command substitution failed");
+    expansion->input = end;
     return true;
 }
 
-static bool at_arithmetic(const char *text)
+static bool is_at_arithmetic(const char *text)
 {
     return text[0] == '$' && text[1] == '(' && text[2] == '(';
 }
 
-static const char *closing_paren(const char *text)
+static const char *find_closing_parenthesis(const char *text)
 {
     unsigned depth = 0;
     const char *at = text;
@@ -641,7 +666,7 @@ static const char *closing_paren(const char *text)
             continue;
         }
         if (*at == '$' && at[1] == '(') {
-            const char *end = sh_substitution_end(at);
+            const char *end = sh_substitution_text_end(at);
 
             if (!end)
                 return NULL;
@@ -662,34 +687,34 @@ static const char *closing_paren(const char *text)
     return NULL;
 }
 
-static bool scan_command(struct expansion *ex, const char *end,
+static bool expand_ambiguous_command_substitution(struct expansion *expansion, const char *end,
     enum quoting quoting)
 {
-    size_t length = (size_t)(end - ex->input) - 3;
+    size_t length = (size_t)(end - expansion->input) - 3;
     char *raw = malloc(length + 4);
     const char *pointer;
     char *output;
     bool ok;
 
     if (!raw)
-        return out_of_memory();
+        return report_out_of_memory();
     memcpy(raw, "$(", 2);
-    memcpy(raw + 2, ex->input + 2, length);
+    memcpy(raw + 2, expansion->input + 2, length);
     memcpy(raw + 2 + length, ")", 2);
     pointer = raw;
-    output = sh_capture_expansion(ex->state, &pointer, ex->status);
+    output = sh_capture_substitution(expansion->state, &pointer, expansion->status);
     free(raw);
     if (!output)
-        return fail("command substitution failed");
-    ok = append_value(ex, output, quoting);
+        return print_expansion_error("command substitution failed");
+    ok = append_value(expansion, output, quoting);
     free(output);
-    ex->input = end;
+    expansion->input = end;
     return ok;
 }
 
-static bool scan_arithmetic(struct expansion *ex, enum quoting quoting)
+static bool expand_arithmetic(struct expansion *expansion, enum quoting quoting)
 {
-    const char *end = sh_substitution_end(ex->input);
+    const char *end = sh_substitution_text_end(expansion->input);
     const char *close;
     char *raw = NULL;
     char *expression = NULL;
@@ -699,105 +724,105 @@ static bool scan_arithmetic(struct expansion *ex, enum quoting quoting)
     bool ok;
 
     if (!end)
-        return fail("unterminated arithmetic expansion");
-    if (end - ex->input < 5)
-        return fail("unterminated arithmetic expansion");
-    if (ex->depth >= MAX_ARITHMETIC_DEPTH)
-        return fail("expansion nested too deeply");
-    if (ex->skipping) {
-        ex->input = end;
+        return print_expansion_error("unterminated arithmetic expansion");
+    if (end - expansion->input < 5)
+        return print_expansion_error("unterminated arithmetic expansion");
+    if (expansion->depth >= MAX_ARITHMETIC_DEPTH)
+        return print_expansion_error("expansion nested too deeply");
+    if (expansion->skipping) {
+        expansion->input = end;
         return true;
     }
-    close = closing_paren(ex->input + 2);
+    close = find_closing_parenthesis(expansion->input + 2);
     if (!close || close != end - 2)
-        return scan_command(ex, end, quoting);
-    raw = strndup(ex->input + 3, (size_t)(end - ex->input) - 5);
+        return expand_ambiguous_command_substitution(expansion, end, quoting);
+    raw = strndup(expansion->input + 3, (size_t)(end - expansion->input) - 5);
     if (!raw)
-        return out_of_memory();
-    expression = expand_to_string(ex->state, ex->assignable, raw, ARITHMETIC,
-        false, ex->status, ex->depth);
+        return report_out_of_memory();
+    expression = expand_to_string(expansion->state, expansion->assignable, raw, ARITHMETIC,
+        false, expansion->status, expansion->depth);
     free(raw);
     if (!expression)
         return false;
-    ok = sh_arithmetic(ex->state, ex->assignable, expression, &value, &error);
+    ok = sh_evaluate_arithmetic(expansion->state, expansion->assignable, expression, &value,
+        &error);
     free(expression);
     if (!ok)
-        return fail("arithmetic: %s", error ? error : "syntax error");
+        return print_expansion_error("arithmetic: %s", error ? error : "syntax error");
     snprintf(text, sizeof text, "%" PRIdMAX, value);
-    ex->input = end;
-    return append(ex, text, strlen(text),
-        quoting == UNQUOTED ? RESULT : QUOTED);
+    expansion->input = end;
+    return append_text(expansion, text, strlen(text), result_origin(quoting));
 }
 
-static bool scan_substitution(struct expansion *ex, enum quoting quoting)
+static bool expand_command_substitution(struct expansion *expansion, enum quoting quoting)
 {
     char *output;
     bool ok;
 
-    if (ex->skipping)
-        return skip_substitution(ex);
-    output = sh_capture_expansion(ex->state, &ex->input, ex->status);
+    if (expansion->skipping)
+        return skip_substitution(expansion);
+    output = sh_capture_substitution(expansion->state, &expansion->input, expansion->status);
     if (!output)
-        return fail("command substitution failed");
-    ok = append_value(ex, output, quoting);
+        return print_expansion_error("command substitution failed");
+    ok = append_value(expansion, output, quoting);
     free(output);
     return ok;
 }
 
-static bool scan_procsub(struct expansion *ex, bool output)
+static bool expand_process_substitution(struct expansion *expansion, bool output)
 {
-    const char *end = sh_procsub_end(ex->input);
+    const char *end = sh_procsub_text_end(expansion->input);
     char *list;
     char *path;
     bool ok;
 
     if (!end)
-        return fail("unterminated process substitution");
-    if (ex->skipping) {
-        ex->input = end;
+        return print_expansion_error("unterminated process substitution");
+    if (expansion->skipping) {
+        expansion->input = end;
         return true;
     }
-    list = strndup(ex->input + 2, (size_t)(end - ex->input) - 3);
+    list = strndup(expansion->input + 2, (size_t)(end - expansion->input) - 3);
     if (!list)
-        return out_of_memory();
-    path = sh_procsub_create(ex->state, list, output);
+        return report_out_of_memory();
+    path = sh_procsub_create(expansion->state, list, output);
     free(list);
     if (!path)
-        return fail("process substitution failed");
-    ok = append(ex, path, strlen(path), QUOTED);
+        return print_expansion_error("process substitution failed");
+    ok = append_text(expansion, path, strlen(path), QUOTED);
     free(path);
-    ex->input = end;
+    expansion->input = end;
     return ok;
 }
 
-static bool scan_dollar(struct expansion *ex, enum quoting quoting,
+static bool expand_dollar(struct expansion *expansion, enum quoting quoting,
     enum origin origin)
 {
     struct parameter parameter;
     size_t length;
     bool ok;
 
-    ex->input++;
-    if (*ex->input == '{') {
-        ex->input++;
-        return expand_braced(ex, quoting);
+    expansion->input++;
+    if (*expansion->input == '{') {
+        expansion->input++;
+        return expand_braced_parameter(expansion, quoting);
     }
-    length = parameter_length(ex->input);
+    length = parameter_length(expansion->input);
     if (length == 0)
-        return append(ex, "$", 1, origin);
-    if (*ex->input >= '0' && *ex->input <= '9')
+        return append_text(expansion, "$", 1, origin);
+    if (*expansion->input >= '0' && *expansion->input <= '9')
         length = 1;
-    if (!read_parameter(ex, &parameter, length))
+    if (!read_parameter(expansion, &parameter, length))
         return false;
-    ok = append_parameter(ex, &parameter, quoting);
+    ok = append_parameter(expansion, &parameter, quoting);
     free_parameter(&parameter);
     return ok;
 }
 
-static bool scan_backslash(struct expansion *ex, enum quoting quoting,
+static bool expand_backslash(struct expansion *expansion, enum quoting quoting,
     bool braced, enum origin origin)
 {
-    char next = ex->input[1];
+    char next = expansion->input[1];
     bool escapes = next != '\0';
 
     if (quoting == DOUBLE_QUOTED)
@@ -805,65 +830,68 @@ static bool scan_backslash(struct expansion *ex, enum quoting quoting,
     else if (quoting == HEREDOC_BODY)
         escapes = next && strchr("$`\\\n", next);
     if (!escapes) {
-        ex->input++;
-        return append(ex, "\\", 1, origin);
+        expansion->input++;
+        return append_text(expansion, "\\", 1, origin);
     }
-    ex->input += 2;
-    return next == '\n' || append(ex, &next, 1, QUOTED);
+    expansion->input += 2;
+    return next == '\n' || append_text(expansion, &next, 1, QUOTED);
 }
 
-static bool scan_single_quotes(struct expansion *ex)
+static bool expand_single_quotes(struct expansion *expansion)
 {
-    const char *start = ex->input + 1;
+    const char *start = expansion->input + 1;
     const char *end = strchr(start, '\'');
 
     if (!end)
-        return fail("unterminated quote");
-    ex->input = end + 1;
-    return append_empty(ex) && append(ex, start, (size_t)(end - start), QUOTED);
+        return print_expansion_error("unterminated quote");
+    expansion->input = end + 1;
+    return append_empty_field_marker(expansion)
+        && append_text(expansion, start, (size_t)(end - start), QUOTED);
 }
 
-static bool scan_dollar_quotes(struct expansion *ex)
+static bool expand_dollar_quotes(struct expansion *expansion)
 {
     char byte;
 
-    ex->input += 2;
-    if (!append_empty(ex))
+    expansion->input += 2;
+    if (!append_empty_field_marker(expansion))
         return false;
-    while (sh_dollar_quote_next(&ex->input, &byte)) {
-        if (!append(ex, &byte, 1, QUOTED))
+    while (sh_dollar_quote_next(&expansion->input, &byte)) {
+        if (!append_text(expansion, &byte, 1, QUOTED))
             return false;
     }
-    if (!*ex->input)
-        return fail("unterminated quote");
-    ex->input++;
+    if (!*expansion->input)
+        return print_expansion_error("unterminated quote");
+    expansion->input++;
     return true;
 }
 
-static bool scan_double_quotes(struct expansion *ex)
+static bool expand_double_quotes(struct expansion *expansion)
 {
-    ex->input++;
-    if (!append_empty(ex) || !scan_text(ex, DOUBLE_QUOTED, false))
+    expansion->input++;
+    if (!append_empty_field_marker(expansion) || !expand_text(expansion, DOUBLE_QUOTED, false))
         return false;
-    if (*ex->input != '"')
-        return fail("unterminated quote");
-    ex->input++;
+    if (*expansion->input != '"')
+        return print_expansion_error("unterminated quote");
+    expansion->input++;
     return true;
 }
 
-static bool scan_text(struct expansion *ex, enum quoting quoting, bool braced)
+static bool expand_text(struct expansion *expansion, enum quoting quoting, bool braced)
 {
     enum origin origin = QUOTED;
     bool tilde = quoting == UNQUOTED;
     bool ok = true;
 
-    if (quoting == UNQUOTED)
-        origin = braced ? RESULT : LITERAL;
-    if (ex->depth == MAX_DEPTH)
-        return fail("expansion nested too deeply");
-    ex->depth++;
-    while (ok && *ex->input) {
-        char c = *ex->input;
+    if (quoting == UNQUOTED && braced)
+        origin = RESULT;
+    else if (quoting == UNQUOTED)
+        origin = LITERAL;
+    if (expansion->depth == MAX_DEPTH)
+        return print_expansion_error("expansion nested too deeply");
+    expansion->depth++;
+    while (ok && *expansion->input) {
+        char c = *expansion->input;
         bool tilde_here = tilde;
 
         tilde = false;
@@ -872,31 +900,31 @@ static bool scan_text(struct expansion *ex, enum quoting quoting, bool braced)
         if (c == '"' && quoting == DOUBLE_QUOTED && !braced)
             break;
         if (c == '\\') {
-            ok = scan_backslash(ex, quoting, braced, origin);
-        } else if (at_arithmetic(ex->input)) {
-            ok = scan_arithmetic(ex, quoting);
-        } else if (at_substitution(ex->input)) {
-            ok = scan_substitution(ex, quoting);
-        } else if (c == '$' && ex->input[1] == '\'' && quoting == UNQUOTED) {
-            ok = scan_dollar_quotes(ex);
+            ok = expand_backslash(expansion, quoting, braced, origin);
+        } else if (is_at_arithmetic(expansion->input)) {
+            ok = expand_arithmetic(expansion, quoting);
+        } else if (is_at_command_substitution(expansion->input)) {
+            ok = expand_command_substitution(expansion, quoting);
+        } else if (c == '$' && expansion->input[1] == '\'' && quoting == UNQUOTED) {
+            ok = expand_dollar_quotes(expansion);
         } else if (c == '$') {
-            ok = scan_dollar(ex, quoting, origin);
+            ok = expand_dollar(expansion, quoting, origin);
         } else if (c == '\'' && quoting == UNQUOTED) {
-            ok = scan_single_quotes(ex);
+            ok = expand_single_quotes(expansion);
         } else if (c == '"' && quoting != HEREDOC_BODY) {
-            ok = scan_double_quotes(ex);
+            ok = expand_double_quotes(expansion);
         } else if (quoting == UNQUOTED && (c == '<' || c == '>')
-            && ex->input[1] == '(') {
-            ok = scan_procsub(ex, c == '>');
+            && expansion->input[1] == '(') {
+            ok = expand_process_substitution(expansion, c == '>');
         } else if (c == '~' && tilde_here) {
-            ok = expand_tilde(ex, braced, origin);
+            ok = expand_tilde(expansion, braced, origin);
         } else {
-            ok = append(ex, ex->input++, 1, origin);
-            tilde = c == ':' && ex->assignment && !braced
+            ok = append_text(expansion, expansion->input++, 1, origin);
+            tilde = c == ':' && expansion->assignment && !braced
                 && quoting == UNQUOTED;
         }
     }
-    ex->depth--;
+    expansion->depth--;
     return ok;
 }
 
@@ -904,14 +932,14 @@ static char *expand_to_string(const struct sh_state *state,
     struct sh_state *assignable, const char *raw, enum quoting quoting,
     bool assignment, int *status, unsigned depth)
 {
-    struct expansion ex = {.state = state, .assignable = assignable,
+    struct expansion expansion = {.state = state, .assignable = assignable,
         .input = raw, .assignment = assignment, .status = status,
         .depth = depth};
     char *text = NULL;
 
-    if (scan_text(&ex, quoting, false))
-        text = cells_to_string(ex.cells.items, ex.cells.count);
-    free(ex.cells.items);
+    if (expand_text(&expansion, quoting, false))
+        text = cells_to_text(expansion.cells.items, expansion.cells.count);
+    free(expansion.cells.items);
     return text;
 }
 
@@ -922,12 +950,12 @@ char *sh_expand_word(const struct sh_state *state, const char *raw)
 
 char *sh_expand_pattern(struct sh_state *state, const char *raw)
 {
-    struct expansion ex = {.state = state, .assignable = state, .input = raw};
+    struct expansion expansion = {.state = state, .assignable = state, .input = raw};
     char *pattern = NULL;
 
-    if (scan_text(&ex, UNQUOTED, false))
-        pattern = make_pattern(ex.cells.items, ex.cells.count);
-    free(ex.cells.items);
+    if (expand_text(&expansion, UNQUOTED, false))
+        pattern = cells_to_pattern(expansion.cells.items, expansion.cells.count);
+    free(expansion.cells.items);
     return pattern;
 }
 
@@ -954,7 +982,7 @@ static bool add_field(struct sh_fields *fields, char *text)
 
     if (!text)
         return false;
-    if (!reserve(&items, &fields->capacity, fields->count, 2,
+    if (!reserve_items(&items, &fields->capacity, fields->count, 2,
             sizeof *fields->items)) {
         free(text);
         return false;
@@ -973,7 +1001,7 @@ void sh_fields_destroy(struct sh_fields *fields)
     *fields = (struct sh_fields){0};
 }
 
-static bool has_pattern(const struct cell *cells, size_t count)
+static bool has_active_pattern(const struct cell *cells, size_t count)
 {
     for (size_t i = 0; i < count; i++) {
         if (cells[i].origin >= QUOTED)
@@ -990,19 +1018,19 @@ static bool expand_pathnames(struct sh_fields *fields, const char *pattern,
     bool *matched)
 {
     struct sh_pathnames found;
-    bool ok = sh_pathnames_find(pattern, &found) || out_of_memory();
+    bool ok = sh_pathnames_find(pattern, &found) || report_out_of_memory();
 
     *matched = found.count > 0;
     for (size_t i = 0; ok && i < found.count; i++) {
         char *path = strdup(found.items[i]);
 
-        ok = path ? add_field(fields, path) : out_of_memory();
+        ok = path ? add_field(fields, path) : report_out_of_memory();
     }
     sh_pathnames_destroy(&found);
     return ok;
 }
 
-static bool vanishes(const struct cell *cells, size_t count)
+static bool is_empty_parameter_list(const struct cell *cells, size_t count)
 {
     bool nothing = false;
 
@@ -1017,10 +1045,10 @@ static bool vanishes(const struct cell *cells, size_t count)
 static bool finish_field(struct sh_fields *fields, const struct cell *cells,
     size_t count, bool pathnames)
 {
-    if (vanishes(cells, count))
+    if (is_empty_parameter_list(cells, count))
         return true;
-    if (pathnames && has_pattern(cells, count)) {
-        char *pattern = make_pattern(cells, count);
+    if (pathnames && has_active_pattern(cells, count)) {
+        char *pattern = cells_to_pattern(cells, count);
         bool matched = false;
         bool ok = pattern && expand_pathnames(fields, pattern, &matched);
 
@@ -1028,7 +1056,7 @@ static bool finish_field(struct sh_fields *fields, const struct cell *cells,
         if (!ok || matched)
             return ok;
     }
-    return add_field(fields, cells_to_string(cells, count));
+    return add_field(fields, cells_to_text(cells, count));
 }
 
 static bool is_separator(const struct cell *cell, const char *separators)
@@ -1064,7 +1092,11 @@ static bool split_fields(struct sh_fields *fields, const struct cells *cells,
         }
         space = strchr(" \t\n", cell->byte) != NULL;
         if (open || (!space && !absorbed)) {
-            if (!finish_field(fields, cells->items + start, open ? i - start : 0, pathnames))
+            size_t length = 0;
+
+            if (open)
+                length = i - start;
+            if (!finish_field(fields, cells->items + start, length, pathnames))
                 return false;
             absorbed = space;
         } else if (!space) {
@@ -1079,18 +1111,14 @@ static bool split_fields(struct sh_fields *fields, const struct cells *cells,
 bool sh_expand_fields(struct sh_state *state, const char *raw,
     struct sh_fields *fields, int *status)
 {
-    struct expansion ex = {.state = state, .assignable = state, .input = raw,
+    struct expansion expansion = {.state = state, .assignable = state, .input = raw,
         .status = status, .fields = true};
-    const struct sh_var *ifs;
-    bool ok = scan_text(&ex, UNQUOTED, false);
+    bool ok = expand_text(&expansion, UNQUOTED, false);
 
-    if (ok) {
-        ifs = sh_var_find(state, "IFS");
-        ok = split_fields(fields, &ex.cells,
-            ifs && ifs->has_value ? ifs->value : " \t\n",
+    if (ok)
+        ok = split_fields(fields, &expansion.cells, sh_var_value(state, "IFS", " \t\n"),
             !sh_option_on(state, SH_NOGLOB));
-    }
-    free(ex.cells.items);
+    free(expansion.cells.items);
     return ok;
 }
 
@@ -1100,16 +1128,19 @@ bool sh_expand_declaration(struct sh_state *state, const char *raw,
     size_t prefix = (size_t)(strchr(raw, '=') - raw) + 1;
     char *value = sh_expand_assignment(state, raw + prefix, NULL);
     size_t size;
-    char *text;
+    char *text = NULL;
 
     if (!value)
         return false;
     size = strlen(value) + 1;
-    text = size <= SIZE_MAX - prefix ? malloc(prefix + size) : NULL;
+    if (size <= SIZE_MAX - prefix)
+        text = malloc(prefix + size);
     if (text) {
         memcpy(text, raw, prefix);
         memcpy(text + prefix, value, size);
     }
     free(value);
-    return text ? add_field(fields, text) : out_of_memory();
+    if (!text)
+        return report_out_of_memory();
+    return add_field(fields, text);
 }

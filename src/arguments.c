@@ -23,23 +23,58 @@ struct rule {
 };
 
 static const struct rule rules[] = {
-    {"alias", "-p", ALIASES}, {"bg", "", JOBS}, {"break", "", NONE},
-    {"cd", "", DIRECTORIES}, {"command", "-p -v -V", COMMANDS}, {"continue", "", NONE}, {"echo", "-n", FILES},
-    {"eval", "", COMMANDS}, {"exec", "", COMMANDS}, {"exit", "", NONE}, {"export", "-p", VARIABLES}, {"fc", "-e -l -n -r -s", NONE},
-    {"fg", "", JOBS}, {"hash", "-r", COMMANDS}, {"jobs", "-l -p", JOBS},
-    {"getopts", "", VARIABLES}, {"read", "-d -r", VARIABLES}, {"readonly", "-p", VARIABLES}, {"return", "", NONE}, {"set", "-- -C -a -b -e -f -h -m -n -o -u -v -x", FILES}, {"shift", "", NONE},
+    {"alias", "-p", ALIASES},
+    {"bg", "", JOBS},
+    {"break", "", NONE},
+    {"cd", "", DIRECTORIES},
+    {"command", "-p -v -V", COMMANDS},
+    {"continue", "", NONE},
+    {"echo", "-n", FILES},
+    {"eval", "", COMMANDS},
+    {"exec", "", COMMANDS},
+    {"exit", "", NONE},
+    {"export", "-p", VARIABLES},
+    {"fc", "-e -l -n -r -s", NONE},
+    {"fg", "", JOBS},
+    {"hash", "-r", COMMANDS},
+    {"jobs", "-l -p", JOBS},
+    {"getopts", "", VARIABLES},
+    {"read", "-d -r", VARIABLES},
+    {"readonly", "-p", VARIABLES},
+    {"return", "", NONE},
+    {"set", "-- -C -a -b -e -f -h -m -n -o -u -v -x", FILES},
+    {"shift", "", NONE},
     {"test", "-b -c -d -e -eq -f -g -ge -gt -h -L -le -lt -n -ne -p -r -S -s -t -u -w -x -z", FILES},
-    {"trap", "-p", SIGNALS}, {"type", "", COMMANDS}, {"unalias", "-a", ALIASES}, {"unset", "-f -v", VARIABLES},
-    {"wait", "", JOBS}, {"pwd", "-L -P", NONE}, {"umask", "-S", NONE},
-    {"ulimit", "-H -S -a -c -d -f -n -s -t -v", NONE}, {":", "", FILES},
-    {"true", "", NONE}, {"false", "", NONE}, {"times", "", NONE},
-
-    {"cargo", NULL, SUBCOMMANDS}, {"docker", NULL, SUBCOMMANDS}, {"env", NULL, COMMANDS},
-    {"git", NULL, SUBCOMMANDS}, {"gmake", NULL, TARGETS}, {"kill", "-l -s", JOBS},
-    {"make", NULL, TARGETS}, {"man", NULL, COMMANDS}, {"mkdir", NULL, DIRECTORIES},
-    {"nice", NULL, COMMANDS}, {"nohup", NULL, COMMANDS}, {"npm", NULL, SUBCOMMANDS},
-    {"printenv", NULL, VARIABLES}, {"rmdir", NULL, DIRECTORIES}, {"sudo", NULL, COMMANDS},
-    {"time", NULL, COMMANDS}, {"which", NULL, COMMANDS}, {"xargs", NULL, COMMANDS},
+    {"trap", "-p", SIGNALS},
+    {"type", "", COMMANDS},
+    {"unalias", "-a", ALIASES},
+    {"unset", "-f -v", VARIABLES},
+    {"wait", "", JOBS},
+    {"pwd", "-L -P", NONE},
+    {"umask", "-S", NONE},
+    {"ulimit", "-H -S -a -c -d -f -n -s -t -v", NONE},
+    {":", "", FILES},
+    {"true", "", NONE},
+    {"false", "", NONE},
+    {"times", "", NONE},
+    {"cargo", NULL, SUBCOMMANDS},
+    {"docker", NULL, SUBCOMMANDS},
+    {"env", NULL, COMMANDS},
+    {"git", NULL, SUBCOMMANDS},
+    {"gmake", NULL, TARGETS},
+    {"kill", "-l -s", JOBS},
+    {"make", NULL, TARGETS},
+    {"man", NULL, COMMANDS},
+    {"mkdir", NULL, DIRECTORIES},
+    {"nice", NULL, COMMANDS},
+    {"nohup", NULL, COMMANDS},
+    {"npm", NULL, SUBCOMMANDS},
+    {"printenv", NULL, VARIABLES},
+    {"rmdir", NULL, DIRECTORIES},
+    {"sudo", NULL, COMMANDS},
+    {"time", NULL, COMMANDS},
+    {"which", NULL, COMMANDS},
+    {"xargs", NULL, COMMANDS},
 };
 
 static const struct {
@@ -47,9 +82,15 @@ static const struct {
     const char *option;
     enum operand argument;
 } option_rules[] = {
-    {"fc", "-e", COMMANDS}, {"git", "-C", DIRECTORIES}, {"gmake", "-C", DIRECTORIES},
-    {"gmake", "-f", FILES}, {"kill", "-s", SIGNALS}, {"make", "-C", DIRECTORIES},
-    {"make", "-f", FILES}, {"set", "+o", SET_OPTIONS}, {"set", "-o", SET_OPTIONS},
+    {"fc", "-e", COMMANDS},
+    {"git", "-C", DIRECTORIES},
+    {"gmake", "-C", DIRECTORIES},
+    {"gmake", "-f", FILES},
+    {"kill", "-s", SIGNALS},
+    {"make", "-C", DIRECTORIES},
+    {"make", "-f", FILES},
+    {"set", "+o", SET_OPTIONS},
+    {"set", "-o", SET_OPTIONS},
     {"unset", "-f", FUNCTIONS},
 };
 
@@ -96,7 +137,7 @@ static void add_listed_options(struct sh_candidates *list, const char *options,
     }
 }
 
-static void add_jobs(struct sh_candidates *list, const struct sh_jobs *jobs,
+static void add_job_names(struct sh_candidates *list, const struct sh_jobs *jobs,
     const char *prefix)
 {
     for (const struct sh_job *job = jobs ? jobs->first : NULL; job; job = job->next) {
@@ -122,7 +163,7 @@ static void add_jobs(struct sh_candidates *list, const struct sh_jobs *jobs,
     }
 }
 
-static void add_rule_targets(struct sh_candidates *list, char *line, const char *prefix)
+static void add_makefile_rule_targets(struct sh_candidates *list, char *line, const char *prefix)
 {
     char *colon = strchr(line, ':');
     char *rest = NULL;
@@ -138,7 +179,7 @@ static void add_rule_targets(struct sh_candidates *list, char *line, const char 
     }
 }
 
-static void add_targets(struct sh_candidates *list, const char *prefix)
+static void add_makefile_targets(struct sh_candidates *list, const char *prefix)
 {
     static const char *const names[] = {"GNUmakefile", "makefile", "Makefile"};
     FILE *file = NULL;
@@ -160,7 +201,7 @@ static void add_targets(struct sh_candidates *list, const char *prefix)
 
         line[length] = '\0';
         if (!continued)
-            add_rule_targets(list, line, prefix);
+            add_makefile_rule_targets(list, line, prefix);
         continued = goes_on;
     }
     free(line);
@@ -178,7 +219,8 @@ static void add_names(struct sh_candidates *list, const char *(*name_at)(size_t)
     }
 }
 
-static enum sh_argument_kind add_operands(const struct sh_state *state, enum operand operand,
+static enum sh_argument_kind add_operand_candidates(const struct sh_state *state,
+    enum operand operand,
     const struct sh_argument *argument, struct sh_candidates *list)
 {
     const char *word = argument->word;
@@ -203,7 +245,7 @@ static enum sh_argument_kind add_operands(const struct sh_state *state, enum ope
         add_names(list, sh_alias_name, word);
         break;
     case JOBS:
-        add_jobs(list, state->jobs, word);
+        add_job_names(list, state->jobs, word);
         break;
     case SET_OPTIONS:
         for (size_t i = 0; sh_option_name(i); i++)
@@ -219,7 +261,7 @@ static enum sh_argument_kind add_operands(const struct sh_state *state, enum ope
             return SH_ARGUMENT_FILE;
         break;
     case TARGETS:
-        add_targets(list, word);
+        add_makefile_targets(list, word);
         if (list->count == 0)
             return SH_ARGUMENT_FILE;
         break;
@@ -250,7 +292,7 @@ enum sh_argument_kind sh_argument_complete(const struct sh_state *state,
     enum operand operand = rule ? rule->operand : FILES;
 
     if (find_option_rule(argument, &operand))
-        return add_operands(state, operand, argument, list);
+        return add_operand_candidates(state, operand, argument, list);
     if (*argument->word == '-' && !argument->options_ended) {
         if (rule && rule->options)
             add_listed_options(list, rule->options, argument->word);
@@ -264,5 +306,5 @@ enum sh_argument_kind sh_argument_complete(const struct sh_state *state,
         sh_candidates_add_matching(list, (const char *const[]){"+o", NULL}, argument->word);
         return SH_ARGUMENT_LISTED;
     }
-    return add_operands(state, operand, argument, list);
+    return add_operand_candidates(state, operand, argument, list);
 }

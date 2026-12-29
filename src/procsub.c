@@ -37,7 +37,7 @@ static size_t waiting_count;
 static size_t waiting_capacity;
 static sigset_t saved_mask;
 
-static bool reserved(const struct sh_redir *redirs, int fd)
+static bool is_redirection_target(const struct sh_redir *redirs, int fd)
 {
     for (; redirs; redirs = redirs->next) {
         if (redirs->fd == fd)
@@ -46,11 +46,11 @@ static bool reserved(const struct sh_redir *redirs, int fd)
     return false;
 }
 
-static int reserve_fd(int end, const struct sh_redir *redirs)
+static int duplicate_above_standard_fds(int end, const struct sh_redir *redirs)
 {
     int fd = fcntl(end, F_DUPFD, PROCSUB_FD_MIN);
 
-    while (fd >= 0 && reserved(redirs, fd)) {
+    while (fd >= 0 && is_redirection_target(redirs, fd)) {
         int next = fd + 1;
 
         close(fd);
@@ -59,7 +59,7 @@ static int reserve_fd(int end, const struct sh_redir *redirs)
     return fd;
 }
 
-static bool make_pipe(int ends[2])
+static bool open_pipe_above_standard_fds(int ends[2])
 {
     if (pipe(ends) != 0)
         return false;
@@ -117,34 +117,37 @@ static void run_list(const struct sh_state *state, const char *list,
     sigprocmask(SIG_SETMASK, before, NULL);
     if (state->interactive)
         signal(SIGTERM, SIG_DFL);
-    sh_trap_enter_child(&copy);
-    sh_redir_enter_child();
+    sh_trap_reset_in_child(&copy);
+    sh_redir_close_saved_in_child();
     sh_jobs_inherit(&jobs, state->jobs, NULL);
     copy.jobs = &jobs;
     copy.interactive = false;
     copy.exec_in_place = false;
     copy.exit_requested = false;
-    copy.echoed = true;
+    copy.already_echoed = true;
     if (!sh_eval_text(&copy, list))
         copy.last_status = 0;
-    copy.last_status = sh_trap_finish(&copy, copy.last_status);
+    copy.last_status = sh_trap_run_exit(&copy, copy.last_status);
     if (fflush(NULL) == EOF && copy.last_status == 0)
         copy.last_status = 1;
     _exit(copy.last_status);
 }
 
-static const char *fd_directory(void)
+static const char *descriptor_directory(void)
 {
     static const char *directory;
 
-    if (!directory)
-        directory = access("/dev/fd", F_OK) == 0 ? "/dev/fd" : "/proc/self/fd";
+    if (directory)
+        return directory;
+    directory = "/dev/fd";
+    if (access(directory, F_OK) != 0)
+        directory = "/proc/self/fd";
     return directory;
 }
 
 static char *descriptor_path(int fd)
 {
-    const char *directory = fd_directory();
+    const char *directory = descriptor_directory();
     size_t size = strlen(directory) + 32;
     char *path = malloc(size);
 
@@ -154,7 +157,7 @@ static char *descriptor_path(int fd)
     return path;
 }
 
-static void block_chld(void)
+static void block_child_signal(void)
 {
     sigset_t set;
 
@@ -163,12 +166,12 @@ static void block_chld(void)
     sigprocmask(SIG_BLOCK, &set, &saved_mask);
 }
 
-static void unblock_chld(void)
+static void unblock_child_signal(void)
 {
     sigprocmask(SIG_SETMASK, &saved_mask, NULL);
 }
 
-static void on_sigchld(int signal)
+static void collect_finished_children(int signal)
 {
     size_t kept = 0;
     int error = errno;
@@ -182,21 +185,21 @@ static void on_sigchld(int signal)
     errno = error;
 }
 
-static void install_handler(void)
+static void install_child_handler(void)
 {
-    struct sigaction action = {.sa_handler = on_sigchld};
+    struct sigaction action = {.sa_handler = collect_finished_children};
 
     sigemptyset(&action.sa_mask);
     action.sa_flags = SA_RESTART;
     sigaction(SIGCHLD, &action, NULL);
 }
 
-static bool remember(pid_t child)
+static bool remember_child(pid_t child)
 {
     bool ok = true;
 
-    install_handler();
-    block_chld();
+    install_child_handler();
+    block_child_signal();
     if (waiting_count == waiting_capacity) {
         size_t wanted = waiting_capacity ? waiting_capacity * 2 : 16;
         pid_t *grown;
@@ -215,15 +218,15 @@ static bool remember(pid_t child)
     }
     if (ok && waitpid(child, NULL, WNOHANG) == 0)
         waiting[waiting_count++] = child;
-    unblock_chld();
+    unblock_child_signal();
     return ok;
 }
 
-static void reap(void)
+static void reap_children(void)
 {
     size_t kept = 0;
 
-    block_chld();
+    block_child_signal();
     for (size_t i = 0; i < waiting_count; i++) {
         pid_t result = waitpid(waiting[i], NULL, WNOHANG);
 
@@ -231,7 +234,7 @@ static void reap(void)
             waiting[kept++] = waiting[i];
     }
     waiting_count = kept;
-    unblock_chld();
+    unblock_child_signal();
 }
 
 static void free_entry(struct entry *entry)
@@ -241,22 +244,22 @@ static void free_entry(struct entry *entry)
     free(entry);
 }
 
-static bool name_character(char c)
+static bool is_name_character(char c)
 {
     return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z')
         || (c >= 'A' && c <= 'Z');
 }
 
-static const char *skip_name(const char *text, const char *name)
+static const char *skip_exact_name(const char *text, const char *name)
 {
     size_t length = strlen(name);
 
-    if (strncmp(text, name, length) != 0 || name_character(text[length]))
+    if (strncmp(text, name, length) != 0 || is_name_character(text[length]))
         return NULL;
     return text + length;
 }
 
-static bool expands(const char *text, const char *name)
+static bool has_expansion_of(const char *text, const char *name)
 {
     while ((text = strchr(text, '$'))) {
         text++;
@@ -264,22 +267,22 @@ static bool expands(const char *text, const char *name)
             text++;
         if (*text == '#')
             text++;
-        if (skip_name(text, name))
+        if (skip_exact_name(text, name))
             return true;
     }
     return false;
 }
 
-static bool mentions(const char *text, const char *name)
+static bool contains_name(const char *text, const char *name)
 {
     for (const char *at = text; (at = strstr(at, name)); at++) {
-        if ((at == text || !name_character(at[-1])) && skip_name(at, name))
+        if ((at == text || !is_name_character(at[-1])) && skip_exact_name(at, name))
             return true;
     }
     return false;
 }
 
-static char *strip_quotes(const char *text)
+static char *copy_without_quotes(const char *text)
 {
     char *stripped = malloc(strlen(text) + 1);
     size_t length = 0;
@@ -294,31 +297,31 @@ static char *strip_quotes(const char *text)
     return stripped;
 }
 
-static bool may_refer(const char *text, const char *name)
+static bool may_refer_to(const char *text, const char *name)
 {
     char *stripped;
     bool result;
 
     if (strpbrk(text, "$`"))
         return true;
-    stripped = strip_quotes(text);
-    result = !stripped || mentions(stripped, name);
+    stripped = copy_without_quotes(text);
+    result = !stripped || contains_name(stripped, name);
     free(stripped);
     return result;
 }
 
-static bool refers(const char *source, const char *name);
+static bool source_refers_to(const char *source, const char *name);
 
-static bool refers_part(const char *begin, const char *end, const char *name)
+static bool part_refers_to(const char *begin, const char *end, const char *name)
 {
     char *part = strndup(begin, (size_t)(end - begin));
-    bool result = !part || refers(part, name);
+    bool result = !part || source_refers_to(part, name);
 
     free(part);
     return result;
 }
 
-static bool word_refers(const char *text, const char *name)
+static bool word_refers_to(const char *text, const char *name)
 {
     bool quoted = false;
 
@@ -335,17 +338,20 @@ static bool word_refers(const char *text, const char *name)
                 return true;
             text++;
         } else if (text[0] == '$' && text[1] == '(' && text[2] != '(') {
-            const char *end = sh_substitution_end(text);
+            const char *end = sh_substitution_text_end(text);
 
-            if (!end || refers_part(text + 2, end - 1, name))
+            if (!end || part_refers_to(text + 2, end - 1, name))
                 return true;
             text = end;
         } else if (*text == '`') {
-            return may_refer(text, name);
+            return may_refer_to(text, name);
         } else if (text[0] == '$' && (text[1] == '{' || text[1] == '(')) {
-            return expands(text, name) || strchr(text, '`')
-                || strstr(text + (text[1] == '(' ? 3 : 2), "$(");
-        } else if (*text == '$' && skip_name(text + 1, name)) {
+            const char *inside = text + 2;
+
+            if (text[1] == '(')
+                inside++;
+            return has_expansion_of(text, name) || strchr(text, '`') || strstr(inside, "$(");
+        } else if (*text == '$' && skip_exact_name(text + 1, name)) {
             return true;
         } else {
             if (*text == '"')
@@ -356,7 +362,7 @@ static bool word_refers(const char *text, const char *name)
     return false;
 }
 
-static bool exports(const char *text, const char *name)
+static bool argument_exports(const char *text, const char *name)
 {
     size_t length = strcspn(text, "=$`");
     char *stripped;
@@ -364,8 +370,8 @@ static bool exports(const char *text, const char *name)
 
     if (text[length] == '$' || text[length] == '`')
         return true;
-    stripped = strip_quotes(text);
-    result = !stripped || mentions(stripped, name);
+    stripped = copy_without_quotes(text);
+    result = !stripped || contains_name(stripped, name);
     free(stripped);
     return result;
 }
@@ -374,21 +380,21 @@ static bool is_assignment(const char *text)
 {
     const char *equals = text;
 
-    while (name_character(*equals))
+    while (is_name_character(*equals))
         equals++;
     return equals > text && *equals == '=';
 }
 
-static bool is_dynamic(const char *text)
+static bool has_expansion(const char *text)
 {
     const char *bracket = strchr(text, '[');
 
     return strpbrk(text, "$`*?") || (bracket && strchr(bracket, ']'));
 }
 
-static bool is_export(const char *text)
+static bool is_export_command(const char *text)
 {
-    char *stripped = strip_quotes(text);
+    char *stripped = copy_without_quotes(text);
     bool result = !stripped || strcmp(stripped, "export") == 0;
 
     free(stripped);
@@ -412,7 +418,7 @@ static bool is_io_number(const struct sh_tokens *tokens, size_t i)
         && *token->text && !token->text[strspn(token->text, "0123456789")];
 }
 
-static bool refers(const char *source, const char *name)
+static bool source_refers_to(const char *source, const char *name)
 {
     struct sh_tokens tokens;
     struct sh_position place = SH_POSITION_START;
@@ -420,38 +426,38 @@ static bool refers(const char *source, const char *name)
     bool result = false;
 
     if (sh_lex(source, &tokens, NULL) != SH_PARSE_OK)
-        return may_refer(source, name);
+        return may_refer_to(source, name);
     for (size_t i = 0; i < tokens.count && !result; i++) {
         const struct sh_token *token = &tokens.items[i];
 
         if (token->kind == SH_HEREDOC || token->kind == SH_HEREDOC_STRIP) {
-            result = may_refer(source, name);
+            result = may_refer_to(source, name);
         } else if (token->kind == SH_WORD) {
             size_t length = strlen(token->text);
             bool number = is_io_number(&tokens, i);
-            enum sh_role role = sh_position_role(&place, token->text, length);
+            enum sh_role role = sh_position_word_role(&place, token->text, length);
 
-            sh_position_word(&place, token->text, length, number);
-            result = word_refers(token->text, name)
-                || (exporting && exports(token->text, name));
+            sh_position_pass_word(&place, token->text, length, number);
+            result = word_refers_to(token->text, name)
+                || (exporting && argument_exports(token->text, name));
             if (role == SH_ROLE_RESERVED)
                 exporting = false;
             if (role != SH_ROLE_NAME || number || is_assignment(token->text))
                 continue;
-            exporting = is_export(token->text);
-            result = result || is_dynamic(token->text) || sh_alias_find(token->text)
+            exporting = is_export_command(token->text);
+            result = result || has_expansion(token->text) || sh_alias_find(token->text)
                 || sh_function_find(token->text);
         } else if (!is_redirection(token->kind)) {
             exporting = false;
         }
         if (token->kind != SH_WORD)
-            sh_position_operator(&place, token->kind);
+            sh_position_pass_operator(&place, token->kind);
     }
     sh_tokens_free(&tokens);
     return result;
 }
 
-static char *join_lines(const char *source)
+static char *copy_without_continuations(const char *source)
 {
     char *joined = malloc(strlen(source) + 1);
     size_t length = 0;
@@ -470,25 +476,25 @@ static char *join_lines(const char *source)
     return joined;
 }
 
-static bool source_refers(const char *source, const char *name)
+static bool any_form_refers_to(const char *source, const char *name)
 {
     char *joined;
-    bool result = refers(source, name);
+    bool result = source_refers_to(source, name);
 
     if (result || !strstr(source, "\\\n"))
         return result;
-    joined = join_lines(source);
-    result = !joined || refers(joined, name);
+    joined = copy_without_continuations(source);
+    result = !joined || source_refers_to(joined, name);
     free(joined);
     return result;
 }
 
-static bool reachable(const struct sh_state *state, const char *source,
+static bool is_path_needed(const struct sh_state *state, const char *source,
     const char *path)
 {
     for (const struct sh_var *var = state->vars; var; var = var->next) {
         if (var->value && strstr(var->value, path)
-            && (var->exported || source_refers(source, var->name)))
+            && (var->exported || any_form_refers_to(source, var->name)))
             return true;
     }
     for (size_t i = 0; i < state->params.count; i++) {
@@ -499,14 +505,14 @@ static bool reachable(const struct sh_state *state, const char *source,
     return false;
 }
 
-void sh_procsub_keep(const struct sh_state *state, const char *source)
+void sh_procsub_close_unused(const struct sh_state *state, const char *source)
 {
     struct entry **link = &entries;
 
     while (*link) {
         struct entry *entry = *link;
 
-        if (reachable(state, source, entry->path)) {
+        if (is_path_needed(state, source, entry->path)) {
             link = &entry->next;
             continue;
         }
@@ -515,7 +521,7 @@ void sh_procsub_keep(const struct sh_state *state, const char *source)
     }
 }
 
-bool sh_procsub_owns(int fd)
+bool sh_procsub_owns_fd(int fd)
 {
     for (const struct entry *entry = entries; entry; entry = entry->next) {
         if (entry->fd == fd)
@@ -524,29 +530,29 @@ bool sh_procsub_owns(int fd)
     return false;
 }
 
-static void set_fd(struct entry *entry, int fd)
+static void set_entry_fd(struct entry *entry, int fd)
 {
     entry->fd = fd;
     fcntl(fd, F_SETFD, fd == entry->home ? 0 : FD_CLOEXEC);
 }
 
-bool sh_procsub_yield(const struct sh_redir *redirs, int fd, int *moved)
+bool sh_procsub_move_fd_away(const struct sh_redir *redirs, int fd, int *moved)
 {
     *moved = -1;
     for (struct entry *entry = entries; entry; entry = entry->next) {
         if (entry->fd != fd)
             continue;
-        *moved = reserve_fd(fd, redirs);
+        *moved = duplicate_above_standard_fds(fd, redirs);
         if (*moved < 0)
             return false;
         close(fd);
-        set_fd(entry, *moved);
+        set_entry_fd(entry, *moved);
         return true;
     }
     return true;
 }
 
-void sh_procsub_return(int moved, int fd)
+void sh_procsub_move_fd_back(int moved, int fd)
 {
     for (struct entry *entry = entries; entry; entry = entry->next) {
         int result;
@@ -558,7 +564,7 @@ void sh_procsub_return(int moved, int fd)
         } while (result < 0 && errno == EINTR);
         if (result >= 0) {
             close(moved);
-            set_fd(entry, fd);
+            set_entry_fd(entry, fd);
         }
         return;
     }
@@ -577,7 +583,7 @@ static void close_scope(struct sh_procsub_scope *scope)
         }
         *link = entry->next;
         if (entry->child > 0 && waitpid(entry->child, NULL, WNOHANG) == 0)
-            remember(entry->child);
+            remember_child(entry->child);
         free_entry(entry);
     }
 }
@@ -585,7 +591,7 @@ static void close_scope(struct sh_procsub_scope *scope)
 void sh_procsub_scope_begin(struct sh_procsub_scope *scope,
     const struct sh_redir *redirs)
 {
-    reap();
+    reap_children();
     scope->redirs = redirs;
     scope->outer = current;
     current = scope;
@@ -598,22 +604,38 @@ void sh_procsub_scope_end(struct sh_procsub_scope *scope)
         current = scope->outer;
 }
 
-char *sh_procsub_create(const struct sh_state *state, const char *list,
-    bool output)
+static void remember_if_running(pid_t child)
 {
-    const struct sh_redir *redirs = current ? current->redirs : NULL;
-    struct entry *entry;
-    int ends[2];
-    pid_t child;
-    int keep;
-    char *path;
-    sigset_t before;
+    if (waitpid(child, NULL, WNOHANG) == 0)
+        remember_child(child);
+}
 
-    if (fflush(NULL) == EOF)
-        return NULL;
-    if (!make_pipe(ends))
-        return NULL;
-    child = sh_fork(state->interactive || !sh_trap_is_set(SIGINT), &before);
+static bool add_entry(const char *path, int fd, pid_t child, bool output)
+{
+    struct entry *entry = calloc(1, sizeof *entry);
+
+    if (!entry)
+        return false;
+    entry->path = strdup(path);
+    if (!entry->path) {
+        free(entry);
+        return false;
+    }
+    entry->fd = fd;
+    entry->home = fd;
+    entry->child = child;
+    entry->output = output;
+    entry->scope = current;
+    entry->next = entries;
+    entries = entry;
+    return true;
+}
+
+static pid_t start_list(const struct sh_state *state, const char *list, int ends[2], bool output)
+{
+    sigset_t before;
+    pid_t child = sh_fork_holding_sigint(state->interactive || !sh_trap_is_set(SIGINT), &before);
+
     if (child == 0) {
         run_list(state, list, ends, output, &before);
         _exit(127);
@@ -624,50 +646,42 @@ char *sh_procsub_create(const struct sh_state *state, const char *list,
         close(ends[0]);
         close(ends[1]);
         errno = error;
-        return NULL;
     }
-    if (output) {
-        close(ends[0]);
-        keep = ends[1];
-    } else {
-        close(ends[1]);
-        keep = ends[0];
-    }
-    {
-        int original = keep;
+    return child;
+}
 
-        keep = reserve_fd(original, redirs);
-        close(original);
-    }
-    if (keep < 0) {
-        if (waitpid(child, NULL, WNOHANG) == 0)
-            remember(child);
+char *sh_procsub_create(const struct sh_state *state, const char *list,
+    bool output)
+{
+    const struct sh_redir *redirs = current ? current->redirs : NULL;
+    int ends[2];
+    pid_t child;
+    int fd;
+    char *path;
+
+    if (fflush(NULL) == EOF || !open_pipe_above_standard_fds(ends))
+        return NULL;
+    child = start_list(state, list, ends, output);
+    if (child < 0)
+        return NULL;
+    close(ends[!output]);
+    fd = duplicate_above_standard_fds(ends[output], redirs);
+    close(ends[output]);
+    if (fd < 0) {
+        remember_if_running(child);
         return NULL;
     }
-    path = descriptor_path(keep);
-    entry = calloc(1, sizeof *entry);
-    if (path && entry)
-        entry->path = strdup(path);
-    if (!path || !entry || !entry->path) {
+    path = descriptor_path(fd);
+    if (!path || !add_entry(path, fd, child, output)) {
         free(path);
-        free(entry ? entry->path : NULL);
-        free(entry);
-        close(keep);
-        if (waitpid(child, NULL, WNOHANG) == 0)
-            remember(child);
+        close(fd);
+        remember_if_running(child);
         return NULL;
     }
-    entry->fd = keep;
-    entry->home = keep;
-    entry->child = child;
-    entry->output = output;
-    entry->scope = current;
-    entry->next = entries;
-    entries = entry;
     return path;
 }
 
-bool sh_procsub_descriptor(const char *path, int *fd, bool *output)
+bool sh_procsub_find_fd(const char *path, int *fd, bool *output)
 {
     for (struct entry *entry = entries; entry; entry = entry->next) {
         if (strcmp(entry->path, path) == 0) {

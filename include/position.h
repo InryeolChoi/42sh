@@ -18,15 +18,15 @@ struct sh_position {
 
 #define SH_POSITION_START {.first = true, .command = true}
 
-bool sh_reserved_word(const char *word);
+bool sh_is_reserved_word(const char *word);
 
-enum sh_role sh_position_role(const struct sh_position *position,
+enum sh_role sh_position_word_role(const struct sh_position *position,
     const char *word, size_t length);
 
-void sh_position_word(struct sh_position *position, const char *word,
+void sh_position_pass_word(struct sh_position *position, const char *word,
     size_t length, bool number);
 
-void sh_position_operator(struct sh_position *position, enum sh_token_kind kind);
+void sh_position_pass_operator(struct sh_position *position, enum sh_token_kind kind);
 
 bool sh_position_in_pattern(const struct sh_position *position);
 

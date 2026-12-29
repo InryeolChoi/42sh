@@ -5,7 +5,7 @@
 
 #include <inttypes.h>
 
-bool sh_arithmetic(const struct sh_state *state, struct sh_state *assignable,
-                   const char *expression, intmax_t *result, const char **error);
+bool sh_evaluate_arithmetic(const struct sh_state *state, struct sh_state *assignable,
+                            const char *expression, intmax_t *result, const char **error);
 
 #endif

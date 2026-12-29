@@ -14,7 +14,7 @@ void sh_pathnames_destroy(struct sh_pathnames *found)
     *found = (struct sh_pathnames){0};
 }
 
-static bool add(struct sh_pathnames *found, char *path)
+static bool add_pathname(struct sh_pathnames *found, char *path)
 {
     if (path && found->count == found->capacity) {
         size_t capacity = found->capacity ? found->capacity * 2 : 16;
@@ -32,7 +32,7 @@ static bool add(struct sh_pathnames *found, char *path)
     return path != NULL;
 }
 
-static char *join(const char *first, const char *second, size_t length)
+static char *join_strings(const char *first, const char *second, size_t length)
 {
     size_t used = strlen(first);
     char *text = malloc(used + length + 1);
@@ -63,7 +63,9 @@ static size_t bracket_expression_length(const char *text)
                 continue;
             }
         }
-        text += *text == '\\' && text[1] ? 2 : 1;
+        if (*text == '\\' && text[1])
+            text++;
+        text++;
     }
     return 0;
 }
@@ -76,9 +78,10 @@ void sh_escape_unclosed_brackets(const char *pattern, char *escaped_pattern)
         if (*pattern == '\\' && pattern[1]) {
             *escaped_pattern++ = *pattern++;
         } else if (*pattern == '[') {
-            size_t length = last_closing_bracket && pattern < last_closing_bracket
-                ? bracket_expression_length(pattern) : 0;
+            size_t length = 0;
 
+            if (last_closing_bracket && pattern < last_closing_bracket)
+                length = bracket_expression_length(pattern);
             if (length > 0) {
                 memcpy(escaped_pattern, pattern, length);
                 escaped_pattern += length;
@@ -115,7 +118,8 @@ static void remove_backslashes(char *text)
     *end = '\0';
 }
 
-static bool read_names(const char *directory, const char *pattern, struct sh_pathnames *names)
+static bool read_matching_names(const char *directory, const char *pattern,
+    struct sh_pathnames *names)
 {
     DIR *stream = opendir(*directory ? directory : ".");
     const struct dirent *entry;
@@ -128,20 +132,20 @@ static bool read_names(const char *directory, const char *pattern, struct sh_pat
 
         if (strcmp(name, ".") != 0 && strcmp(name, "..") != 0
             && fnmatch(pattern, name, FNM_PERIOD) == 0)
-            ok = add(names, strdup(name));
+            ok = add_pathname(names, strdup(name));
     }
     closedir(stream);
     return ok;
 }
 
-static bool walk(const char *path, const char *pattern, struct sh_pathnames *found)
+static bool find_matches_below(const char *path, const char *pattern, struct sh_pathnames *found)
 {
     size_t slashes = strspn(pattern, "/");
     size_t length = strcspn(pattern + slashes, "/");
     const char *rest = pattern + slashes + length;
     struct sh_pathnames names = {0};
-    char *directory = join(path, pattern, slashes);
-    char *unescaped_part = join("", pattern + slashes, length);
+    char *directory = join_strings(path, pattern, slashes);
+    char *unescaped_part = join_strings("", pattern + slashes, length);
     char *part = malloc(2 * length + 1);
     bool ok = directory && unescaped_part && part;
 
@@ -151,18 +155,18 @@ static bool walk(const char *path, const char *pattern, struct sh_pathnames *fou
         struct stat status;
 
         if (lstat(directory, &status) == 0)
-            ok = add(found, strdup(directory));
+            ok = add_pathname(found, strdup(directory));
     } else if (ok && is_pattern(part)) {
-        ok = read_names(directory, part, &names);
+        ok = read_matching_names(directory, part, &names);
     } else if (ok) {
         remove_backslashes(part);
-        ok = add(&names, part);
+        ok = add_pathname(&names, part);
         part = NULL;
     }
     for (size_t i = 0; ok && i < names.count; i++) {
-        char *next = join(directory, names.items[i], strlen(names.items[i]));
+        char *next = join_strings(directory, names.items[i], strlen(names.items[i]));
 
-        ok = next && walk(next, rest, found);
+        ok = next && find_matches_below(next, rest, found);
         free(next);
     }
     sh_pathnames_destroy(&names);
@@ -172,7 +176,7 @@ static bool walk(const char *path, const char *pattern, struct sh_pathnames *fou
     return ok;
 }
 
-static int compare(const void *a, const void *b)
+static int compare_pathnames(const void *a, const void *b)
 {
     return strcmp(*(char *const *)a, *(char *const *)b);
 }
@@ -182,8 +186,8 @@ bool sh_pathnames_find(const char *pattern, struct sh_pathnames *found)
     bool ok;
 
     *found = (struct sh_pathnames){0};
-    ok = walk("", pattern, found);
+    ok = find_matches_below("", pattern, found);
     if (found->count > 1)
-        qsort(found->items, found->count, sizeof *found->items, compare);
+        qsort(found->items, found->count, sizeof *found->items, compare_pathnames);
     return ok;
 }

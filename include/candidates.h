@@ -27,7 +27,7 @@ void sh_candidates_add_matching(struct sh_candidates *list, const char *const *w
 
 void sh_candidates_sort(struct sh_candidates *list);
 
-size_t sh_candidates_common(const struct sh_candidates *list);
+size_t sh_candidates_common_length(const struct sh_candidates *list);
 
 void sh_candidates_free(struct sh_candidates *list);
 

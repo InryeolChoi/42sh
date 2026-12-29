@@ -63,7 +63,7 @@ void sh_candidates_add(struct sh_candidates *list, const char *word, const char 
     list->words[list->count++] = copy.data;
 }
 
-static int by_name(const void *a, const void *b)
+static int compare_candidates(const void *a, const void *b)
 {
     return strcmp(*(char *const *)a, *(char *const *)b);
 }
@@ -74,7 +74,7 @@ void sh_candidates_sort(struct sh_candidates *list)
 
     if (list->count == 0)
         return;
-    qsort(list->words, list->count, sizeof *list->words, by_name);
+    qsort(list->words, list->count, sizeof *list->words, compare_candidates);
     for (size_t i = 1; i < list->count; i++) {
         if (strcmp(list->words[kept], list->words[i]) == 0)
             free(list->words[i]);
@@ -84,7 +84,7 @@ void sh_candidates_sort(struct sh_candidates *list)
     list->count = kept + 1;
 }
 
-size_t sh_candidates_common(const struct sh_candidates *list)
+size_t sh_candidates_common_length(const struct sh_candidates *list)
 {
     const char *first = list->words[0];
     size_t length = strlen(first);

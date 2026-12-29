@@ -76,11 +76,11 @@ void sh_jobs_destroy(struct sh_jobs *jobs);
 
 bool sh_jobs_set_control(struct sh_jobs *jobs, bool on);
 
-bool sh_jobs_have_news(const struct sh_jobs *jobs);
+bool sh_jobs_have_changes(const struct sh_jobs *jobs);
 
-void sh_jobs_release(struct sh_jobs *jobs);
+void sh_jobs_give_back_terminal(struct sh_jobs *jobs);
 
-void sh_jobs_retake(struct sh_jobs *jobs);
+void sh_jobs_take_back_terminal(struct sh_jobs *jobs);
 
 struct sh_job *sh_job_new(struct sh_jobs *jobs, const char *command,
     size_t capacity);
@@ -89,10 +89,10 @@ void sh_job_remember_status(struct sh_job *job);
 
 bool sh_job_add(struct sh_job *job, pid_t pid);
 
-void sh_jobs_child(struct sh_jobs *jobs, const struct sh_job *job,
+void sh_jobs_set_up_child(struct sh_jobs *jobs, const struct sh_job *job,
     bool foreground);
 
-pid_t sh_fork(bool pass, sigset_t *before);
+pid_t sh_fork_holding_sigint(bool pass, sigset_t *before);
 
 pid_t sh_jobs_fork(struct sh_jobs *jobs, const struct sh_job *job, bool foreground);
 
@@ -104,17 +104,17 @@ int sh_job_background(struct sh_jobs *jobs, struct sh_job *job, bool resume);
 
 int sh_job_signal(const struct sh_job *job, int signal);
 
-bool sh_jobs_record(struct sh_jobs *jobs, pid_t pid, int status);
+bool sh_jobs_record_status(struct sh_jobs *jobs, pid_t pid, int status);
 
 void sh_jobs_reap(struct sh_jobs *jobs);
 
 void sh_jobs_notify(struct sh_jobs *jobs, FILE *output);
 
-void sh_jobs_print(struct sh_jobs *jobs, struct sh_job *job,
+void sh_jobs_print(struct sh_jobs *jobs, const struct sh_job *job,
     enum sh_job_format format, FILE *output);
 
 void sh_jobs_inherit(struct sh_jobs *jobs, struct sh_jobs *shell, struct sh_job *discard);
-struct sh_jobs *sh_jobs_visible(struct sh_jobs *jobs, struct sh_jobs *view);
+struct sh_jobs *sh_jobs_to_show(struct sh_jobs *jobs, struct sh_jobs *view);
 
 enum sh_job_lookup sh_jobs_find(const struct sh_jobs *jobs, const char *spec,
     struct sh_job **job);

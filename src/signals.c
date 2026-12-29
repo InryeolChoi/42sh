@@ -38,8 +38,11 @@ int sh_signal_number(const char *text)
     char *end;
     long number = strtol(text, &end, 10);
 
-    if (*text >= '0' && *text <= '9')
-        return !*end && number < SH_SIGNAL_LIMIT && sh_signal_name((int)number) ? (int)number : -1;
+    if (*text >= '0' && *text <= '9') {
+        if (*end || number >= SH_SIGNAL_LIMIT || !sh_signal_name((int)number))
+            return -1;
+        return (int)number;
+    }
     if (strncasecmp(text, "SIG", 3) == 0)
         text += 3;
     for (size_t i = 0; i < sizeof signals / sizeof *signals; i++) {

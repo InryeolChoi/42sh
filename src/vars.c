@@ -11,7 +11,7 @@ static bool name_start(unsigned char c)
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
 }
 
-bool sh_name_valid(const char *name)
+bool sh_is_valid_name(const char *name)
 {
     size_t i;
 
@@ -33,6 +33,15 @@ const struct sh_var *sh_var_find(const struct sh_state *state, const char *name)
             return var;
     }
     return NULL;
+}
+
+const char *sh_var_value(const struct sh_state *state, const char *name, const char *fallback)
+{
+    const struct sh_var *variable = sh_var_find(state, name);
+
+    if (variable && variable->has_value)
+        return variable->value;
+    return fallback;
 }
 
 static struct sh_var **var_link(struct sh_state *state, const char *name)
@@ -74,7 +83,7 @@ bool sh_var_set(struct sh_state *state, const char *name, const char *value, boo
     struct sh_var **link;
     char *copy;
 
-    if (!sh_name_valid(name))
+    if (!sh_is_valid_name(name))
         return false;
     exported = exported || sh_option_on(state, SH_ALLEXPORT);
     copy = strdup(value);
@@ -86,7 +95,7 @@ bool sh_var_set(struct sh_state *state, const char *name, const char *value, boo
         return false;
     }
     if (strcmp(name, "OPTIND") == 0)
-        state->option_offset = 0;
+        state->getopts_offset = 0;
     if (*link) {
         free((*link)->value);
         (*link)->value = copy;
@@ -100,11 +109,11 @@ bool sh_var_set(struct sh_state *state, const char *name, const char *value, boo
     return false;
 }
 
-static struct sh_var *declare(struct sh_state *state, const char *name)
+static struct sh_var *find_or_create_variable(struct sh_state *state, const char *name)
 {
     struct sh_var **link;
 
-    if (!sh_name_valid(name))
+    if (!sh_is_valid_name(name))
         return NULL;
     link = var_link(state, name);
     if (!*link) {
@@ -117,23 +126,23 @@ static struct sh_var *declare(struct sh_state *state, const char *name)
 
 bool sh_var_export(struct sh_state *state, const char *name)
 {
-    struct sh_var *var = declare(state, name);
+    struct sh_var *var = find_or_create_variable(state, name);
 
     if (var)
         var->exported = true;
     return var != NULL;
 }
 
-bool sh_var_lock(struct sh_state *state, const char *name)
+bool sh_var_set_readonly(struct sh_state *state, const char *name)
 {
-    struct sh_var *var = declare(state, name);
+    struct sh_var *var = find_or_create_variable(state, name);
 
     if (var)
         var->readonly = true;
     return var != NULL;
 }
 
-bool sh_var_writable(const struct sh_state *state, const char *name)
+bool sh_var_is_writable(const struct sh_state *state, const char *name)
 {
     const struct sh_var *var = sh_var_find(state, name);
 
@@ -180,7 +189,7 @@ bool sh_state_init(struct sh_state *state, char *const envp[])
         name = strndup(envp[i], (size_t)(equals - envp[i]));
         if (!name)
             goto failure;
-        ok = !sh_name_valid(name) || sh_var_set(state, name, equals + 1, true);
+        ok = !sh_is_valid_name(name) || sh_var_set(state, name, equals + 1, true);
         free(name);
         if (!ok)
             goto failure;

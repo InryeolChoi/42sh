@@ -38,7 +38,7 @@ bool sh_editor_take_interrupt(void)
 
 static char *replacement;
 
-static int edit_line(int count, int key)
+static int edit_line_in_external_editor(int count, int key)
 {
     static const char fc[] = "\\fc -e \"${VISUAL:-${EDITOR:-vi}}\"";
     char number[sizeof fc + 24];
@@ -52,7 +52,9 @@ static int edit_line(int count, int key)
         sh_history_add(rl_line_buffer);
         replacement = strdup(fc);
     }
-    return replacement ? rl_newline(1, key) : rl_ding();
+    if (!replacement)
+        return rl_ding();
+    return rl_newline(1, key);
 }
 
 void sh_editor_init(void)
@@ -60,9 +62,10 @@ void sh_editor_init(void)
     rl_readline_name = "42sh";
     rl_outstream = stderr;
     rl_initialize();
-    rl_add_defun("edit-and-execute-command", edit_line, -1);
-    rl_bind_key_if_unbound_in_map('v', edit_line, vi_movement_keymap);
-    rl_bind_keyseq_if_unbound_in_map("\\C-x\\C-e", edit_line, emacs_standard_keymap);
+    rl_add_defun("edit-and-execute-command", edit_line_in_external_editor, -1);
+    rl_bind_key_if_unbound_in_map('v', edit_line_in_external_editor, vi_movement_keymap);
+    rl_bind_keyseq_if_unbound_in_map("\\C-x\\C-e", edit_line_in_external_editor,
+        emacs_standard_keymap);
 }
 
 bool sh_editor_is_vi(void)
@@ -76,7 +79,7 @@ void sh_editor_set_vi(bool vi)
         rl_variable_bind("editing-mode", vi ? "vi" : "emacs");
 }
 
-static void receive(char *line)
+static void receive_finished_line(char *line)
 {
     if (replacement) {
         free(line);
@@ -99,7 +102,7 @@ void sh_editor_discard(void)
     next_line = NULL;
 }
 
-static ssize_t copy_line(char **line, size_t *capacity, const char *text)
+static ssize_t copy_line_to_buffer(char **line, size_t *capacity, const char *text)
 {
     size_t length = strlen(text);
     char *memory;
@@ -121,7 +124,7 @@ static ssize_t copy_line(char **line, size_t *capacity, const char *text)
     return (ssize_t)length;
 }
 
-static ssize_t take_pasted(char **line, size_t *capacity)
+static ssize_t take_pasted_line(char **line, size_t *capacity)
 {
     char *text = next_line;
     char *end = strchr(text, '\n');
@@ -130,13 +133,13 @@ static ssize_t take_pasted(char **line, size_t *capacity)
     next_line = end ? end + 1 : NULL;
     if (end)
         *end = '\0';
-    result = copy_line(line, capacity, text);
+    result = copy_line_to_buffer(line, capacity, text);
     if (!next_line || result < 0)
         sh_editor_discard();
     return result;
 }
 
-static void note_child(int signum)
+static void note_child_change(int signum)
 {
     (void)signum;
     child_changed = 1;
@@ -149,7 +152,7 @@ struct child_watch {
 
 static void watch_children(struct child_watch *saved)
 {
-    struct sigaction action = {.sa_handler = note_child, .sa_flags = SA_RESTART};
+    struct sigaction action = {.sa_handler = note_child_change, .sa_flags = SA_RESTART};
     sigset_t blocked;
 
     sigemptyset(&blocked);
@@ -167,7 +170,7 @@ static void unwatch_children(const struct child_watch *saved)
     sigprocmask(SIG_SETMASK, &saved->mask, NULL);
 }
 
-static void notify_owner(const struct child_watch *saved)
+static void call_previous_child_handler(const struct child_watch *saved)
 {
     if (!(saved->action.sa_flags & SA_SIGINFO)
         && saved->action.sa_handler != SIG_DFL
@@ -189,7 +192,7 @@ static int wait_for_input(const struct child_watch *saved)
 
 static const struct child_watch *watch;
 
-static bool admit_interrupt(void)
+static bool check_pending_interrupt(void)
 {
     sigset_t set;
 
@@ -207,12 +210,12 @@ static int read_key(FILE *stream)
     bool empty = false;
 
     (void)stream;
-    while (!admit_interrupt()) {
+    while (!check_pending_interrupt()) {
         unsigned char key;
         ssize_t length = read(STDIN_FILENO, &key, 1);
 
         if (length == 1)
-            return admit_interrupt() ? EOF : key;
+            return check_pending_interrupt() ? EOF : key;
         if ((length < 0 && errno != EINTR && errno != EAGAIN)
             || (length == 0 && empty)) {
             terminal_is_gone = true;
@@ -235,7 +238,7 @@ static void prepare_terminal(int meta)
     }
 }
 
-static char *mark_sequences(const char *prompt)
+static char *mark_invisible_sequences(const char *prompt)
 {
     char *marked = malloc(strlen(prompt) * 3 + 1);
     char *end = marked;
@@ -263,7 +266,7 @@ static char *mark_sequences(const char *prompt)
     return marked;
 }
 
-static ssize_t read_plain(char **line, size_t *capacity, const char *prompt)
+static ssize_t read_line_without_editor(char **line, size_t *capacity, const char *prompt)
 {
     ssize_t length;
 
@@ -276,6 +279,34 @@ static ssize_t read_plain(char **line, size_t *capacity, const char *prompt)
     return length;
 }
 
+static void show_finished_jobs(struct sh_jobs *jobs)
+{
+    if (!jobs)
+        return;
+    sh_jobs_reap(jobs);
+    if (jobs->notify_now && sh_jobs_have_changes(jobs)) {
+        rl_clear_visible_line();
+        sh_jobs_notify(jobs, stderr);
+        rl_on_new_line();
+        rl_redisplay();
+    }
+}
+
+static void read_keys_until_line_is_ready(const struct child_watch *saved, struct sh_jobs *jobs)
+{
+    while (!interrupted && !ready && !terminal_is_gone) {
+        if (child_changed) {
+            child_changed = 0;
+            call_previous_child_handler(saved);
+            show_finished_jobs(jobs);
+        }
+        if (wait_for_input(saved) > 0)
+            rl_callback_read_char();
+        else if (errno != EINTR)
+            break;
+    }
+}
+
 ssize_t sh_editor_getline(char **line, size_t *capacity,
                           enum sh_editor_purpose purpose, const char *prompt,
                           struct sh_jobs *jobs)
@@ -286,10 +317,10 @@ ssize_t sh_editor_getline(char **line, size_t *capacity,
     ssize_t result = -1;
 
     if (next_line && !interrupted)
-        return take_pasted(line, capacity);
+        return take_pasted_line(line, capacity);
     sh_editor_discard();
     if (!isatty(STDIN_FILENO))
-        return read_plain(line, capacity, prompt);
+        return read_line_without_editor(line, capacity, prompt);
 
     ready = false;
     terminal_is_gone = false;
@@ -301,29 +332,12 @@ ssize_t sh_editor_getline(char **line, size_t *capacity,
     rl_outstream = stderr;
     rl_getc_function = read_key;
     rl_prep_term_function = prepare_terminal;
-    marked = mark_sequences(prompt);
-    rl_callback_handler_install(marked ? marked : prompt, receive);
+    marked = mark_invisible_sequences(prompt);
+    rl_callback_handler_install(marked ? marked : prompt, receive_finished_line);
     free(marked);
     watch_children(&saved);
     watch = &saved;
-    while (!interrupted && !ready && !terminal_is_gone) {
-        if (child_changed) {
-            child_changed = 0;
-            notify_owner(&saved);
-            if (jobs)
-                sh_jobs_reap(jobs);
-            if (jobs && jobs->notify_now && sh_jobs_have_news(jobs)) {
-                rl_clear_visible_line();
-                sh_jobs_notify(jobs, stderr);
-                rl_on_new_line();
-                rl_redisplay();
-            }
-        }
-        if (wait_for_input(&saved) > 0)
-            rl_callback_read_char();
-        else if (errno != EINTR)
-            break;
-    }
+    read_keys_until_line_is_ready(&saved, jobs);
     if (!ready || interrupted) {
         rl_free_line_state();
         rl_callback_sigcleanup();
@@ -337,7 +351,7 @@ ssize_t sh_editor_getline(char **line, size_t *capacity,
     } else if (ready_line) {
         pasted = ready_line;
         next_line = pasted;
-        result = take_pasted(line, capacity);
+        result = take_pasted_line(line, capacity);
     }
     return result;
 }

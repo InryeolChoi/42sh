@@ -11,5 +11,6 @@ bool sh_print_quoted(const char *value);
 
 int sh_run_builtin(struct sh_state *state, char *const argv[]);
 bool sh_init_pwd(struct sh_state *state);
+size_t sh_first_operand(char *const argv[]);
 
 #endif

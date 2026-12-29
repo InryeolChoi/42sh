@@ -24,7 +24,7 @@ static bool read_integer(const char *text, intmax_t *value)
     return *end == '\0';
 }
 
-static int unary_file(char op, const char *operand)
+static int test_file(char op, const char *operand)
 {
     struct stat info;
 
@@ -53,7 +53,7 @@ static int unary_file(char op, const char *operand)
     }
 }
 
-static int unary(const char *op, const char *operand)
+static int test_one_operand(const char *op, const char *operand)
 {
     intmax_t fd;
 
@@ -68,10 +68,10 @@ static int unary(const char *op, const char *operand)
             return 2;
         return fd < 0 || fd > INT_MAX || !isatty((int)fd);
     }
-    return unary_file(op[1], operand);
+    return test_file(op[1], operand);
 }
 
-static int binary(const char *left, const char *op, const char *right)
+static int test_two_operands(const char *left, const char *op, const char *right)
 {
     intmax_t a;
     intmax_t b;
@@ -97,7 +97,7 @@ static int binary(const char *left, const char *op, const char *right)
     return 2;
 }
 
-static bool binary_operator(const char *op)
+static bool is_binary_operator(const char *op)
 {
     static const char *const operators[] = {
         "=", "!=", "-eq", "-ne", "-gt", "-ge", "-lt", "-le",
@@ -110,13 +110,13 @@ static bool binary_operator(const char *op)
     return false;
 }
 
-static int evaluate(char *const operands[], size_t count)
+static int evaluate_test(char *const operands[], size_t count)
 {
     bool negate = false;
     int status;
 
     while (count > 1 && strcmp(operands[0], "!") == 0
-        && !(count == 3 && binary_operator(operands[1]))) {
+        && !(count == 3 && is_binary_operator(operands[1]))) {
         operands++;
         count--;
         negate = !negate;
@@ -126,12 +126,14 @@ static int evaluate(char *const operands[], size_t count)
     else if (count == 1)
         status = operands[0][0] == '\0';
     else if (count == 2)
-        status = unary(operands[0], operands[1]);
+        status = test_one_operand(operands[0], operands[1]);
     else if (count == 3)
-        status = binary(operands[0], operands[1], operands[2]);
+        status = test_two_operands(operands[0], operands[1], operands[2]);
     else
         status = 2;
-    return negate && status < 2 ? !status : status;
+    if (negate && status < 2)
+        return !status;
+    return status;
 }
 
 int sh_test_builtin(char *const argv[])
@@ -141,7 +143,7 @@ int sh_test_builtin(char *const argv[])
 
     while (argv[count + 1])
         count++;
-    status = evaluate(argv + 1, count);
+    status = evaluate_test(argv + 1, count);
     if (status == 2)
         fputs("42sh: test: invalid expression\n", stderr);
     return status;

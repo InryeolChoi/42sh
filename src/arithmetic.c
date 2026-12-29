@@ -26,59 +26,59 @@ struct parser {
     unsigned depth;
 };
 
-static bool parse_expression(struct parser *p, bool evaluate,
+static bool parse_expression(struct parser *parser, bool evaluate,
     struct value *out);
-static bool parse_assignment(struct parser *p, bool evaluate,
+static bool parse_assignment(struct parser *parser, bool evaluate,
     struct value *out);
 
-static void skip_space(struct parser *p)
+static void skip_space(struct parser *parser)
 {
-    while (isspace((unsigned char)*p->input))
-        p->input++;
+    while (isspace((unsigned char)*parser->input))
+        parser->input++;
 }
 
-static bool letter(unsigned char c)
+static bool is_letter(unsigned char c)
 {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
 }
 
-static bool digit(unsigned char c)
+static bool is_digit(unsigned char c)
 {
     return c >= '0' && c <= '9';
 }
 
 static bool name_start(unsigned char c)
 {
-    return letter(c) || c == '_';
+    return is_letter(c) || c == '_';
 }
 
-static bool name_char(unsigned char c, bool first)
+static bool is_name_character(unsigned char c, bool first)
 {
-    return letter(c) || c == '_' || (!first && digit(c));
+    return is_letter(c) || c == '_' || (!first && is_digit(c));
 }
 
-static bool enter(struct parser *p)
+static bool enter_nested_expression(struct parser *parser)
 {
-    if (p->depth >= MAX_DEPTH) {
-        p->error = "expression is too deep";
+    if (parser->depth >= MAX_DEPTH) {
+        parser->error = "expression is too deep";
         return false;
     }
-    p->depth++;
+    parser->depth++;
     return true;
 }
 
-static void leave(struct parser *p, unsigned count)
+static void leave_nested_expressions(struct parser *parser, unsigned count)
 {
-    p->depth -= count;
+    parser->depth -= count;
 }
 
-static bool overflow(struct parser *p)
+static bool report_overflow(struct parser *parser)
 {
-    p->error = "integer overflow";
+    parser->error = "integer overflow";
     return false;
 }
 
-static uintmax_t magnitude(intmax_t value)
+static uintmax_t absolute_value(intmax_t value)
 {
     if (value < 0)
         return (uintmax_t)(-(value + 1)) + 1;
@@ -103,49 +103,50 @@ static bool sub_overflows(intmax_t a, intmax_t b)
     return false;
 }
 
+static uintmax_t largest_absolute_value(bool negative)
+{
+    if (negative)
+        return (uintmax_t)INTMAX_MAX + 1;
+    return (uintmax_t)INTMAX_MAX;
+}
+
+static intmax_t with_sign(uintmax_t absolute, bool negative)
+{
+    if (!negative)
+        return (intmax_t)absolute;
+    if (absolute > (uintmax_t)INTMAX_MAX)
+        return INTMAX_MIN;
+    return -(intmax_t)absolute;
+}
+
 static bool mul_overflows(intmax_t a, intmax_t b)
 {
-    uintmax_t left = magnitude(a);
-    uintmax_t right = magnitude(b);
-    uintmax_t limit = (a < 0) != (b < 0) ? (uintmax_t)INTMAX_MAX + 1
-                                           : (uintmax_t)INTMAX_MAX;
+    uintmax_t left = absolute_value(a);
+    uintmax_t right = absolute_value(b);
+    uintmax_t limit = largest_absolute_value((a < 0) != (b < 0));
 
-    if (left != 0 && right > limit / left)
-        return true;
-    return false;
+    return left != 0 && right > limit / left;
 }
 
 static intmax_t multiply(intmax_t a, intmax_t b)
 {
-    uintmax_t product = magnitude(a) * magnitude(b);
-
-    if ((a < 0) != (b < 0))
-        return product == (uintmax_t)INTMAX_MAX + 1 ? INTMAX_MIN
-                                                    : -(intmax_t)product;
-    return (intmax_t)product;
+    return with_sign(absolute_value(a) * absolute_value(b), (a < 0) != (b < 0));
 }
 
-static bool shift_left(struct parser *p, intmax_t value, intmax_t count,
+static bool shift_left(struct parser *parser, intmax_t value, intmax_t count,
     intmax_t *result)
 {
-    uintmax_t size = magnitude(value);
-    uintmax_t limit = value < 0 ? (uintmax_t)INTMAX_MAX + 1
-                                : (uintmax_t)INTMAX_MAX;
+    uintmax_t size = absolute_value(value);
 
-    if (size > (limit >> count))
-        return overflow(p);
-    size <<= count;
-    if (value < 0)
-        *result = size == (uintmax_t)INTMAX_MAX + 1 ? INTMAX_MIN
-                                                    : -(intmax_t)size;
-    else
-        *result = (intmax_t)size;
+    if (size > (largest_absolute_value(value < 0) >> count))
+        return report_overflow(parser);
+    *result = with_sign(size << count, value < 0);
     return true;
 }
 
 static bool shift_right(intmax_t value, intmax_t count, intmax_t *result)
 {
-    uintmax_t size = magnitude(value);
+    uintmax_t size = absolute_value(value);
     uintmax_t divisor = (uintmax_t)1 << count;
 
     if (value < 0)
@@ -155,41 +156,41 @@ static bool shift_right(intmax_t value, intmax_t count, intmax_t *result)
     return true;
 }
 
-static bool apply(struct parser *p, char op, intmax_t left, intmax_t right,
+static bool apply_operator(struct parser *parser, char op, intmax_t left, intmax_t right,
     intmax_t *result)
 {
     switch (op) {
     case '+':
         if (add_overflows(left, right))
-            return overflow(p);
+            return report_overflow(parser);
         *result = left + right;
         return true;
     case '-':
         if (sub_overflows(left, right))
-            return overflow(p);
+            return report_overflow(parser);
         *result = left - right;
         return true;
     case '*':
         if (mul_overflows(left, right))
-            return overflow(p);
+            return report_overflow(parser);
         *result = multiply(left, right);
         return true;
     case '/':
         if (right == 0) {
-            p->error = "division by zero";
+            parser->error = "division by zero";
             return false;
         }
         if (left == INTMAX_MIN && right == -1)
-            return overflow(p);
+            return report_overflow(parser);
         *result = left / right;
         return true;
     case '%':
         if (right == 0) {
-            p->error = "division by zero";
+            parser->error = "division by zero";
             return false;
         }
         if (left == INTMAX_MIN && right == -1)
-            return overflow(p);
+            return report_overflow(parser);
         *result = left % right;
         return true;
     case '&':
@@ -203,160 +204,161 @@ static bool apply(struct parser *p, char op, intmax_t left, intmax_t right,
         return true;
     case 'L':
         if (right < 0 || right >= BITS) {
-            p->error = "invalid shift count";
+            parser->error = "invalid shift count";
             return false;
         }
-        return shift_left(p, left, right, result);
+        return shift_left(parser, left, right, result);
     case 'R':
         if (right < 0 || right >= BITS) {
-            p->error = "invalid shift count";
+            parser->error = "invalid shift count";
             return false;
         }
         return shift_right(left, right, result);
     }
-    p->error = "unknown operator";
+    parser->error = "unknown operator";
     return false;
 }
 
-static bool evaluate_value(struct parser *p, const char *text, bool evaluate,
-                           intmax_t *number)
+static bool evaluate_variable_text(struct parser *parser, const char *text, bool evaluate,
+                                   intmax_t *number)
 {
-    const char *saved = p->input;
+    const char *saved = parser->input;
     struct value value = {0};
     bool ok;
 
-    if (!enter(p))
+    if (!enter_nested_expression(parser))
         return false;
-    p->input = text;
-    ok = parse_expression(p, evaluate, &value);
+    parser->input = text;
+    ok = parse_expression(parser, evaluate, &value);
     if (ok) {
-        skip_space(p);
-        if (*p->input) {
-            p->error = "syntax error";
+        skip_space(parser);
+        if (*parser->input) {
+            parser->error = "syntax error";
             ok = false;
         }
     }
-    p->input = saved;
-    leave(p, 1);
+    parser->input = saved;
+    leave_nested_expressions(parser, 1);
     if (!ok)
         return false;
     *number = value.number;
     return true;
 }
 
-static bool variable_value(struct parser *p, const char *name, size_t length,
+static bool variable_value(struct parser *parser, const char *name, size_t length,
     bool evaluate, intmax_t *number)
 {
     const struct sh_var *var;
     char *copy = strndup(name, length);
 
     if (!copy) {
-        p->error = "out of memory";
+        parser->error = "out of memory";
         return false;
     }
-    var = sh_var_find(p->state, copy);
+    var = sh_var_find(parser->state, copy);
     if (!var && strcmp(copy, "LINENO") == 0) {
         free(copy);
-        *number = (intmax_t)sh_line_number(p->state);
+        *number = (intmax_t)sh_line_number(parser->state);
         return true;
     }
     free(copy);
-    if (evaluate && !(var && var->has_value) && sh_option_on(p->state, SH_NOUNSET)) {
-        p->error = "variable not set";
+    if (evaluate && !(var && var->has_value) && sh_option_on(parser->state, SH_NOUNSET)) {
+        parser->error = "variable not set";
         return false;
     }
     if (!var || !var->has_value || !*var->value) {
         *number = 0;
         return true;
     }
-    return evaluate_value(p, var->value, evaluate, number);
+    return evaluate_variable_text(parser, var->value, evaluate, number);
 }
 
-static bool set_number(struct parser *p, const char *name, size_t length,
+static bool set_variable_to_number(struct parser *parser, const char *name, size_t length,
     intmax_t number)
 {
     char text[32];
     char *copy = strndup(name, length);
 
     if (!copy) {
-        p->error = "out of memory";
+        parser->error = "out of memory";
         return false;
     }
     snprintf(text, sizeof text, "%" PRIdMAX, number);
-    if (!sh_var_writable(p->state, copy) || !sh_var_set(p->assignable, copy, text, false)) {
+    if (!sh_var_is_writable(parser->state, copy)
+        || !sh_var_set(parser->assignable, copy, text, false)) {
         free(copy);
-        p->error = "cannot set the variable";
+        parser->error = "cannot set the variable";
         return false;
     }
     free(copy);
     return true;
 }
 
-static bool parse_number(struct parser *p, intmax_t *number)
+static bool parse_number(struct parser *parser, intmax_t *number)
 {
     char *end;
     intmax_t value;
 
     errno = 0;
-    value = strtoimax(p->input, &end, 0);
-    if (end == p->input) {
-        p->error = "expected a number";
+    value = strtoimax(parser->input, &end, 0);
+    if (end == parser->input) {
+        parser->error = "expected a number";
         return false;
     }
     if (errno == ERANGE) {
-        p->error = "integer overflow";
+        parser->error = "integer overflow";
         return false;
     }
-    if (name_char((unsigned char)*end, false)) {
-        p->error = "not a number";
+    if (is_name_character((unsigned char)*end, false)) {
+        parser->error = "not a number";
         return false;
     }
-    p->input = end;
+    parser->input = end;
     *number = value;
     return true;
 }
 
-static bool parse_identifier(struct parser *p, bool evaluate, struct value *out)
+static bool parse_identifier(struct parser *parser, bool evaluate, struct value *out)
 {
-    const char *start = p->input;
+    const char *start = parser->input;
     size_t length = 0;
 
-    while (name_char((unsigned char)p->input[length], length == 0))
+    while (is_name_character((unsigned char)parser->input[length], length == 0))
         length++;
     out->name = start;
     out->length = length;
     out->number = 0;
-    p->input += length;
+    parser->input += length;
     if (!evaluate)
         return true;
-    return variable_value(p, start, length, evaluate, &out->number);
+    return variable_value(parser, start, length, evaluate, &out->number);
 }
 
-static bool change(struct parser *p, struct value *out, bool increment,
-                   bool prefix, bool evaluate)
+static bool increment_or_decrement(struct parser *parser, struct value *out, bool increment,
+                                   bool prefix, bool evaluate)
 {
     intmax_t next;
 
     if (!out->name) {
-        p->error = "increment needs a variable";
+        parser->error = "increment needs a variable";
         return false;
     }
-    if (!p->assignable) {
-        p->error = "cannot assign in this context";
+    if (!parser->assignable) {
+        parser->error = "cannot assign in this context";
         return false;
     }
     if (!evaluate)
         return true;
     if (increment) {
         if (out->number == INTMAX_MAX)
-            return overflow(p);
+            return report_overflow(parser);
         next = out->number + 1;
     } else {
         if (out->number == INTMAX_MIN)
-            return overflow(p);
+            return report_overflow(parser);
         next = out->number - 1;
     }
-    if (!set_number(p, out->name, out->length, next))
+    if (!set_variable_to_number(parser, out->name, out->length, next))
         return false;
     if (prefix)
         out->number = next;
@@ -365,136 +367,139 @@ static bool change(struct parser *p, struct value *out, bool increment,
     return true;
 }
 
-static bool parse_primary(struct parser *p, bool evaluate, struct value *out)
+static bool parse_primary(struct parser *parser, bool evaluate, struct value *out)
 {
-    skip_space(p);
+    skip_space(parser);
     out->name = NULL;
     out->length = 0;
     out->number = 0;
-    if (*p->input == '(') {
-        const char *saved = p->input;
+    if (*parser->input == '(') {
+        const char *saved = parser->input;
 
-        if (!enter(p))
+        if (!enter_nested_expression(parser))
             return false;
-        p->input++;
-        if (!parse_expression(p, evaluate, out)) {
-            p->input = saved;
-            leave(p, 1);
-            return false;
-        }
-        leave(p, 1);
-        skip_space(p);
-        if (*p->input != ')') {
-            p->error = "expected a closing parenthesis";
+        parser->input++;
+        if (!parse_expression(parser, evaluate, out)) {
+            parser->input = saved;
+            leave_nested_expressions(parser, 1);
             return false;
         }
-        p->input++;
+        leave_nested_expressions(parser, 1);
+        skip_space(parser);
+        if (*parser->input != ')') {
+            parser->error = "expected a closing parenthesis";
+            return false;
+        }
+        parser->input++;
         out->name = NULL;
         out->length = 0;
         return true;
     }
-    if (digit((unsigned char)*p->input))
-        return parse_number(p, &out->number);
-    if (name_start((unsigned char)*p->input))
-        return parse_identifier(p, evaluate, out);
-    p->error = "expected a number or a variable";
+    if (is_digit((unsigned char)*parser->input))
+        return parse_number(parser, &out->number);
+    if (name_start((unsigned char)*parser->input))
+        return parse_identifier(parser, evaluate, out);
+    parser->error = "expected a number or a variable";
     return false;
 }
 
-static bool name_follows(const char *text)
+static bool is_followed_by_name(const char *text)
 {
     while (isspace((unsigned char)*text))
         text++;
     return name_start((unsigned char)*text);
 }
 
-static bool parse_unary(struct parser *p, bool evaluate, struct value *out)
+static bool parse_unary(struct parser *parser, bool evaluate, struct value *out);
+
+static bool parse_prefix_increment(struct parser *parser, bool evaluate, struct value *out)
 {
-    struct value value = {0};
-    char op;
+    bool increment = parser->input[0] == '+';
     bool ok;
 
-    skip_space(p);
-    if ((p->input[0] == '+' || p->input[0] == '-') && p->input[1] == p->input[0]
-        && name_follows(p->input + 2)) {
-        bool increment = p->input[0] == '+';
-
-        if (!enter(p))
-            return false;
-        p->input += 2;
-        ok = parse_unary(p, evaluate, &value);
-        leave(p, 1);
-        if (!ok)
-            return false;
-        if (!change(p, &value, increment, true, evaluate))
-            return false;
-        *out = value;
-        return true;
-    }
-    op = *p->input;
-    if (op == '!' && p->input[1] == '=')
-        op = '\0';
-    if (op == '+' || op == '-' || op == '!' || op == '~') {
-        if (!enter(p))
-            return false;
-        p->input++;
-        ok = parse_unary(p, evaluate, &value);
-        leave(p, 1);
-        if (!ok)
-            return false;
-        if (evaluate) {
-            if (op == '!')
-                value.number = value.number == 0;
-            else if (op == '~')
-                value.number = ~value.number;
-            else if (op == '-') {
-                if (value.number == INTMAX_MIN)
-                    return overflow(p);
-                value.number = -value.number;
-            }
-        }
-        value.name = NULL;
-        value.length = 0;
-        *out = value;
-        return true;
-    }
-    if (!parse_primary(p, evaluate, &value))
+    if (!enter_nested_expression(parser))
         return false;
-    skip_space(p);
-    if (value.name && ((p->input[0] == '+' && p->input[1] == '+')
-        || (p->input[0] == '-' && p->input[1] == '-'))) {
-        bool increment = p->input[0] == '+';
+    parser->input += 2;
+    ok = parse_unary(parser, evaluate, out);
+    leave_nested_expressions(parser, 1);
+    return ok && increment_or_decrement(parser, out, increment, true, evaluate);
+}
 
-        p->input += 2;
-        if (!change(p, &value, increment, false, evaluate))
-            return false;
-    }
-    *out = value;
+static bool parse_sign_or_not(struct parser *parser, bool evaluate, struct value *out)
+{
+    char op = *parser->input;
+    bool ok;
+
+    if (!enter_nested_expression(parser))
+        return false;
+    parser->input++;
+    ok = parse_unary(parser, evaluate, out);
+    leave_nested_expressions(parser, 1);
+    if (!ok)
+        return false;
+    out->name = NULL;
+    out->length = 0;
+    if (!evaluate)
+        return true;
+    if (op == '-' && out->number == INTMAX_MIN)
+        return report_overflow(parser);
+    if (op == '-')
+        out->number = -out->number;
+    else if (op == '~')
+        out->number = ~out->number;
+    else if (op == '!')
+        out->number = out->number == 0;
     return true;
 }
 
-static bool parse_multiplicative(struct parser *p, bool evaluate,
+static bool is_doubled_sign(const char *text)
+{
+    return (text[0] == '+' || text[0] == '-') && text[1] == text[0];
+}
+
+static bool parse_unary(struct parser *parser, bool evaluate, struct value *out)
+{
+    bool increment;
+
+    skip_space(parser);
+    if (is_doubled_sign(parser->input) && is_followed_by_name(parser->input + 2))
+        return parse_prefix_increment(parser, evaluate, out);
+    if (*parser->input && strchr("+-~", *parser->input))
+        return parse_sign_or_not(parser, evaluate, out);
+    if (parser->input[0] == '!' && parser->input[1] != '=')
+        return parse_sign_or_not(parser, evaluate, out);
+    if (!parse_primary(parser, evaluate, out))
+        return false;
+    skip_space(parser);
+    if (!out->name || !is_doubled_sign(parser->input))
+        return true;
+    increment = parser->input[0] == '+';
+    parser->input += 2;
+    return increment_or_decrement(parser, out, increment, false, evaluate);
+}
+
+static bool parse_multiplicative(struct parser *parser, bool evaluate,
     struct value *out)
 {
     struct value left;
 
-    if (!parse_unary(p, evaluate, &left))
+    if (!parse_unary(parser, evaluate, &left))
         return false;
     for (;;) {
         struct value right;
         intmax_t value;
         char op;
 
-        skip_space(p);
-        op = *p->input;
+        skip_space(parser);
+        op = *parser->input;
         if (op != '*' && op != '/' && op != '%')
             break;
-        p->input++;
-        if (!parse_unary(p, evaluate, &right))
+        parser->input++;
+        if (!parse_unary(parser, evaluate, &right))
             return false;
         if (!evaluate)
             continue;
-        if (!apply(p, op, left.number, right.number, &value))
+        if (!apply_operator(parser, op, left.number, right.number, &value))
             return false;
         left.number = value;
         left.name = NULL;
@@ -504,27 +509,27 @@ static bool parse_multiplicative(struct parser *p, bool evaluate,
     return true;
 }
 
-static bool parse_additive(struct parser *p, bool evaluate, struct value *out)
+static bool parse_additive(struct parser *parser, bool evaluate, struct value *out)
 {
     struct value left;
 
-    if (!parse_multiplicative(p, evaluate, &left))
+    if (!parse_multiplicative(parser, evaluate, &left))
         return false;
     for (;;) {
         struct value right;
         intmax_t value;
         char op;
 
-        skip_space(p);
-        op = *p->input;
+        skip_space(parser);
+        op = *parser->input;
         if (op != '+' && op != '-')
             break;
-        p->input++;
-        if (!parse_multiplicative(p, evaluate, &right))
+        parser->input++;
+        if (!parse_multiplicative(parser, evaluate, &right))
             return false;
         if (!evaluate)
             continue;
-        if (!apply(p, op, left.number, right.number, &value))
+        if (!apply_operator(parser, op, left.number, right.number, &value))
             return false;
         left.number = value;
         left.name = NULL;
@@ -534,30 +539,30 @@ static bool parse_additive(struct parser *p, bool evaluate, struct value *out)
     return true;
 }
 
-static bool parse_shift(struct parser *p, bool evaluate, struct value *out)
+static bool parse_shift(struct parser *parser, bool evaluate, struct value *out)
 {
     struct value left;
 
-    if (!parse_additive(p, evaluate, &left))
+    if (!parse_additive(parser, evaluate, &left))
         return false;
     for (;;) {
         struct value right;
         intmax_t value;
         char op;
 
-        skip_space(p);
-        if (p->input[0] == '<' && p->input[1] == '<')
+        skip_space(parser);
+        if (parser->input[0] == '<' && parser->input[1] == '<')
             op = 'L';
-        else if (p->input[0] == '>' && p->input[1] == '>')
+        else if (parser->input[0] == '>' && parser->input[1] == '>')
             op = 'R';
         else
             break;
-        p->input += 2;
-        if (!parse_additive(p, evaluate, &right))
+        parser->input += 2;
+        if (!parse_additive(parser, evaluate, &right))
             return false;
         if (!evaluate)
             continue;
-        if (!apply(p, op, left.number, right.number, &value))
+        if (!apply_operator(parser, op, left.number, right.number, &value))
             return false;
         left.number = value;
         left.name = NULL;
@@ -567,38 +572,33 @@ static bool parse_shift(struct parser *p, bool evaluate, struct value *out)
     return true;
 }
 
-static bool parse_relational(struct parser *p, bool evaluate, struct value *out)
+static bool parse_relational(struct parser *parser, bool evaluate, struct value *out)
 {
     struct value left;
 
-    if (!parse_shift(p, evaluate, &left))
+    if (!parse_shift(parser, evaluate, &left))
         return false;
     for (;;) {
         struct value right;
-        intmax_t value;
-        int op;
+        char op;
+        bool or_equal;
 
-        skip_space(p);
-        if (p->input[0] == '<' && p->input[1] == '=')
-            op = 1;
-        else if (p->input[0] == '>')
-            op = p->input[1] == '=' ? 2 : 3;
-        else if (p->input[0] == '<')
-            op = 4;
-        else
+        skip_space(parser);
+        op = parser->input[0];
+        if (op != '<' && op != '>')
             break;
-        p->input += op == 1 || op == 2 ? 2 : 1;
-        if (!parse_shift(p, evaluate, &right))
+        or_equal = parser->input[1] == '=';
+        parser->input += 1 + or_equal;
+        if (!parse_shift(parser, evaluate, &right))
             return false;
         if (!evaluate)
             continue;
-        switch (op) {
-        case 1: value = left.number <= right.number; break;
-        case 2: value = left.number >= right.number; break;
-        case 3: value = left.number > right.number; break;
-        default: value = left.number < right.number; break;
-        }
-        left.number = value;
+        if (or_equal && left.number == right.number)
+            left.number = true;
+        else if (op == '<')
+            left.number = left.number < right.number;
+        else
+            left.number = left.number > right.number;
         left.name = NULL;
         left.length = 0;
     }
@@ -606,26 +606,26 @@ static bool parse_relational(struct parser *p, bool evaluate, struct value *out)
     return true;
 }
 
-static bool parse_equality(struct parser *p, bool evaluate, struct value *out)
+static bool parse_equality(struct parser *parser, bool evaluate, struct value *out)
 {
     struct value left;
 
-    if (!parse_relational(p, evaluate, &left))
+    if (!parse_relational(parser, evaluate, &left))
         return false;
     for (;;) {
         struct value right;
         intmax_t value;
         bool equal;
 
-        skip_space(p);
-        if (p->input[0] == '=' && p->input[1] == '=')
+        skip_space(parser);
+        if (parser->input[0] == '=' && parser->input[1] == '=')
             equal = true;
-        else if (p->input[0] == '!' && p->input[1] == '=')
+        else if (parser->input[0] == '!' && parser->input[1] == '=')
             equal = false;
         else
             break;
-        p->input += 2;
-        if (!parse_relational(p, evaluate, &right))
+        parser->input += 2;
+        if (!parse_relational(parser, evaluate, &right))
             return false;
         if (!evaluate)
             continue;
@@ -638,26 +638,26 @@ static bool parse_equality(struct parser *p, bool evaluate, struct value *out)
     return true;
 }
 
-static bool parse_bitwise_and(struct parser *p, bool evaluate,
+static bool parse_bitwise_and(struct parser *parser, bool evaluate,
     struct value *out)
 {
     struct value left;
 
-    if (!parse_equality(p, evaluate, &left))
+    if (!parse_equality(parser, evaluate, &left))
         return false;
     for (;;) {
         struct value right;
         intmax_t value;
 
-        skip_space(p);
-        if (p->input[0] != '&' || p->input[1] == '&')
+        skip_space(parser);
+        if (parser->input[0] != '&' || parser->input[1] == '&')
             break;
-        p->input++;
-        if (!parse_equality(p, evaluate, &right))
+        parser->input++;
+        if (!parse_equality(parser, evaluate, &right))
             return false;
         if (!evaluate)
             continue;
-        if (!apply(p, '&', left.number, right.number, &value))
+        if (!apply_operator(parser, '&', left.number, right.number, &value))
             return false;
         left.number = value;
         left.name = NULL;
@@ -667,26 +667,26 @@ static bool parse_bitwise_and(struct parser *p, bool evaluate,
     return true;
 }
 
-static bool parse_bitwise_xor(struct parser *p, bool evaluate,
+static bool parse_bitwise_xor(struct parser *parser, bool evaluate,
     struct value *out)
 {
     struct value left;
 
-    if (!parse_bitwise_and(p, evaluate, &left))
+    if (!parse_bitwise_and(parser, evaluate, &left))
         return false;
     for (;;) {
         struct value right;
         intmax_t value;
 
-        skip_space(p);
-        if (p->input[0] != '^')
+        skip_space(parser);
+        if (parser->input[0] != '^')
             break;
-        p->input++;
-        if (!parse_bitwise_and(p, evaluate, &right))
+        parser->input++;
+        if (!parse_bitwise_and(parser, evaluate, &right))
             return false;
         if (!evaluate)
             continue;
-        if (!apply(p, '^', left.number, right.number, &value))
+        if (!apply_operator(parser, '^', left.number, right.number, &value))
             return false;
         left.number = value;
         left.name = NULL;
@@ -696,25 +696,25 @@ static bool parse_bitwise_xor(struct parser *p, bool evaluate,
     return true;
 }
 
-static bool parse_bitwise_or(struct parser *p, bool evaluate, struct value *out)
+static bool parse_bitwise_or(struct parser *parser, bool evaluate, struct value *out)
 {
     struct value left;
 
-    if (!parse_bitwise_xor(p, evaluate, &left))
+    if (!parse_bitwise_xor(parser, evaluate, &left))
         return false;
     for (;;) {
         struct value right;
         intmax_t value;
 
-        skip_space(p);
-        if (p->input[0] != '|' || p->input[1] == '|')
+        skip_space(parser);
+        if (parser->input[0] != '|' || parser->input[1] == '|')
             break;
-        p->input++;
-        if (!parse_bitwise_xor(p, evaluate, &right))
+        parser->input++;
+        if (!parse_bitwise_xor(parser, evaluate, &right))
             return false;
         if (!evaluate)
             continue;
-        if (!apply(p, '|', left.number, right.number, &value))
+        if (!apply_operator(parser, '|', left.number, right.number, &value))
             return false;
         left.number = value;
         left.name = NULL;
@@ -724,20 +724,20 @@ static bool parse_bitwise_or(struct parser *p, bool evaluate, struct value *out)
     return true;
 }
 
-static bool parse_and(struct parser *p, bool evaluate, struct value *out)
+static bool parse_logical_and(struct parser *parser, bool evaluate, struct value *out)
 {
     struct value left;
 
-    if (!parse_bitwise_or(p, evaluate, &left))
+    if (!parse_bitwise_or(parser, evaluate, &left))
         return false;
     for (;;) {
         struct value right;
 
-        skip_space(p);
-        if (p->input[0] != '&' || p->input[1] != '&')
+        skip_space(parser);
+        if (parser->input[0] != '&' || parser->input[1] != '&')
             break;
-        p->input += 2;
-        if (!parse_bitwise_or(p, evaluate && left.number != 0, &right))
+        parser->input += 2;
+        if (!parse_bitwise_or(parser, evaluate && left.number != 0, &right))
             return false;
         if (!evaluate)
             continue;
@@ -749,20 +749,20 @@ static bool parse_and(struct parser *p, bool evaluate, struct value *out)
     return true;
 }
 
-static bool parse_or(struct parser *p, bool evaluate, struct value *out)
+static bool parse_logical_or(struct parser *parser, bool evaluate, struct value *out)
 {
     struct value left;
 
-    if (!parse_and(p, evaluate, &left))
+    if (!parse_logical_and(parser, evaluate, &left))
         return false;
     for (;;) {
         struct value right;
 
-        skip_space(p);
-        if (p->input[0] != '|' || p->input[1] != '|')
+        skip_space(parser);
+        if (parser->input[0] != '|' || parser->input[1] != '|')
             break;
-        p->input += 2;
-        if (!parse_and(p, evaluate && left.number == 0, &right))
+        parser->input += 2;
+        if (!parse_logical_and(parser, evaluate && left.number == 0, &right))
             return false;
         if (!evaluate)
             continue;
@@ -774,46 +774,48 @@ static bool parse_or(struct parser *p, bool evaluate, struct value *out)
     return true;
 }
 
-static bool parse_conditional(struct parser *p, bool evaluate,
+static bool parse_conditional(struct parser *parser, bool evaluate,
     struct value *out)
 {
     struct value left;
 
-    if (!parse_or(p, evaluate, &left))
+    if (!parse_logical_or(parser, evaluate, &left))
         return false;
-    skip_space(p);
-    if (p->input[0] == '?') {
+    skip_space(parser);
+    if (parser->input[0] == '?') {
         struct value when_true;
         struct value when_false;
         bool taken = evaluate && left.number != 0;
 
-        if (!enter(p))
+        if (!enter_nested_expression(parser))
             return false;
-        p->input++;
-        if (!parse_assignment(p, taken, &when_true)) {
-            leave(p, 1);
-            return false;
-        }
-        skip_space(p);
-        if (p->input[0] != ':') {
-            leave(p, 1);
-            p->error = "expected a colon";
+        parser->input++;
+        if (!parse_assignment(parser, taken, &when_true)) {
+            leave_nested_expressions(parser, 1);
             return false;
         }
-        p->input++;
-        if (!parse_conditional(p, evaluate && !taken, &when_false)) {
-            leave(p, 1);
+        skip_space(parser);
+        if (parser->input[0] != ':') {
+            leave_nested_expressions(parser, 1);
+            parser->error = "expected a colon";
             return false;
         }
-        leave(p, 1);
-        if (evaluate)
-            left = taken ? when_true : when_false;
+        parser->input++;
+        if (!parse_conditional(parser, evaluate && !taken, &when_false)) {
+            leave_nested_expressions(parser, 1);
+            return false;
+        }
+        leave_nested_expressions(parser, 1);
+        if (taken)
+            left = when_true;
+        else if (evaluate)
+            left = when_false;
     }
     *out = left;
     return true;
 }
 
-static const char *assignment_operator(const char *text)
+static const char *find_assignment_operator(const char *text)
 {
     static const char *const operators[] = {"+=", "-=", "*=", "/=", "%=",
         "<<=", ">>=", "&=", "^=", "|=", "="};
@@ -831,7 +833,7 @@ static const char *assignment_operator(const char *text)
     return NULL;
 }
 
-static char compound_operator(const char *op)
+static char operator_of_compound_assignment(const char *op)
 {
     switch (op[0]) {
     case '+': return '+';
@@ -847,77 +849,78 @@ static char compound_operator(const char *op)
     }
 }
 
-static bool parse_assignment(struct parser *p, bool evaluate, struct value *out)
+static bool parse_assigned_value(struct parser *parser, bool evaluate, struct value *out)
 {
-    struct value left;
     bool ok;
 
-    skip_space(p);
-    if (name_start((unsigned char)p->input[0])) {
-        const char *start = p->input;
-        size_t length = 0;
-        const char *after;
-        const char *op;
-
-        while (name_char((unsigned char)p->input[length], length == 0))
-            length++;
-        after = start + length;
-        while (isspace((unsigned char)*after))
-            after++;
-        op = assignment_operator(after);
-        if (op) {
-            struct value right;
-            intmax_t current = 0;
-            intmax_t value;
-
-            if (!p->assignable) {
-                p->error = "cannot assign in this context";
-                return false;
-            }
-            if (!enter(p))
-                return false;
-            p->input = after + strlen(op);
-            ok = parse_assignment(p, evaluate, &right);
-            leave(p, 1);
-            if (!ok)
-                return false;
-            value = right.number;
-            if (evaluate) {
-                if (op[1] != '\0') {
-                    if (!variable_value(p, start, length, evaluate, &current))
-                        return false;
-                    if (!apply(p, compound_operator(op), current, right.number,
-                            &value))
-                        return false;
-                }
-                if (!set_number(p, start, length, value))
-                    return false;
-            }
-            out->number = value;
-            out->name = NULL;
-            out->length = 0;
-            return true;
-        }
-    }
-    if (!parse_conditional(p, evaluate, &left))
-        return false;
-    skip_space(p);
-    if (assignment_operator(p->input)) {
-        p->error = "assignment needs a variable";
+    if (!parser->assignable) {
+        parser->error = "cannot assign in this context";
         return false;
     }
-    *out = left;
+    if (!enter_nested_expression(parser))
+        return false;
+    ok = parse_assignment(parser, evaluate, out);
+    leave_nested_expressions(parser, 1);
+    out->name = NULL;
+    out->length = 0;
+    return ok;
+}
+
+static bool assign_to_variable(struct parser *parser, const char *name, size_t length,
+    const char *op, struct value *value)
+{
+    intmax_t current = 0;
+
+    if (op[1] != '\0') {
+        if (!variable_value(parser, name, length, true, &current))
+            return false;
+        if (!apply_operator(parser, operator_of_compound_assignment(op), current, value->number,
+                &value->number))
+            return false;
+    }
+    return set_variable_to_number(parser, name, length, value->number);
+}
+
+static bool parse_assignment(struct parser *parser, bool evaluate, struct value *out)
+{
+    const char *name;
+    const char *after;
+    const char *op = NULL;
+    size_t length = 0;
+
+    skip_space(parser);
+    name = parser->input;
+    while (is_name_character((unsigned char)name[length], length == 0))
+        length++;
+    after = name + length;
+    while (isspace((unsigned char)*after))
+        after++;
+    if (length > 0)
+        op = find_assignment_operator(after);
+    if (op) {
+        parser->input = after + strlen(op);
+        if (!parse_assigned_value(parser, evaluate, out))
+            return false;
+        return !evaluate || assign_to_variable(parser, name, length, op, out);
+    }
+    if (!parse_conditional(parser, evaluate, out))
+        return false;
+    skip_space(parser);
+    if (find_assignment_operator(parser->input)) {
+        parser->error = "assignment needs a variable";
+        return false;
+    }
     return true;
 }
 
-static bool parse_expression(struct parser *p, bool evaluate,
+static bool parse_expression(struct parser *parser, bool evaluate,
     struct value *out)
 {
-    return parse_assignment(p, evaluate, out);
+    return parse_assignment(parser, evaluate, out);
 }
 
-bool sh_arithmetic(const struct sh_state *state, struct sh_state *assignable,
-                   const char *expression, intmax_t *result, const char **error)
+bool sh_evaluate_arithmetic(const struct sh_state *state, struct sh_state *assignable,
+                            const char *expression, intmax_t *result, const char **error)
 {
     struct parser parser = {.state = state, .assignable = assignable,
                             .input = expression};
