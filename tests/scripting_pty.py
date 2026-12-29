@@ -45,6 +45,16 @@ def enter(line, pattern):
     return until(pattern)
 
 
+def start(line):
+    """
+    Type a line that goes on, and let it start. Its output has to be read: until
+    then macOS holds up the shell where it sets the terminal.
+    """
+    os.write(terminal, line + b"\r")
+    until(rb"\r\n")
+    time.sleep(0.4)
+
+
 def stop(key):
     """
     Type a key that stops what runs, and wait for the prompt. A key that comes
@@ -152,18 +162,15 @@ try:
     # With a trap, Ctrl-C ends neither a loop nor the list around wait and read,
     # but still the line that is being written.
     enter(b"n=0; trap 'n=$((n+1)); echo T$((n+1))' INT", END)
-    os.write(terminal, b"while test $n -lt 2; do test 1; done; echo end$((1+1))\r")
-    time.sleep(0.3)
+    start(b"while test $n -lt 2; do test 1; done; echo end$((1+1))")
     os.write(terminal, b"\x03")
     until(rb"T2\r")
     os.write(terminal, b"\x03")
     until(rb"T3\r\nend2\r" + END)
-    os.write(terminal, b"sleep 30 & wait; echo w$?\r")
-    time.sleep(0.4)
+    start(b"sleep 30 & wait; echo w$?")
     os.write(terminal, b"\x03")
     until(rb"T4\r\nw130\r" + END)
-    os.write(terminal, b"read x; echo r$?\r")
-    time.sleep(0.4)
+    start(b"read x; echo r$?")
     os.write(terminal, b"\x03")
     until(rb"T5\r\nr130\r" + END)
     os.write(terminal, b"echo no$((1+1))")
@@ -171,17 +178,17 @@ try:
     os.write(terminal, b"\x03")
     out = until(rb"T6\r" + END)
     assert b"no2" not in out, out
-    enter(b"trap - INT; kill %1; wait; jobs; echo gone$((1+1))", rb"\ngone2\r" + END)
-    os.write(terminal, b"while test 1; do test 1; done; echo no$((1+1))\r")
+    enter(b"trap - INT; kill $!; wait $!; echo gone$?", rb"\ngone143\r\n[^$]*" + END)
+    start(b"while test 1; do test 1; done; echo no$((1+1))")
     out = stop(b"\x03")
     assert b"no2" not in out, out
     # SIGTERM does not end an interactive shell, but its commands. A stopped one
     # goes on to end by it.
     os.kill(pid, signal.SIGTERM)
     enter(b"sh -c 'kill $$; echo no'; echo t$?", rb"\nt143\r" + END)
-    os.write(terminal, b"sleep 30\r")
+    start(b"sleep 30")
     stop(b"\x1a")
-    enter(b"kill %1; wait; jobs; echo s$((1+1))", rb"\ns2\r" + END)
+    enter(b"kill %+; sleep 0.3; jobs", rb"Terminated[^\n]*sleep 30\r" + END)
     # The trap runs before the next command.
     enter(b"trap 'echo U$((1+1))' USR1", END)
     os.kill(pid, signal.SIGUSR1)
