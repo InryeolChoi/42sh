@@ -604,13 +604,13 @@ static int resume_job(struct sh_state *state, bool foreground, char *const argv[
         if (foreground) {
             if (argv[first] && argv[first + 1])
                 return diagnostic(name, "too many operands");
-            dprintf(STDERR_FILENO, "%s", job->command);
+            dprintf(STDERR_FILENO, "%s\n", job->command);
             return sh_job_foreground(state->jobs, job, true);
         }
         if (sh_job_background(state->jobs, job, true) != 0)
             status = 1;
         else
-            dprintf(STDERR_FILENO, "[%d] %s", job->id, job->command);
+            dprintf(STDERR_FILENO, "[%d] %s\n", job->id, job->command);
     } while (argv[first] && argv[++first]);
     return status;
 }
