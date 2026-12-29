@@ -30,12 +30,12 @@ Numbers reference printed pages. Mark a row complete only after independent end-
 | B02 | 16 | Argument completion for commands/builtins | PTY context fixtures |
 | B03 | 16 | Full POSIX compliance | separate conformance inventory and results |
 
-## Status on `main` (6699244)
+## Status on `main` (41978c9)
 
-No row is marked complete. The final acceptance audit (#9) has not run on the integrated revision, and the POSIX conformance audit (#17) is open.
+No row is marked complete. The final acceptance audit (#9) is in progress on the integrated revision and has not finished, and the POSIX conformance audit (#17) is open.
 
 - Mandatory M01–M09: implemented on `main` (#4–#8, #29, #31, #32, #57, #60, #62, #63, #65). Pending the audit in #9.
 - D01–D13: implemented on `main` (#10–#12, #13, #14, #24, #26, #30, #33, #35, #37, #42, #56, #59, #61, #64, #68). Pending the audit in #9.
 - B01 (scripts): implemented on `main` (#44, #15 closed). Pending the audit in #9.
 - B02 (argument completion): implemented on `main` (#49, #16 closed). Pending the audit in #9.
-- B03 (full POSIX compliance): only partly checked. Items found missing or differing are in #17, #66 and #70 (PR #71 open), with the rest of the POSIX work merged in #65, #68 and #69. Not complete.
+- B03 (full POSIX compliance): only partly checked. Items found missing or differing are in #17, with the rest of the POSIX work merged in #62, #63, #65, #68, #69, #71 and #73. The remaining known gap is #74. Not complete.
