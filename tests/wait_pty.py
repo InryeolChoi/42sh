@@ -6,6 +6,7 @@ import pty
 import re
 import select
 import signal
+import subprocess
 import sys
 import time
 
@@ -182,6 +183,19 @@ def other_commands_renew_the_warning(shell):
     os.write(shell.tty, b"exit 3\r")
     assert shell.ended() == 3
 
+
+def inherited_sigchld_mask_allows_wait():
+    def block_sigchld():
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD})
+
+    result = subprocess.run(
+        [binary, "-c", '/bin/sleep 0.25 & wait "$!"; echo "resumed:$?"'],
+        preexec_fn=block_sigchld, capture_output=True, timeout=6, check=True,
+    )
+    assert result.stdout == b"resumed:0\n" and not result.stderr, result
+
+
+inherited_sigchld_mask_allows_wait()
 
 for case in (interrupt_stops_every_operand, suspend_returns_to_the_prompt,
              stopped_target_ends_the_wait, stopped_operand_leaves_the_next,

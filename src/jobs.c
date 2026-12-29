@@ -496,11 +496,14 @@ static int await_process(struct sh_jobs *jobs, struct sh_job *job,
     struct sh_process *process, const struct sh_jobs_watch *watch)
 {
     int options = WNOHANG | (jobs->control ? WUNTRACED : 0);
+    sigset_t wake_mask = watch->mask;
 
+    /* Even an inherited SIGCHLD block must allow child events during wait. */
+    sigdelset(&wake_mask, SIGCHLD);
     while (!wait_process(jobs, job, process, options)) {
         if (wait_signal)
             return wait_signal;
-        sigsuspend(&watch->mask);
+        sigsuspend(&wake_mask);
     }
     return 0;
 }
