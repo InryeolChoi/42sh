@@ -158,6 +158,12 @@ static void test_assignment(void)
     set("d", "1");
     assert(eval("d || (d = 2)") == 1);
     assert(strcmp(sh_var_find(&state, "d")->value, "1") == 0);
+    /* Between a "?" and a ":" there is a whole expression. */
+    set("e", "0");
+    assert(eval("1 ? e = 2 : 3") == 2);
+    assert(strcmp(sh_var_find(&state, "e")->value, "2") == 0);
+    assert(eval("0 ? e = 3 : 4") == 4);
+    assert(strcmp(sh_var_find(&state, "e")->value, "2") == 0);
 }
 
 /* A long expression must fail with a message, not with a crash. */
@@ -167,10 +173,11 @@ static void test_depth(void)
     size_t used = 0;
     char *signs = malloc(count * 2 + 2);
     char *nested = malloc(count * 4 + 8);
+    char *chain = malloc(count * 2 + 2);
     intmax_t result = 0;
     const char *error = NULL;
 
-    assert(signs && nested);
+    assert(signs && nested && chain);
     for (size_t i = 0; i < count; i++) {
         signs[2 * i] = '-';
         signs[2 * i + 1] = ' ';
@@ -188,8 +195,18 @@ static void test_depth(void)
     assert(!sh_arithmetic(&state, &state, nested, &result, &error));
     assert(error != NULL);
 
+    /* A long chain of assignments must fail in the same way. */
+    for (size_t i = 0; i < count; i++) {
+        chain[2 * i] = 'x';
+        chain[2 * i + 1] = '=';
+    }
+    strcpy(chain + count * 2, "1");
+    assert(!sh_arithmetic(&state, &state, chain, &result, &error));
+    assert(error != NULL);
+
     free(signs);
     free(nested);
+    free(chain);
 }
 
 static void test_variables(void)

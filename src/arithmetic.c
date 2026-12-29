@@ -31,6 +31,8 @@ struct parser {
 
 static bool parse_expression(struct parser *p, bool evaluate,
     struct value *out);
+static bool parse_assignment(struct parser *p, bool evaluate,
+    struct value *out);
 
 static void skip_space(struct parser *p)
 {
@@ -784,7 +786,11 @@ static bool parse_or(struct parser *p, bool evaluate, struct value *out)
     return true;
 }
 
-/* The conditional operator, which has a lower precedence than the logic. */
+/*
+ * The conditional operator, which has a lower precedence than the logic.
+ * Between the "?" and the ":" there is a whole expression, and after the ":"
+ * there is a conditional expression, as in C.
+ */
 static bool parse_conditional(struct parser *p, bool evaluate,
     struct value *out)
 {
@@ -801,7 +807,7 @@ static bool parse_conditional(struct parser *p, bool evaluate,
         if (!enter(p))
             return false;
         p->input++;
-        if (!parse_conditional(p, taken, &when_true)) {
+        if (!parse_assignment(p, taken, &when_true)) {
             leave(p, 1);
             return false;
         }
@@ -864,6 +870,7 @@ static char compound_operator(const char *op)
 static bool parse_assignment(struct parser *p, bool evaluate, struct value *out)
 {
     struct value left;
+    bool ok;
 
     skip_space(p);
     /* An assignment starts with the name of a variable. */
@@ -888,8 +895,12 @@ static bool parse_assignment(struct parser *p, bool evaluate, struct value *out)
                 p->error = "cannot assign in this context";
                 return false;
             }
+            if (!enter(p))
+                return false;
             p->input = after + strlen(op);
-            if (!parse_assignment(p, evaluate, &right))
+            ok = parse_assignment(p, evaluate, &right);
+            leave(p, 1);
+            if (!ok)
                 return false;
             value = right.number;
             if (evaluate) {

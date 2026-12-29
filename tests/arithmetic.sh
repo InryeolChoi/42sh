@@ -99,6 +99,8 @@ compare 'x=5; printf "<%s>" $((x ^= 3)) $x'
 compare 'printf "<%s>" $((a = b = 4)) $a $b'
 compare 'x=0; printf "<%s>" $((x && (x = 1))) $x'
 compare 'x=0; printf "<%s>" $((x || (x = 1))) $x'
+compare 'x=0; printf "<%s>" $((1 ? x = 2 : 3)) $x'
+compare 'x=0; printf "<%s>" $((0 ? x = 2 : 3)) $x'
 
 # The parentheses do not pair up, so these are command substitutions.
 compare 'printf "<%s>" $((echo a) | cat)'
@@ -141,3 +143,10 @@ printf 'echo $(( %s3))\n' "$deep" | "$shell" >"$results/ours" \
     2>"$results/ours.err" || status=$?
 test "$status" -eq 1 || fail "long conditionals status $status" "$status"
 test "$(wc -l <"$results/ours.err")" -eq 1 || fail diagnostics "long conditionals"
+
+deep=$(awk 'BEGIN { for (i = 0; i < 100000; i++) printf "x=" }')
+status=0
+printf 'echo $(( %s1))\n' "$deep" | "$shell" >"$results/ours" \
+    2>"$results/ours.err" || status=$?
+test "$status" -eq 1 || fail "long assignments status $status" "$status"
+test "$(wc -l <"$results/ours.err")" -eq 1 || fail diagnostics "long assignments"
