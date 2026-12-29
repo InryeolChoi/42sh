@@ -215,7 +215,7 @@ static unsigned closer_at(const struct parser *ps)
 
     if (parse_kind(ps, ps->pos) == SH_CLOSE)
         return CLOSE_PAREN;
-    if (parse_kind(ps, ps->pos) == SH_DSEMI)
+    if (parse_kind(ps, ps->pos) == SH_DSEMI || parse_kind(ps, ps->pos) == SH_FALL_THROUGH)
         return CLOSE_ITEM;
     for (size_t i = 0; i < sizeof words / sizeof *words; i++) {
         if (word_at(ps, words[i].text))
@@ -437,7 +437,8 @@ static enum sh_parse_result parse_item(struct parser *ps, struct sh_node *item)
         return result;
     if (!(closer_at(ps) & (CLOSE_ITEM | CLOSE_ESAC)))
         return parse_unexpected(ps);
-    if (parse_kind(ps, ps->pos) == SH_DSEMI)
+    item->falls_through = parse_kind(ps, ps->pos) == SH_FALL_THROUGH;
+    if (item->falls_through || parse_kind(ps, ps->pos) == SH_DSEMI)
         ps->pos++;
     parse_skip_newlines(ps);
     return SH_PARSE_OK;

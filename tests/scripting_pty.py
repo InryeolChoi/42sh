@@ -241,6 +241,22 @@ try:
     # So does the shell after nesting too deeply.
     enter(b"deep() { deep; }; deep; echo no$((1+1))", rb"too deeply\r" + END)
     enter(b"echo still$((1+1))", rb"\nstill2\r" + END)
+    # The parts of a pipeline and a substitution show the jobs of the shell.
+    enter(b"sleep 30 &", END)
+    enter(b"jobs | cat", rb"\n\[\d+\] \+ Running sleep 30 &\r" + END)
+    enter(b"kill $(jobs -p %%); wait $!; echo gone$?", rb"\ngone143\r\n[^$]*" + re.escape(PROMPT))
+    enter(b"set -o pipefail", END)
+    start(b"sleep 30 | true")
+    stop(b"\x03")
+    enter(b"echo status$?", rb"\nstatus130\r" + END)
+    enter(b"(sleep 1; exit 3) | true &", END)
+    enter(b"wait $!; echo status$?", rb"\nstatus3\r")
+    enter(b"set +o pipefail", END)
+    # The quote stays open, and "!" in it is no event.
+    enter(b"echo $'a", rb"\n> ")
+    enter(b"b\\' !! c'", rb"\nb' !! c\r" + END)
+    enter(b"case a in a) echo one$((1));&", rb"\n> ")
+    enter(b"b) echo two$((2));; esac", rb"\none1\r\ntwo2\r" + END)
     os.write(terminal, b"exit 7\r")
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:

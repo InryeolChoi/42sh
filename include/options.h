@@ -17,7 +17,8 @@ enum sh_option {
     SH_VERBOSE = 1 << 9,
     SH_XTRACE = 1 << 10,
     SH_IGNOREEOF = 1 << 11,
-    SH_NOLOG = 1 << 12 /* Without an effect: functions are always in the history. */
+    SH_NOLOG = 1 << 12, /* Without an effect: functions are always in the history. */
+    SH_PIPEFAIL = 1 << 13
 };
 
 /* Enough for all of the letters and a null byte. */

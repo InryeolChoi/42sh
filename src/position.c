@@ -176,6 +176,7 @@ void sh_position_operator(struct sh_position *position, enum sh_token_kind kind)
         }
         break;
     case SH_DSEMI:
+    case SH_FALL_THROUGH:
         position->operand = false;
         if (position->cases > 0) {
             begin_pattern(position);

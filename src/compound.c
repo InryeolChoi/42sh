@@ -189,10 +189,16 @@ static bool choose_item(struct sh_state *state, const struct sh_node *node,
 static int run_case(struct sh_state *state, const struct sh_node *node)
 {
     const struct sh_node *item;
+    int status = 0;
 
     if (!choose_item(state, node, &item))
         return sh_compound_abandon(state);
-    return item && item->left ? sh_execute(state, item->left) : 0;
+    for (; item; item = item->right) {
+        status = item->left ? sh_execute(state, item->left) : 0;
+        if (!item->falls_through || state->jump != SH_JUMP_NONE || state->exit_requested)
+            break;
+    }
+    return status;
 }
 
 static int run_if(struct sh_state *state, const struct sh_node *node)

@@ -56,6 +56,7 @@ struct sh_job {
     unsigned long recency;
     char *command;
     bool remember_status; /* Keep this job's last process status. */
+    bool pipefail; /* Its status is the last one that is not 0. */
     size_t capacity;
     size_t count;
     struct sh_process processes[];
@@ -77,6 +78,7 @@ struct sh_jobs_traps {
 
 struct sh_jobs {
     struct sh_job *first; /* Ascending id. */
+    struct sh_job *inherited; /* Those of the shell that this one is a child of. */
     struct sh_completed *completed; /* Finished background statuses, newest first. */
     size_t completed_count;
     unsigned long recency;
@@ -190,13 +192,21 @@ void sh_jobs_notify(struct sh_jobs *jobs, FILE *output);
 void sh_jobs_print(struct sh_jobs *jobs, struct sh_job *job,
     enum sh_job_format format, FILE *output);
 
+/*
+ * Begin the registry of a child, which keeps the jobs of the shell, without discard, only
+ * to show or signal them. sh_jobs_visible gives them as a registry while the child has
+ * none of its own; otherwise it returns jobs.
+ */
+void sh_jobs_inherit(struct sh_jobs *jobs, struct sh_jobs *shell, struct sh_job *discard);
+struct sh_jobs *sh_jobs_visible(struct sh_jobs *jobs, struct sh_jobs *view);
+
 /* Resolve %n, %%, %+, %-, %, %prefix or %?substring; null means current. */
 enum sh_job_lookup sh_jobs_find(const struct sh_jobs *jobs, const char *spec,
     struct sh_job **job);
 
 enum sh_job_state sh_job_state(const struct sh_job *job);
 
-/* Shell status of a stopped or completed job, from its last process. */
+/* Shell status of a stopped or completed job: from its last process, or see pipefail. */
 int sh_job_status(const struct sh_job *job);
 
 /* True when at least one registered job is stopped. */
@@ -233,7 +243,7 @@ void sh_jobs_watch_end(const struct sh_jobs_watch *watch);
 int sh_jobs_wait_pid(struct sh_jobs *jobs, pid_t pid,
     const struct sh_jobs_watch *watch, int *status);
 
-/* Wait for all processes in a job; its status is that of the last one. */
+/* Wait for all processes in a job; for its status see sh_job_status. */
 int sh_jobs_wait_job(struct sh_jobs *jobs, struct sh_job *job,
     const struct sh_jobs_watch *watch, int *status);
 

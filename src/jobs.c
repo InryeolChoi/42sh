@@ -216,6 +216,34 @@ void sh_jobs_destroy(struct sh_jobs *jobs)
     *jobs = (struct sh_jobs){.terminal = -1};
 }
 
+void sh_jobs_inherit(struct sh_jobs *jobs, struct sh_jobs *shell, struct sh_job *discard)
+{
+    struct sh_job *kept = NULL;
+
+    if (shell) {
+        if (discard)
+            sh_job_discard(shell, discard);
+        kept = shell->first ? shell->first : shell->inherited;
+        shell->first = NULL;
+        shell->inherited = NULL;
+        /* Its terminal and signals are not those of a child. */
+        shell->control = false;
+        shell->own_signals = false;
+        sh_jobs_destroy(shell);
+    }
+    sh_jobs_init(jobs, -1);
+    jobs->inherited = kept;
+}
+
+struct sh_jobs *sh_jobs_visible(struct sh_jobs *jobs, struct sh_jobs *view)
+{
+    if (jobs->first || !jobs->inherited)
+        return jobs;
+    /* It is a child already, so it can wait for none of them. */
+    *view = (struct sh_jobs){.first = jobs->inherited, .terminal = -1, .child = true};
+    return view;
+}
+
 struct sh_job *sh_job_new(struct sh_jobs *jobs, const char *command,
     size_t capacity)
 {
@@ -346,12 +374,19 @@ enum sh_job_state sh_job_state(const struct sh_job *job)
 static const struct sh_process *deciding(const struct sh_job *job)
 {
     enum sh_job_state state = sh_job_state(job);
+    const struct sh_process *last = NULL;
 
     for (size_t i = job->count; i-- > 0;) {
-        if (job->processes[i].state == state)
-            return &job->processes[i];
+        const struct sh_process *process = &job->processes[i];
+
+        if (process->state != state)
+            continue;
+        if (!job->pipefail || state != SH_JOB_DONE || process->status != 0 || process->lost)
+            return process;
+        if (!last)
+            last = process;
     }
-    return NULL;
+    return last;
 }
 
 int sh_job_status(const struct sh_job *job)
@@ -412,6 +447,8 @@ static void remember_completed(struct sh_jobs *jobs, pid_t pid, int status)
 static void record(struct sh_jobs *jobs, struct sh_job *job,
     struct sh_process *process, int status)
 {
+    const struct sh_process *last;
+
     /* First: some systems encode a continue as a kind of stop. */
     if (WIFCONTINUED(status))
         set_state(jobs, job, process, SH_JOB_RUNNING, 0);
@@ -419,8 +456,12 @@ static void record(struct sh_jobs *jobs, struct sh_job *job,
         set_state(jobs, job, process, SH_JOB_STOPPED, status);
     else {
         set_state(jobs, job, process, SH_JOB_DONE, status);
-        if (job->remember_status && job->count
-            && &job->processes[job->count - 1] == process)
+        if (!job->remember_status || !job->count)
+            return;
+        last = &job->processes[job->count - 1];
+        if (job->pipefail && sh_job_state(job) == SH_JOB_DONE)
+            remember_completed(jobs, last->pid, deciding(job)->status);
+        else if (!job->pipefail && last == process)
             remember_completed(jobs, process->pid, status);
     }
 }
@@ -619,6 +660,9 @@ int sh_jobs_wait_pid(struct sh_jobs *jobs, pid_t pid,
         }
         return 0;
     }
+    /* This pid stands for the pipeline. */
+    if (owner->pipefail && process == &owner->processes[owner->count - 1])
+        return sh_jobs_wait_job(jobs, owner, watch, status);
     if (process->state == SH_JOB_RUNNING) {
         int signal = await_process(jobs, owner, process, watch);
 

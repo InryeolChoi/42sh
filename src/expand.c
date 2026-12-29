@@ -4,6 +4,7 @@
 #include "arithmetic.h"
 #include "heredoc.h"
 #include "procsub.h"
+#include "quote.h"
 
 #include <errno.h>
 #include <fnmatch.h>
@@ -884,6 +885,23 @@ static bool scan_single_quotes(struct expansion *ex)
     return append_empty(ex) && append(ex, start, (size_t)(end - start), QUOTED);
 }
 
+static bool scan_dollar_quotes(struct expansion *ex)
+{
+    char byte;
+
+    ex->input += 2;
+    if (!append_empty(ex))
+        return false;
+    while (sh_dollar_quote_next(&ex->input, &byte)) {
+        if (!append(ex, &byte, 1, QUOTED))
+            return false;
+    }
+    if (!*ex->input)
+        return fail("unterminated quote");
+    ex->input++;
+    return true;
+}
+
 static bool scan_double_quotes(struct expansion *ex)
 {
     ex->input++;
@@ -925,6 +943,8 @@ static bool scan_text(struct expansion *ex, enum quoting quoting, bool braced)
             ok = scan_arithmetic(ex, quoting);
         } else if (at_substitution(ex->input)) {
             ok = scan_substitution(ex, quoting);
+        } else if (c == '$' && ex->input[1] == '\'' && quoting == UNQUOTED) {
+            ok = scan_dollar_quotes(ex);
         } else if (c == '$') {
             ok = scan_dollar(ex, quoting, origin);
         } else if (c == '\'' && quoting == UNQUOTED) {

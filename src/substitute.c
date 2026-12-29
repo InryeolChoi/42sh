@@ -57,7 +57,7 @@ static void evaluate_child(struct sh_state state, const char *source, const int 
     if (state.interactive)
         sigaction(SIGTERM, &standard, NULL);
     sh_trap_enter_child();
-    sh_jobs_init(&jobs, -1);
+    sh_jobs_inherit(&jobs, state.jobs, NULL);
     state.jobs = &jobs;
     state.interactive = false;
     state.exec_in_place = false;
@@ -102,6 +102,8 @@ char *sh_capture_subshell(const struct sh_state *state, const char *source, int 
 
     if (fflush(NULL) == EOF || pipe(pipefd) != 0)
         return NULL;
+    if (state->jobs && state->jobs->first)
+        sh_jobs_reap(state->jobs);
     child = fork();
     if (child == 0)
         evaluate_child(*state, source, pipefd);

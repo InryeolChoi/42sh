@@ -1,4 +1,5 @@
 #include "heredoc.h"
+#include "quote.h"
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -13,6 +14,11 @@ size_t sh_heredoc_delimiter(const char *raw, char *out)
         if (quote && *raw == quote) {
             quote = '\0';
             raw++;
+        } else if (!quote && *raw == '$' && raw[1] == '\'') {
+            raw += 2;
+            while (sh_dollar_quote_next(&raw, &out[len]))
+                len++;
+            raw += *raw != '\0';
         } else if (!quote && (*raw == '\'' || *raw == '"')) {
             quote = *raw++;
         } else {

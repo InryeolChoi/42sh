@@ -9,7 +9,8 @@
 enum sh_token_kind {
     SH_WORD, SH_NEWLINE, SH_SEMI, SH_AMP, SH_AND, SH_OR, SH_PIPE,
     SH_IN, SH_OUT, SH_APPEND, SH_HEREDOC, SH_HEREDOC_STRIP, SH_DUP_IN,
-    SH_DUP_OUT, SH_CLOBBER, SH_READ_WRITE, SH_END, SH_OPEN, SH_CLOSE, SH_DSEMI
+    SH_DUP_OUT, SH_CLOBBER, SH_READ_WRITE, SH_END, SH_OPEN, SH_CLOSE, SH_DSEMI,
+    SH_FALL_THROUGH /* ";&" */
 };
 
 struct sh_token {
@@ -61,6 +62,7 @@ struct sh_node {
     char **words;
     size_t word_count;
     struct sh_redir *redirs;
+    bool falls_through; /* An SH_ITEM: the list of the next one runs, too. */
     unsigned references; /* Of functions, besides the tree. sh_node_free drops one. */
 };
 

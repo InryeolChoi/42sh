@@ -4,6 +4,7 @@
 #include "jobs.h"
 #include "position.h"
 #include "trap.h"
+#include "quote.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -133,7 +134,7 @@ static void run_list(const struct sh_state *state, const char *list,
         signal(SIGTERM, SIG_DFL);
     sh_trap_enter_child();
     /* The list waits for its own children only. */
-    sh_jobs_init(&jobs, -1);
+    sh_jobs_inherit(&jobs, state->jobs, NULL);
     copy.jobs = &jobs;
     copy.interactive = false;
     copy.exec_in_place = false;
@@ -361,6 +362,10 @@ static bool word_refers(const char *text, const char *name)
     while (*text) {
         if (*text == '\\' && text[1]) {
             text += 2;
+        } else if (text[0] == '$' && text[1] == '\'' && !quoted) {
+            text = sh_dollar_quote_end(text + 2);
+            if (!text)
+                return true;
         } else if (*text == '\'' && !quoted) {
             text = strchr(text + 1, '\'');
             if (!text)

@@ -387,30 +387,33 @@ static void remove_current(void)
 
 /* Expansion */
 
-/* The quote left open at the end of text, or 0. */
-static char open_quote(const char *text)
+/* The quote left open at the end of text, or "". */
+static const char *open_quote(const char *text)
 {
-    char quote = 0;
+    const char *quote = "";
     bool word_start = true;
 
     for (; *text; text++) {
         bool blank = strchr(" \t\n;&|()<>", *text) != NULL;
 
-        if (*text == '\\' && quote != '\'') {
+        if (*text == '\\' && *quote != '\'') {
             if (!*++text)
                 break;
-        } else if (quote) {
-            if (*text == quote)
-                quote = 0;
+        } else if (*quote) {
+            if (*text == quote[strlen(quote) - 1])
+                quote = "";
+        } else if (*text == '$' && text[1] == '\'') {
+            quote = "$'";
+            text++;
         } else if (*text == '\'' || *text == '"') {
-            quote = *text;
+            quote = *text == '"' ? "\"" : "'";
         } else if (*text == '#' && word_start) {
             text += strcspn(text, "\n");
             if (!*text)
                 break;
             blank = true;
         }
-        word_start = blank && !quote;
+        word_start = blank && !*quote;
     }
     return quote;
 }
@@ -418,7 +421,7 @@ static char open_quote(const char *text)
 enum sh_history_result sh_history_expand(const char *before, const char *line,
     char **expanded)
 {
-    char quote = before ? open_quote(before) : 0;
+    const char *quote = before ? open_quote(before) : "";
     size_t length = strlen(line);
     bool newline = length > 0 && line[length - 1] == '\n';
     struct text input = {0};
@@ -429,7 +432,7 @@ enum sh_history_result sh_history_expand(const char *before, const char *line,
 
     *expanded = NULL;
     /* History takes one line, so repeat the quote that is still open. */
-    ok = (!quote || add_text(&input, &quote, 1))
+    ok = add_string(&input, quote)
         && add_text(&input, line, length - newline);
     if (ok) {
         using_history();
@@ -441,7 +444,7 @@ enum sh_history_result sh_history_expand(const char *before, const char *line,
         free(result);
         return SH_HISTORY_ERROR;
     }
-    ok = ok && result && add_string(&output, result + (quote && *result))
+    ok = ok && result && add_string(&output, result + (strncmp(result, quote, strlen(quote)) == 0 ? strlen(quote) : 0))
         && (!newline || add_text(&output, "\n", 1));
     free(result);
     if (!ok) {

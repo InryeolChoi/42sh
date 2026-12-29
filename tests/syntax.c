@@ -74,7 +74,7 @@ static void check(bool ok, const char *what, const char *source)
 
 static const char *const token_names[] = {
     "", "NL", ";", "&", "&&", "||", "|", "<", ">", ">>", "<<", "<<-", "<&", ">&",
-    ">|", "<>", "END", "(", ")", ";;"
+    ">|", "<>", "END", "(", ")", ";;", ";&"
 };
 
 static char dump[4096];
@@ -322,7 +322,7 @@ static void test_failures(void)
         {"a\n;b", 2}, {"a||;b", 3}, {"a|&b", 2}, {"a&&&b", 3}, {"a|||b", 3},
         {"a|\n;", 3}, {">", 1}, {"a >", 3}, {"a >\nb", 3}, {"a > | b", 4},
         {"a <>", 4}, {"a >|", 4}, {"a > |b", 4}, {"a ><b", 3}, {"a 2>3>b", 4}, {"a <<", 4},
-        {"a )", 2}, {"a(b", 2}, {"b;c>x;&", 6},
+        {"a )", 2}, {"a(b", 2}, {"b;c>x;&", 5}, {"a;& b", 1},
     };
     static const struct {
         const char *source;
@@ -331,7 +331,7 @@ static void test_failures(void)
         {"a 'b", 2}, {"a \"b\n", 2}, {"a\"$(b", 2}, {"a ${b", 2}, {"$(a (b)", 0},
         {"$(a 'b)", 4}, {"$(a #)", 0}, {"a `b\\`", 2}, {"a `b\\", 2}, {"a\\", 1},
         {"a \\\n", 2}, {"a&\\\n", 2}, {"a|", 2}, {"a&&", 3}, {"a||\n\n", 5},
-        {"a;b|c&&#x\n", 10}, {"a(", 2},
+        {"a;b|c&&#x\n", 10}, {"a(", 2}, {"a $'b\\'", 2}, {"a $(b $'c\\')", 6},
     };
 
     for (size_t i = 0; i < sizeof syntax / sizeof *syntax; i++)
@@ -384,6 +384,10 @@ static void test_compounds(void)
     parses("f() { a; } >b; c", "(seq (function [f] (group {[a]} 1>[b])) {[c]})");
     parses("f ( )\n\n( a ) && g", "(and (function [f] (sub {[a]})) {[g]})");
     parses("f() for i in a; do b; done", "(function [f] (for [i] [a] {[b]}))");
+    parses("case a in b) c;& d) ;& esac", "(case [a] (item [b] {[c]} (item [d] -)))");
+    parses("a $'b\\' c'd \"$'e\"", "{[a] [$'b\\' c'd] [\"$'e\"]}");
+    parses("x $(case a in b) c;& (d) e; esac) $(echo $')\\'') f",
+        "{[x] [$(case a in b) c;& (d) e; esac)] [$(echo $')\\'')] [f]}");
     parses("! a | b && ! c", "(and (not (pipe {[a]} {[b]})) (not {[c]}))");
     parses("! { a; }", "(not (group {[a]}))");
     parses("{ if a; then b; fi }", "(group (if (parts {[a]} (parts {[b]}))))");

@@ -21,7 +21,8 @@ static const struct {
     {"hashall", 'h', SH_HASHALL}, {"ignoreeof", '\0', SH_IGNOREEOF},
     {"monitor", 'm', SH_MONITOR}, {"noclobber", 'C', SH_NOCLOBBER},
     {"noexec", 'n', SH_NOEXEC}, {"noglob", 'f', SH_NOGLOB}, {"nolog", '\0', SH_NOLOG},
-    {"notify", 'b', SH_NOTIFY}, {"nounset", 'u', SH_NOUNSET}, {"verbose", 'v', SH_VERBOSE},
+    {"notify", 'b', SH_NOTIFY}, {"nounset", 'u', SH_NOUNSET},
+    {"pipefail", '\0', SH_PIPEFAIL}, {"verbose", 'v', SH_VERBOSE},
     {"vi", '\0', VI}, {"xtrace", 'x', SH_XTRACE},
 };
 #define COUNT (sizeof options / sizeof *options)

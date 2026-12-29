@@ -35,6 +35,13 @@ static int diagnostic(const char *name, const char *message)
     return 1;
 }
 
+/* The same for a command that is used wrongly. */
+static int usage(const char *name, const char *message)
+{
+    diagnostic(name, message);
+    return 2;
+}
+
 static int echo_builtin(char *const argv[])
 {
     size_t i = 1;
@@ -253,13 +260,13 @@ static int cd_builtin(struct sh_state *state, char *const argv[])
         }
         for (size_t j = 1; argv[i][j]; j++) {
             if (argv[i][j] != 'L' && argv[i][j] != 'P')
-                return diagnostic("cd", "invalid option");
+                return usage("cd", "invalid option");
             physical = argv[i][j] == 'P';
         }
         i++;
     }
     if (argv[i] && argv[i + 1])
-        return diagnostic("cd", "too many arguments");
+        return usage("cd", "too many arguments");
     print_path = argv[i] && strcmp(argv[i], "-") == 0;
     target = argv[i] && !print_path ? argv[i] : lookup(state, print_path ? "OLDPWD" : "HOME");
     if (!target || !*target)
@@ -413,6 +420,8 @@ static int unset_builtin(struct sh_state *state, char *const argv[])
         i++;
     if (argv[i] && strcmp(argv[i], "--") == 0)
         i++;
+    else if (argv[i] && argv[i][0] == '-' && argv[i][1])
+        return usage("unset", "invalid option") | SH_SPECIAL_ERROR;
     for (; argv[i]; i++) {
         if (functions)
             sh_function_unset(argv[i]);
@@ -477,6 +486,10 @@ static int wait_builtin(struct sh_state *state, char *const argv[])
     int status = 0;
     int signal = 0;
 
+    if (argv[1] && strcmp(argv[1], "--") == 0)
+        argv++;
+    else if (argv[1] && argv[1][0] == '-')
+        return usage("wait", "invalid option");
     if (!state->jobs)
         return 0;
     state->jobs->traps = sh_trap_watched();
@@ -514,10 +527,14 @@ static int job_lookup(struct sh_jobs *jobs, const char *name, const char *spec,
 static int jobs_builtin(struct sh_state *state, char *const argv[])
 {
     size_t first = 1;
+    int status = 0;
     enum sh_job_format format = SH_JOB_SHORT;
+    struct sh_jobs shown;
+    struct sh_jobs *jobs;
 
     if (!state->jobs)
         return 0;
+    jobs = sh_jobs_visible(state->jobs, &shown);
     while (argv[first] && argv[first][0] == '-') {
         const char *option = argv[first++];
 
@@ -528,21 +545,24 @@ static int jobs_builtin(struct sh_state *state, char *const argv[])
         else if (strcmp(option, "-p") == 0)
             format = SH_JOB_PGID;
         else
-            return diagnostic("jobs", "invalid option");
+            return usage("jobs", "invalid option");
     }
-    sh_jobs_reap(state->jobs);
-    if (!argv[first]) {
-        sh_jobs_print(state->jobs, NULL, format, stdout);
-        return 0;
-    }
+    if (jobs == state->jobs)
+        sh_jobs_reap(jobs);
+    if (!argv[first])
+        sh_jobs_print(jobs, NULL, format, stdout);
     for (size_t i = first; argv[i]; i++) {
         struct sh_job *job;
 
-        if (job_lookup(state->jobs, "jobs", argv[i], &job) != 0)
-            return 1;
-        sh_jobs_print(state->jobs, job, format, stdout);
+        if (job_lookup(jobs, "jobs", argv[i], &job) != 0)
+            status = 1;
+        else
+            sh_jobs_print(jobs, job, format, stdout);
     }
-    return 0;
+    /* Printing frees the completed ones. */
+    if (jobs != state->jobs)
+        state->jobs->inherited = jobs->first;
+    return status;
 }
 
 static int resume_job(struct sh_state *state, bool foreground, char *const argv[])
