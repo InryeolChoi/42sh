@@ -149,6 +149,44 @@ try:
     # A command that only reports the status of an interrupt goes on.
     enter(b"for i in 1 2; do sh -c 'exit 130'; echo next$((i+1)); done",
         rb"\nnext2\r\nnext3\r" + END)
+    # With a trap, Ctrl-C ends neither a loop nor the list around wait and read,
+    # but still the line that is being written.
+    enter(b"n=0; trap 'n=$((n+1)); echo T$((n+1))' INT", END)
+    os.write(terminal, b"while test $n -lt 2; do test 1; done; echo end$((1+1))\r")
+    time.sleep(0.3)
+    os.write(terminal, b"\x03")
+    until(rb"T2\r")
+    os.write(terminal, b"\x03")
+    until(rb"T3\r\nend2\r" + END)
+    os.write(terminal, b"sleep 30 & wait; echo w$?\r")
+    time.sleep(0.4)
+    os.write(terminal, b"\x03")
+    until(rb"T4\r\nw130\r" + END)
+    os.write(terminal, b"read x; echo r$?\r")
+    time.sleep(0.4)
+    os.write(terminal, b"\x03")
+    until(rb"T5\r\nr130\r" + END)
+    os.write(terminal, b"echo no$((1+1))")
+    until(rb"1\)\)")
+    os.write(terminal, b"\x03")
+    out = until(rb"T6\r" + END)
+    assert b"no2" not in out, out
+    enter(b"trap - INT; kill %1; wait; jobs; echo gone$((1+1))", rb"\ngone2\r" + END)
+    os.write(terminal, b"while test 1; do test 1; done; echo no$((1+1))\r")
+    out = stop(b"\x03")
+    assert b"no2" not in out, out
+    # SIGTERM does not end an interactive shell, but its commands. A stopped one
+    # goes on to end by it.
+    os.kill(pid, signal.SIGTERM)
+    enter(b"sh -c 'kill $$; echo no'; echo t$?", rb"\nt143\r" + END)
+    os.write(terminal, b"sleep 30\r")
+    stop(b"\x1a")
+    enter(b"kill %1; wait; jobs; echo s$((1+1))", rb"\ns2\r" + END)
+    # The trap runs before the next command.
+    enter(b"trap 'echo U$((1+1))' USR1", END)
+    os.kill(pid, signal.SIGUSR1)
+    enter(b"echo then$((1+1))", rb"U2\r\nthen2\r" + END)
+
     # So does the shell after nesting too deeply.
     enter(b"deep() { deep; }; deep; echo no$((1+1))", rb"too deeply\r" + END)
     enter(b"echo still$((1+1))", rb"\nstill2\r" + END)

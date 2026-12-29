@@ -28,11 +28,11 @@ static const struct rule rules[] = {
     {"fg", "", JOBS}, {"hash", "-r", COMMANDS}, {"jobs", "-l -p", JOBS},
     {"getopts", "", VARIABLES}, {"read", "-d -r", VARIABLES}, {"readonly", "-p", VARIABLES}, {"return", "", NONE}, {"set", "-- -o", FILES}, {"shift", "", NONE},
     {"test", "-b -c -d -e -eq -f -g -ge -gt -L -le -lt -ne -p -r -S -s -u -w -x -z", FILES},
-    {"type", "", COMMANDS}, {"unalias", "-a", ALIASES}, {"unset", "-f -v", VARIABLES},
+    {"trap", "-p", SIGNALS}, {"type", "", COMMANDS}, {"unalias", "-a", ALIASES}, {"unset", "-f -v", VARIABLES},
     {"wait", "", JOBS},
 
     {"cargo", NULL, SUBCOMMANDS}, {"docker", NULL, SUBCOMMANDS}, {"env", NULL, COMMANDS},
-    {"git", NULL, SUBCOMMANDS}, {"gmake", NULL, TARGETS}, {"kill", NULL, NONE},
+    {"git", NULL, SUBCOMMANDS}, {"gmake", NULL, TARGETS}, {"kill", "-l -s", JOBS},
     {"make", NULL, TARGETS}, {"man", NULL, COMMANDS}, {"mkdir", NULL, DIRECTORIES},
     {"nice", NULL, COMMANDS}, {"nohup", NULL, COMMANDS}, {"npm", NULL, SUBCOMMANDS},
     {"printenv", NULL, VARIABLES}, {"rmdir", NULL, DIRECTORIES}, {"sudo", NULL, COMMANDS},

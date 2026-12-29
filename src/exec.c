@@ -10,6 +10,7 @@
 #include "procsub.h"
 #include "redir.h"
 #include "sh_history.h"
+#include "trap.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -175,6 +176,7 @@ static int run_external(const struct sh_state *state, struct sh_state *redir_sta
         pid = fork();
         if (pid == 0) {
             sh_jobs_child(jobs, job, true);
+            sh_trap_enter_child();
             _exit(execute_external(state, redir_state, argv, env, redirs, known, standard));
         }
         if (pid < 0) {
@@ -333,7 +335,7 @@ static bool special_builtin(const char *name)
 {
     static const char *const names[] = {
         ".", "break", "continue", "eval", "exec", "exit", "export", "readonly", "return",
-        "set", "shift", "unset",
+        "set", "shift", "trap", "unset",
     };
 
     for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
@@ -363,6 +365,7 @@ static int exec_builtin(struct sh_state *state, char **argv, struct sh_redir_sav
             sh_history_persist();
         if (state->jobs)
             sh_jobs_release(state->jobs);
+        sh_trap_keep_ignored();
         status = execute_external(state, state, command, env, NULL, NULL, false);
         if (state->jobs)
             sh_jobs_retake(state->jobs);
@@ -674,11 +677,12 @@ static int execute_subshell(struct sh_state *state, const struct sh_node *node)
             struct sh_jobs local;
 
             sh_jobs_child(jobs, job, true);
+            sh_trap_enter_child();
             sh_jobs_destroy(jobs);
             sh_jobs_init(&local, -1);
             state->jobs = &local;
             state->interactive = false;
-            _exit(execute_compound(state, node));
+            _exit(sh_trap_finish(state, execute_compound(state, node)));
         }
         if (pid < 0) {
             perror("42sh: fork");

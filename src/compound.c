@@ -3,6 +3,7 @@
 #include "expansion.h"
 #include "function.h"
 #include "jobs.h"
+#include "trap.h"
 
 #include <errno.h>
 #include <fnmatch.h>
@@ -50,9 +51,10 @@ void sh_compound_check(struct sh_state *state)
         if (signal != SIGINT)
             state->jobs->interruption = 0;
     }
+    sh_trap_run(state);
     if (!state->interactive)
         return;
-    if (sh_editor_take_interrupt()) {
+    if (sh_editor_take_interrupt() && !sh_trap_is_set(SIGINT)) {
         signal = SIGINT;
         state->last_status = 128 + SIGINT;
         if (state->jobs)

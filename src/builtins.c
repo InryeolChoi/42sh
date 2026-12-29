@@ -6,6 +6,8 @@
 #include "script.h"
 #include "test_builtin.h"
 #include "jobs.h"
+#include "kill.h"
+#include "trap.h"
 #include "editor.h"
 #include "function.h"
 #include "input_builtins.h"
@@ -286,7 +288,7 @@ static int name_order(const void *left, const void *right)
     return strcmp((*a)->name, (*b)->name);
 }
 
-static bool print_value(const char *value)
+bool sh_print_quoted(const char *value)
 {
     if (dprintf(STDOUT_FILENO, "'") < 0)
         return false;
@@ -299,7 +301,7 @@ static bool print_value(const char *value)
         }
         value++;
     }
-    return dprintf(STDOUT_FILENO, "'\n") >= 0;
+    return dprintf(STDOUT_FILENO, "'") >= 0;
 }
 
 /* The variables with an attribute, as commands that give it again, or all. */
@@ -334,7 +336,8 @@ static int list_variables(const struct sh_state *state, enum listing wanted)
             continue;
         if (sorted[i]->has_value)
             ok = dprintf(STDOUT_FILENO, "%s%s=", command,
-                         sorted[i]->name) >= 0 && print_value(sorted[i]->value);
+                         sorted[i]->name) >= 0 && sh_print_quoted(sorted[i]->value)
+                && dprintf(STDOUT_FILENO, "\n") >= 0;
         else
             ok = dprintf(STDOUT_FILENO, "%s%s\n", command, sorted[i]->name) >= 0;
         if (!ok) {
@@ -492,6 +495,7 @@ static int wait_builtin(struct sh_state *state, char *const argv[])
 
     if (!state->jobs)
         return 0;
+    state->jobs->traps = sh_trap_watched();
     sh_jobs_watch_begin(state->jobs, &watch);
     /* Ctrl-C may have come just before the watch began. */
     if (sh_editor_take_interrupt())
@@ -501,8 +505,12 @@ static int wait_builtin(struct sh_state *state, char *const argv[])
     for (size_t i = 1; argv[i] && !signal; i++)
         signal = wait_operand(state->jobs, argv[i], &watch, &status);
     sh_jobs_watch_end(&watch);
+    state->jobs->traps = NULL;
     if (!signal)
         return status;
+    /* Its action comes next, and then the command behind this. */
+    if (sh_trap_is_set(signal))
+        return 128 + signal;
     /* It ends the list or loop around this, as with any other command. */
     state->jobs->interruption = signal;
     fputc('\n', stderr);
@@ -601,7 +609,7 @@ static int run_history(struct sh_state *state, const char *source)
 
 const char *const *sh_builtin_names(void)
 {
-    static const char *const names[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test", "wait", "fc", "alias", "unalias", "hash", "break", "continue", "return", "shift", "read", "getopts", ".", "command", "eval", "exec", "readonly", NULL};
+    static const char *const names[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test", "wait", "fc", "alias", "unalias", "hash", "break", "continue", "return", "shift", "read", "getopts", ".", "command", "eval", "exec", "readonly", "trap", "kill", NULL};
 
     return names;
 }
@@ -655,6 +663,10 @@ int sh_run_builtin(struct sh_state *state, char *const argv[])
         return sh_eval_builtin(state, argv);
     if (strcmp(argv[0], "command") == 0)
         return sh_command_builtin(state, argv);
+    if (strcmp(argv[0], "trap") == 0)
+        return sh_trap_builtin(state, argv);
+    if (strcmp(argv[0], "kill") == 0)
+        return sh_kill_builtin(state, argv);
     if (strcmp(argv[0], "read") == 0)
         return sh_read_builtin(state, argv);
     if (strcmp(argv[0], "getopts") == 0)

@@ -2,6 +2,7 @@
 #include "candidates.h"
 #include "editor.h"
 #include "jobs.h"
+#include "trap.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -238,7 +239,7 @@ int sh_read_builtin(struct sh_state *state, char *const argv[])
     if (result == INTERRUPTED) {
         fputc('\n', stderr);
         if (state->jobs)
-            state->jobs->interruption = SIGINT;
+            state->jobs->interruption = sh_trap_is_set(SIGINT) ? 0 : SIGINT;
         result = 128 + SIGINT;
     } else if (result == READ_ERROR) {
         fprintf(stderr, "42sh: read: %s\n", strerror(errno));

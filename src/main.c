@@ -7,6 +7,7 @@
 #include "jobs.h"
 #include "script.h"
 #include "sh_history.h"
+#include "trap.h"
 
 #include <signal.h>
 #include <stdio.h>
@@ -78,7 +79,7 @@ int main(int argc, char **argv, char **envp)
         }
         sh_eval_stream(&state, stdin);
     }
-    status = state.last_status;
+    status = sh_trap_finish(&state, state.last_status);
     if (state.interactive) {
         sh_history_persist();
         sh_history_destroy();
@@ -86,6 +87,7 @@ int main(int argc, char **argv, char **envp)
     sh_jobs_reap(&jobs);
     sh_jobs_destroy(&jobs);
     sh_function_destroy();
+    sh_trap_destroy();
     sh_alias_destroy();
     sh_hash_destroy();
     sh_state_destroy(&state);

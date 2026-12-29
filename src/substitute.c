@@ -1,6 +1,7 @@
 #include "shell.h"
 #include "jobs.h"
 #include "procsub.h"
+#include "trap.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -53,6 +54,9 @@ static void evaluate_child(struct sh_state state, const char *source, const int 
     sigemptyset(&standard.sa_mask);
     sigaction(SIGINT, &standard, NULL);
     sigaction(SIGQUIT, &standard, NULL);
+    if (state.interactive)
+        sigaction(SIGTERM, &standard, NULL);
+    sh_trap_enter_child();
     sh_jobs_init(&jobs, -1);
     state.jobs = &jobs;
     state.interactive = false;
@@ -60,6 +64,7 @@ static void evaluate_child(struct sh_state state, const char *source, const int 
     state.exit_requested = false;
     if (!sh_eval_text(&state, source))
         state.last_status = 0;
+    state.last_status = sh_trap_finish(&state, state.last_status);
     if (fflush(NULL) == EOF && state.last_status == 0)
         state.last_status = 1;
     sh_jobs_destroy(&jobs);

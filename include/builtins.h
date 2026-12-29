@@ -6,6 +6,9 @@
 /* All of them, with a null at the end. */
 const char *const *sh_builtin_names(void);
 bool sh_is_builtin(const char *name);
+/* Write a value to the standard output so that the shell reads it as it is. */
+bool sh_print_quoted(const char *value);
+
 /*
  * Added to the status by a special builtin after an error that ends a shell which
  * is not interactive.

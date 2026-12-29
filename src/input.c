@@ -6,6 +6,7 @@
 #include "editor.h"
 #include "jobs.h"
 #include "sh_history.h"
+#include "trap.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -243,6 +244,7 @@ static bool evaluate(struct sh_state *state, FILE *input, size_t first_line,
             used = 0;
             state->last_status = 130;
             handled = true;
+            sh_trap_run(state);
             continue;
         }
         if (len < 0) {
@@ -260,8 +262,11 @@ static bool evaluate(struct sh_state *state, FILE *input, size_t first_line,
             }
             break;
         }
-        if (!used)
+        if (!used) {
             state->line = first_line + lines;
+            /* What came while the shell waited for the line. */
+            sh_trap_run(state);
+        }
         lines++;
         if (editing) {
             enum sh_history_result expansion = expand_line(state, &source, &used, line);

@@ -26,11 +26,8 @@ char *sh_standard_path_find(const char *name)
 /* The alias as input that defines it. */
 static bool print_alias(const char *name, const char *value)
 {
-    bool ok = dprintf(STDOUT_FILENO, "alias %s='", name) >= 0;
-
-    for (; ok && *value; value++)
-        ok = dprintf(STDOUT_FILENO, *value == '\'' ? "'\\''" : "%c", *value) >= 0;
-    return ok && dprintf(STDOUT_FILENO, "'\n") >= 0;
+    return dprintf(STDOUT_FILENO, "alias %s=", name) >= 0 && sh_print_quoted(value)
+        && dprintf(STDOUT_FILENO, "\n") >= 0;
 }
 
 static bool print_kind(const char *name, const char *kind, bool brief)
