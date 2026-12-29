@@ -37,6 +37,14 @@ def default_interrupt():
     signal.signal(signal.SIGINT, signal.SIG_DFL)
 
 
+def drain(seconds):
+    global pending
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if select.select([tty], [], [], 0.1)[0]:
+            pending += os.read(tty, 4096)
+
+
 def run(line):
     os.write(tty, line + b"\r")
     return read_until(PROMPT)
@@ -198,6 +206,25 @@ def failed_source_in_a_pipeline_group_keeps_the_line():
     assert b"\r\n4343\r\n" in output, output
 
 
+def stopped_job_in_a_loop_keeps_the_rest_of_the_line():
+    os.write(tty, b"for i in 1 2 3; do sleep 30; echo turn=$i; done; echo after=$i\r")
+    read_until(b"\r\n")
+    drain(1.0)
+    os.write(tty, b"\x1a")
+    output = read_until(PROMPT, seconds=15)
+    assert b"\r\nafter=1\r\n" in output, output
+    assert b"turn=1" not in output, output
+    run(b"kill -9 %%; wait")
+    os.write(tty, b"while true; do sleep 30; echo turn=$i; done; echo after\r")
+    read_until(b"\r\n")
+    drain(1.0)
+    os.write(tty, b"\x1a")
+    output = read_until(PROMPT, seconds=15)
+    assert b"\r\nafter\r\n" in output, output
+    assert b"turn=" not in output.split(b"\r\n", 1)[1], output
+    run(b"kill -9 %%; wait")
+
+
 try:
     read_until(PROMPT)
     background_readers_stop()
@@ -209,6 +236,7 @@ try:
     signals_reach_jobs_that_just_started()
     failed_source_in_a_pipeline_group_keeps_the_line()
     interrupted_first_stage_ends_the_loop()
+    stopped_job_in_a_loop_keeps_the_rest_of_the_line()
     interrupt_trap_lets_the_line_continue()
     interrupted_script_runs_its_traps()
     os.write(tty, b"exit\r")

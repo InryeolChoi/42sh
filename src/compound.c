@@ -89,8 +89,12 @@ void sh_handle_interruption(struct sh_state *state)
     }
     if (signal == SIGINT)
         state->last_status = 128 + SIGINT;
-    if (signal == SIGINT || (signal && state->loop_depth > 0))
+    if (signal == SIGINT) {
         state->jump = SH_JUMP_INTERRUPT;
+    } else if (signal && state->loop_depth > 0) {
+        state->jump = SH_JUMP_BREAK;
+        state->jump_count = state->loop_depth;
+    }
 }
 
 static bool loop_should_end(struct sh_state *state)
