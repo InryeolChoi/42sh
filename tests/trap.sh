@@ -17,7 +17,7 @@ check() {
     printf '%s\n' "$1" >script
     python3 -c '
 import os, signal, sys
-for number in (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
+for number in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
     signal.signal(number, signal.SIG_DFL)
 os.execv(sys.argv[1], sys.argv[1:])' "$shell" script >out 2>err </dev/null \
         || echo "status $?" >>out
@@ -91,6 +91,37 @@ sig'
 check 'trap "" USR1; sleep 0.5 & (sleep 0.1; kill -USR1 $$) & wait; echo $?' '0'
 check 'trap "echo t" CHLD; sleep 0.2 & wait $! ; trap - CHLD; echo $? >/dev/null' 't'
 
+# The action for the end also runs when a signal without one ends the shell
+for signal in 1 2 15; do
+    check "trap 'echo bye' EXIT; kill -$signal \$\$; echo no" "bye
+status $((128 + signal))"
+done
+check 'trap "echo bye" EXIT; (sleep 0.3; kill $$) & sleep 5; echo no' 'bye
+status 143'
+check 'trap "echo bye" EXIT; (sleep 0.3; kill $$) & sleep 5 & wait $!; echo no' 'bye
+status 143'
+check 'trap "echo bye" EXIT; (sleep 0.3; kill $$) >o & x=$(sleep 5); echo no' 'bye
+status 143'
+check 'trap "echo bye" EXIT; (sleep 0.3; kill $$) & while :; do :; done' 'bye
+status 143'
+check 'trap "echo bye; exit 3" EXIT; kill $$' 'bye
+status 143'
+check 'trap "echo bye; kill $$; echo no" EXIT; kill $$' 'bye
+status 143'
+check 'trap "echo bye" EXIT; { kill $$; } >o; echo no' 'bye
+status 143'
+check 'trap "echo bye" EXIT; trap "echo t" TERM; kill $$; trap - TERM; kill $$; echo no' 't
+bye
+status 143'
+check 'trap "echo bye" EXIT; trap "" TERM; kill $$; echo on' 'on
+bye'
+check 'trap "echo bye" EXIT; trap - EXIT; kill $$; echo no' 'status 143'
+check 'trap "echo bye" EXIT; (sh -c "kill \$PPID"; echo no); echo $?' '143
+bye'
+check '(trap "echo in" EXIT; sh -c "kill \$PPID"; echo no); echo $?' 'in
+143'
+check '(trap "echo in" EXIT) >o; cat o' 'in'
+
 # A background job still ignores the keyboard
 check 'trap "echo t" INT; sleep 0.3 & sh -c "kill -INT $!"; wait $!; echo $?' '0'
 check 'trap "echo t" INT QUIT; (sh -c "kill -INT \$PPID; kill -QUIT \$PPID"; echo in) & wait $!; echo $?' 'in
@@ -110,6 +141,19 @@ check 'trap "echo t" term; trap; trap 15; trap; echo $?' 'trap -- '\''echo t'\''
 0'
 check 'trap "x" NOPE; echo $?' '1'
 check 'trap "echo t" INT; trap 2 15; trap; echo $?' '0'
+
+check 'trap "" INT; trap -p INT TERM EXIT' 'trap -- '\'''\'' INT
+trap -- - TERM
+trap -- - EXIT'
+check 'saved=$(trap -p INT TERM); trap "echo t" INT TERM; eval "$saved"; trap; trap -p INT' 'trap -- - INT'
+check 'trap "echo t" TERM; saved=$(trap -p); trap - TERM; trap "echo u" INT; eval "$saved"; trap' 'trap -- '\''echo t'\'' TERM'
+check 'trap "echo t" TERM; (trap -p TERM INT)' 'trap -- '\''echo t'\'' TERM
+trap -- - INT'
+ignored=$(trap '' USR1; "$shell" -c 'trap -p USR1')
+if [ "$ignored" != "trap -- '' USR1" ]; then
+    printf 'trap: ignored since the start\ngot:  %s\n' "$ignored" >&2
+    exit 1
+fi
 
 # kill
 check 'kill -l 15; kill -l 143' 'TERM

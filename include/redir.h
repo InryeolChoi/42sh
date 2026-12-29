@@ -30,6 +30,9 @@ int sh_redir_begin(struct sh_state *state, const struct sh_redir *redirs,
 /* Instead of sh_redir_end: what was applied stays. Accepts null. */
 void sh_redir_keep(struct sh_redir_saved *saved);
 
+void sh_redir_restore_all(void);
+void sh_redir_enter_child(void);
+
 /* Restore and release; accepts null. Returns 1 if a descriptor was lost. */
 int sh_redir_end(struct sh_redir_saved *saved);
 

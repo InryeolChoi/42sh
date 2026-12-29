@@ -1,6 +1,7 @@
 #include "input_builtins.h"
 #include "candidates.h"
 #include "editor.h"
+#include "fatal_signal.h"
 #include "jobs.h"
 #include "prompt.h"
 #include "trap.h"
@@ -50,7 +51,9 @@ static int next_byte(const sigset_t *while_waiting)
     do {
         if (while_waiting && wait_for_input(while_waiting) == INTERRUPTED)
             return INTERRUPTED;
+        sh_fatal_signal_wait_begin();
         length = read(STDIN_FILENO, &byte, 1);
+        sh_fatal_signal_wait_end();
     } while (length < 0 && errno == EINTR);
     if (length < 0)
         return READ_ERROR;

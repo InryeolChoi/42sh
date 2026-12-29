@@ -96,9 +96,11 @@ struct sh_state {
     size_t command_begin;
     size_t command_end;
     bool exit_warning;
+    bool runs_in_own_process;
     bool exec_in_place;
     int last_status;
     bool interactive;
+    bool started_interactive;
     bool reads_input; /* Commands come from the standard input. */
     bool exit_requested;
     pid_t last_pid;

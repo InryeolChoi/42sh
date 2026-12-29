@@ -108,7 +108,12 @@ bool sh_trap_is_set(int signal)
     return false;
 }
 
-void sh_trap_enter_child(void)
+void sh_trap_enter_child(struct sh_state *state)
+{
+    (void)state;
+}
+
+void sh_redir_enter_child(void)
 {
 }
 

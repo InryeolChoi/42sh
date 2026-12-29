@@ -1,4 +1,5 @@
 #include "jobs.h"
+#include "fatal_signal.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -350,7 +351,8 @@ pid_t sh_jobs_fork(struct sh_jobs *jobs, const struct sh_job *job, bool foregrou
 
     /* In a script with a trap the signal may be meant for the shell alone. */
     sigaction(SIGINT, NULL, &action);
-    pid = sh_fork(foreground && (jobs->own_signals || action.sa_handler == SIG_DFL), &before);
+    pid = sh_fork(foreground && (jobs->own_signals || action.sa_handler == SIG_DFL
+        || sh_fatal_signal_is_caught(SIGINT)), &before);
     if (pid == 0) {
         /* This also drops one that has come. */
         if (!foreground)
@@ -536,7 +538,9 @@ static bool wait_process(struct sh_jobs *jobs, struct sh_job *job,
     pid_t pid;
 
     do {
+        sh_fatal_signal_wait_begin();
         pid = waitpid(process->pid, &status, options);
+        sh_fatal_signal_wait_end();
     } while (pid < 0 && errno == EINTR);
     if (pid == 0)
         return false;
@@ -614,7 +618,7 @@ void sh_jobs_watch_begin(const struct sh_jobs *jobs, struct sh_jobs_watch *watch
     sigaddset(&held, SIGCHLD);
     /* A shell without a handler is meant to end by SIGINT, or to ignore it. */
     if (watch->interrupt.sa_handler != SIG_DFL
-        && watch->interrupt.sa_handler != SIG_IGN)
+        && watch->interrupt.sa_handler != SIG_IGN && !sh_fatal_signal_is_caught(SIGINT))
         sigaddset(&held, SIGINT);
     if (jobs->control)
         sigaddset(&held, SIGTSTP);
@@ -655,7 +659,9 @@ static int await_process(struct sh_jobs *jobs, struct sh_job *job,
 
         if (wait_signal || trapped)
             return wait_signal ? wait_signal : trapped;
+        sh_fatal_signal_wait_begin();
         sigsuspend(&wake_mask);
+        sh_fatal_signal_wait_end();
     }
     return 0;
 }

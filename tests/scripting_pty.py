@@ -52,8 +52,9 @@ def start(line):
     then macOS holds up the shell where it sets the terminal.
     """
     os.write(terminal, line + b"\r")
-    until(rb"\r\n")
+    output = until(rb"\r\n")
     time.sleep(0.4)
+    return output
 
 
 def stop(key):
@@ -210,15 +211,15 @@ try:
         (b"sleep 2 | { cat; echo pipeline; } &", b"pipeline"),
         (b"later &", b"function"),
     ):
-        enter(job, END)
+        out = enter(job, END)
         os.write(terminal, b"dropped")
-        until(rb"dropped")
+        out += until(rb"dropped")
         os.write(terminal, b"\x03")
-        until(END)
-        start(b"sleep 30")
-        stop(b"\x03")
-        out = enter(b"wait $!; echo status$?", rb"\nstatus\d+\r")
-        assert b"\n" + word + b"\r" in out, (job, out)
+        out += until(END)
+        out += start(b"sleep 30")
+        out += stop(b"\x03")
+        out += enter(b"wait $!; echo status$?", rb"\nstatus\d+\r")
+        assert word + b"\r" in out, (job, out)
         assert b"status0" in out, (job, out)
     enter(b"set -m", END)
     # A script with job control ends when Ctrl-C ends its job.
@@ -245,6 +246,17 @@ try:
     enter(b"sleep 30 &", END)
     enter(b"jobs | cat", rb"\n\[\d+\] \+ Running sleep 30 &\r" + END)
     enter(b"kill $(jobs -p %%); wait $!; echo gone$?", rb"\ngone143\r\n[^$]*" + re.escape(PROMPT))
+    for stage in (b"(sleep 0.2 & wait; echo quiet)", b"{ sleep 0.2 & wait; echo quiet; }",
+                  b"if true; then sleep 0.2 & wait; echo quiet; fi", b"quiet"):
+        enter(b"quiet() { sleep 0.2 & wait; echo quiet; }", END)
+        out = enter(stage + b" | cat", rb"\nquiet\r" + END)
+        assert not re.search(rb"\[\d+\] \d", out), (stage, out)
+    for stage in (b"(trap 'echo ended' EXIT; sh -c 'kill $PPID'; echo no) | cat",
+                  b"{ trap 'echo ended' EXIT; sh -c 'kill $PPID'; echo no; } | cat"):
+        out = enter(stage, rb"\nended\r" + END)
+        assert b"\nno\r" not in out, (stage, out)
+    for stage in (b"(echo $-)", b"{ echo $-; } | cat", b"echo $- | cat"):
+        enter(stage, rb"\n[a-z]*i[a-z]*\r" + END)
     enter(b"set -o pipefail", END)
     start(b"sleep 30 | true")
     stop(b"\x03")
