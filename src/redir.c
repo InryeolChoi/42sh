@@ -1,4 +1,5 @@
 #include "redir.h"
+#include "expansion.h"
 #include "heredoc.h"
 
 #include <errno.h>
@@ -17,7 +18,10 @@ struct sh_redir_saved {
     int copy;  /* Duplicate of the original, or -1 if fd was closed. */
     int flags; /* Original descriptor flags. */
     struct sh_redir_saved *next;
+    struct sh_redir_saved *outer;
 };
+
+static struct sh_redir_saved *active_scope;
 
 static int redir_error(const char *subject, const char *reason)
 {
@@ -100,9 +104,11 @@ static bool redir_number(const char *text, int *number)
  */
 static bool redir_hidden(const struct sh_redir_saved *saved, int fd)
 {
-    for (; saved; saved = saved->next) {
-        if (saved->copy == fd)
-            return true;
+    for (const struct sh_redir_saved *scope = saved; scope; scope = scope->outer) {
+        for (const struct sh_redir_saved *entry = scope; entry; entry = entry->next) {
+            if (entry->copy == fd)
+                return true;
+        }
     }
     return false;
 }
@@ -172,40 +178,36 @@ static int redir_write_all(int fd, const char *text)
     return 0;
 }
 
-static int redir_write_body(const struct sh_state *state, int writer,
-                            const struct sh_redir *redir)
-{
-    char *expanded;
-    int result;
-
-    if (!redir->heredoc_expand)
-        return redir_write_all(writer, redir->heredoc);
-    expanded = sh_expand_heredoc(state, redir->heredoc);
-    if (!expanded)
-        return EINVAL;
-    result = redir_write_all(writer, expanded);
-    free(expanded);
-    return result;
-}
-
 /* A file, unlike a pipe, holds any amount of text before anyone reads it. */
-static int redir_heredoc(const struct sh_state *state,
+static int redir_heredoc(struct sh_state *state,
     const struct sh_redir *redir)
 {
-    const struct sh_var *directory = sh_var_find(state, "TMPDIR");
+    const struct sh_var *directory;
+    const char *body = redir->heredoc;
+    char *expanded = NULL;
     int reader = -1;
     int writer = -1;
     int error = ENOENT;
 
     if (!redir->heredoc)
         return redir_error("here-document", "missing body");
+    if (redir->heredoc_expand) {
+        expanded = sh_expand_heredoc(state, redir->heredoc);
+        if (!expanded)
+            return SH_REDIR_EXPANSION;
+        body = expanded;
+    }
+    directory = sh_var_find(state, "TMPDIR");
     if (directory && *directory->value)
         error = redir_temp_in(directory->value, &reader, &writer);
     if (error)
         error = redir_temp_in("/tmp", &reader, &writer);
-    if (error)
+    if (error) {
+        free(expanded);
         return redir_error("here-document", strerror(error));
-    error = redir_write_body(state, writer, redir);
+    }
+    error = redir_write_all(writer, body);
+    free(expanded);
     if (close(writer) < 0 && errno != EINTR && !error)
         error = errno;
     if (error) {
@@ -215,7 +217,7 @@ static int redir_heredoc(const struct sh_state *state,
     return redir_move(reader, redir->fd);
 }
 
-static int redir_one(const struct sh_state *state, const struct sh_redir *redir,
+static int redir_one(struct sh_state *state, const struct sh_redir *redir,
     const struct sh_redir_saved *saved)
 {
     bool dup = redir->kind == SH_DUP_IN || redir->kind == SH_DUP_OUT;
@@ -227,27 +229,22 @@ static int redir_one(const struct sh_state *state, const struct sh_redir *redir,
         return redir_fd_error(redir->fd, EBADF);
     if (redir->kind == SH_HEREDOC)
         return redir_heredoc(state, redir);
-    word = sh_expand_word(state, redir->word);
+    word = sh_expand_string(state, redir->word);
     if (!word)
-        return redir_error(redir->word, "expansion failed");
+        return SH_REDIR_EXPANSION;
     result = dup ? redir_dup(redir, word, saved) : redir_file(redir, word);
     free(word);
     return result;
 }
 
-static int redir_list(const struct sh_state *state,
+static int redir_list(struct sh_state *state,
     const struct sh_redir *redirs, const struct sh_redir_saved *saved)
 {
-    for (; redirs; redirs = redirs->next) {
-        if (redir_one(state, redirs, saved) != 0)
-            return 1;
-    }
-    return 0;
-}
+    int result = 0;
 
-int sh_redir_apply(const struct sh_state *state, const struct sh_redir *redirs)
-{
-    return redir_list(state, redirs, NULL);
+    for (; redirs && result == 0; redirs = redirs->next)
+        result = redir_one(state, redirs, saved);
+    return result;
 }
 
 static bool redir_targets(const struct sh_redir *redirs, int fd)
@@ -273,6 +270,33 @@ static int redir_copy(const struct sh_redir *redirs, int fd)
     return copy;
 }
 
+static bool relocate_hidden(const struct sh_redir *redirs)
+{
+    for (struct sh_redir_saved *scope = active_scope; scope; scope = scope->outer) {
+        for (struct sh_redir_saved *entry = scope; entry; entry = entry->next) {
+            int fd;
+
+            if (entry->copy < 0 || !redir_targets(redirs, entry->copy))
+                continue;
+            fd = redir_copy(redirs, entry->copy);
+            if (fd < 0) {
+                redir_fd_error(entry->fd, errno);
+                return false;
+            }
+            close(entry->copy);
+            entry->copy = fd;
+        }
+    }
+    return true;
+}
+
+int sh_redir_apply(struct sh_state *state, const struct sh_redir *redirs)
+{
+    if (!relocate_hidden(redirs))
+        return 1;
+    return redir_list(state, redirs, active_scope);
+}
+
 /* A repeated fd is saved again; restoring both copies is harmless. */
 static int redir_save(const struct sh_redir *redirs, int fd,
     struct sh_redir_saved **saved)
@@ -294,20 +318,28 @@ static int redir_save(const struct sh_redir *redirs, int fd,
         }
     }
     entry->next = *saved;
+    entry->outer = NULL;
     *saved = entry;
     return 0;
 }
 
-int sh_redir_begin(const struct sh_state *state, const struct sh_redir *redirs,
+int sh_redir_begin(struct sh_state *state, const struct sh_redir *redirs,
     struct sh_redir_saved **saved)
 {
     int result = 0;
 
     *saved = NULL;
+    if (!relocate_hidden(redirs))
+        return 1;
     for (const struct sh_redir *r = redirs; r && result == 0; r = r->next)
         result = redir_save(redirs, r->fd, saved);
-    if (result == 0)
-        result = redir_list(state, redirs, *saved);
+    if (result == 0) {
+        if (*saved) {
+            (*saved)->outer = active_scope;
+            active_scope = *saved;
+        }
+        result = redir_list(state, redirs, active_scope);
+    }
     if (result != 0) {
         sh_redir_end(*saved);
         *saved = NULL;
@@ -319,6 +351,8 @@ int sh_redir_end(struct sh_redir_saved *saved)
 {
     int result = 0;
 
+    if (saved && saved == active_scope)
+        active_scope = saved->outer;
     while (saved) {
         struct sh_redir_saved *next = saved->next;
 
