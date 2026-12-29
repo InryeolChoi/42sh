@@ -57,14 +57,23 @@ expect 'echo $1' 'f' -s f
 expect 'read x
 hello
 echo $x' 'hello' -s
-expect '' 'f x 
+space=' '
+expect '' 'f x'"$space"'
 status 1' -e f x
-expect '' 'f y 
+expect '' 'f y'"$space"'
 after 1' -- f y
 expect '' 'f -e -c
 after 2' f -e -c
-expect '' 'f a 
+expect '' 'f a'"$space"'
 after 1' - f a
+expect 'mkdir unclosed; cd unclosed; >"[x"; >"x["; >"[]"; echo [*; echo *[; echo *[]; echo [[:alpha:]*; echo [a*' '[] [x
+x[
+[]
+[[:alpha:]*
+[a*' -s
+expect 'case "[x" in [*) echo match;; esac; case "a[" in *[) echo match;; esac; v="[ab"; echo ${v#[}' 'match
+match
+ab' -s
 expect '' '' -n f
 expect '' 'status 127' -- ./none
 
