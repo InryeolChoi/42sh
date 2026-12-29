@@ -9,12 +9,15 @@ struct sh_jobs;
 
 #define SH_EDITOR_INTERRUPTED (-2)
 
+/* What a line is for: a command, more of one, or the text of a here-document. */
+enum sh_editor_purpose { SH_EDITOR_COMMAND, SH_EDITOR_CONTINUATION, SH_EDITOR_TEXT };
+
 /*
  * A successful line includes a trailing newline, like getline. While waiting
  * for input, changes of jobs are collected but not reported; jobs may be null.
  */
-ssize_t sh_editor_getline(char **line, size_t *capacity, bool continued,
-                          struct sh_jobs *jobs);
+ssize_t sh_editor_getline(char **line, size_t *capacity,
+                          enum sh_editor_purpose purpose, struct sh_jobs *jobs);
 /*
  * Read the user's inputrc and add the keys that Readline has no function for. The
  * history must be ready.

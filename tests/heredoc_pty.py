@@ -36,6 +36,14 @@ def until(marker):
     return result
 
 
+def until_prompt(marker):
+    """Read up to the marker and the next prompt, which can come together."""
+    result = until(marker)
+    if PROMPT not in result[result.rindex(marker):]:
+        result += until(PROMPT)
+    return result
+
+
 try:
     until(PROMPT)
     os.write(terminal, b"cat <<-END\r")
@@ -46,6 +54,24 @@ try:
     out = until(PROMPT)
     assert b"stripped" in out, out
     assert b"\tstripped" not in out, out
+
+    # Everything at once, as when it is pasted. What follows is a command again.
+    os.write(terminal, b"cat <<-END\r\tahead$((1+1))\r\tEND\recho next$((1+1))\r")
+    out = until_prompt(b"next2\r\n")
+    assert b"ahead2\r\n" in out, out
+    # An interrupt drops the command.
+    os.write(terminal, b"cat <<END\rtext\r")
+    until(b"> text\r\n")
+    time.sleep(0.2)
+    os.write(terminal, b"\x03")
+    until(PROMPT)
+    os.write(terminal, b"echo status$?\r")
+    until_prompt(b"status130\r\n")
+    # So does the end of the input, but the shell goes on.
+    os.write(terminal, b"cat <<END\rtext\r\x04")
+    until_prompt(b"unexpected end of here-document")
+    os.write(terminal, b"echo status$?\r")
+    until_prompt(b"status2\r\n")
     os.write(terminal, b"\x04")
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:

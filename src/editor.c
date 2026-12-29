@@ -235,20 +235,24 @@ static void prepare_terminal(int meta)
     }
 }
 
-ssize_t sh_editor_getline(char **line, size_t *capacity, bool continued,
-                          struct sh_jobs *jobs)
+ssize_t sh_editor_getline(char **line, size_t *capacity,
+                          enum sh_editor_purpose purpose, struct sh_jobs *jobs)
 {
+    int inhibited = rl_inhibit_completion;
     struct child_watch saved;
     ssize_t result = -1;
 
     ready = false;
     ready_line = NULL;
-    continuing = continued;
+    continuing = purpose != SH_EDITOR_COMMAND;
+    /* Tabs are part of the text, and "<<-" removes them. */
+    if (purpose == SH_EDITOR_TEXT)
+        rl_inhibit_completion = 1;
     rl_catch_signals = 0;
     rl_outstream = stderr;
     rl_getc_function = read_key;
     rl_prep_term_function = prepare_terminal;
-    rl_callback_handler_install(continued ? "> " : "42sh$ ", receive);
+    rl_callback_handler_install(continuing ? "> " : "42sh$ ", receive);
     watch_children(&saved);
     watch = &saved;
     while (!interrupted && !ready) {
@@ -270,6 +274,7 @@ ssize_t sh_editor_getline(char **line, size_t *capacity, bool continued,
         rl_callback_handler_remove();
     }
     unwatch_children(&saved);
+    rl_inhibit_completion = inhibited;
     if (sh_editor_take_interrupt()) {
         fputc('\n', stderr);
         result = SH_EDITOR_INTERRUPTED;
