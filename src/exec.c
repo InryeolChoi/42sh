@@ -287,18 +287,10 @@ static bool apply_assignments(struct sh_state *state, struct sh_state *shell,
     return true;
 }
 
-/* A failed expansion ends a noninteractive shell. It was already reported. */
-static int expansion_failed(struct sh_state *state)
-{
-    if (!state->interactive)
-        state->exit_requested = true;
-    return 1;
-}
-
 /* The status after sh_redir_begin failed for a command run by the shell. */
 static int redirection_failed(struct sh_state *state, int result)
 {
-    return result == SH_REDIR_EXPANSION ? expansion_failed(state) : 1;
+    return result == SH_REDIR_EXPANSION ? sh_compound_abandon(state) : 1;
 }
 
 static bool expand_words(struct sh_state *state, const struct sh_node *node,
@@ -427,7 +419,7 @@ static int run_here_with_assignments(struct sh_state *state, const struct sh_nod
         status = sh_function_find(argv[0]) ? run_function(state, argv, node->redirs)
                                            : builtin(state, state, argv, node->redirs);
     else
-        status = expansion_failed(state);
+        status = sh_compound_abandon(state);
     for (size_t i = 0; i < first; i++) {
         char *name = assignment_name(node->words[i]);
 
@@ -458,7 +450,7 @@ static int run_with_assignments(struct sh_state *state, const struct sh_node *no
     }
     if (special_builtin(argv[0])) {
         if (!apply_assignments(state, NULL, node, first, true, NULL))
-            return expansion_failed(state);
+            return sh_compound_abandon(state);
         return builtin(state, state, argv, node->redirs);
     }
     if (strcmp(argv[0], "fc") == 0)
@@ -466,7 +458,7 @@ static int run_with_assignments(struct sh_state *state, const struct sh_node *no
     if (!copy_state(&child, state))
         return 1;
     if (!apply_assignments(&child, state, node, first, true, NULL)) {
-        status = expansion_failed(state);
+        status = sh_compound_abandon(state);
     } else {
         if (sh_is_builtin(argv[0])) {
             status = builtin(&child, state, argv, node->redirs);
@@ -499,7 +491,7 @@ static int run_without_command(struct sh_state *state, const struct sh_node *nod
     if (result != 0)
         return redirection_failed(state, result);
     if (!apply_assignments(state, NULL, node, count, false, &status))
-        status = expansion_failed(state);
+        status = sh_compound_abandon(state);
     return sh_redir_end(saved) != 0 ? 1 : status;
 }
 
@@ -526,7 +518,7 @@ static int command(struct sh_state *state, const struct sh_node *node)
     if (!expanded || fields.count == 0 || strcmp(fields.items[0], "exit") != 0)
         state->exit_warning = false;
     if (!expanded)
-        status = expansion_failed(state);
+        status = sh_compound_abandon(state);
     else if (fields.count == 0)
         status = run_without_command(state, node, first, substatus);
     else

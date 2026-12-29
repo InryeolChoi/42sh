@@ -14,16 +14,21 @@
 /* Compounds and functions within each other, for the sake of the C stack. */
 #define MAX_DEPTH 1000
 
+int sh_compound_abandon(struct sh_state *state)
+{
+    if (state->interactive)
+        state->jump = SH_JUMP_INTERRUPT;
+    else
+        state->exit_requested = true;
+    return 1;
+}
+
 bool sh_compound_enter(struct sh_state *state)
 {
     if (state->depth >= MAX_DEPTH) {
         fputs("42sh: commands nested too deeply\n", stderr);
         /* Without this, every caller would go on and fail again. */
-        if (state->interactive)
-            state->jump = SH_JUMP_INTERRUPT;
-        else
-            state->exit_requested = true;
-        state->last_status = 1;
+        state->last_status = sh_compound_abandon(state);
         return false;
     }
     state->depth++;
@@ -120,8 +125,7 @@ static int run_for(struct sh_state *state, const struct sh_node *node)
     for (size_t i = 1; i < node->word_count; i++) {
         if (!sh_expand_fields(state, node->words[i], &fields, NULL)) {
             sh_fields_destroy(&fields);
-            state->exit_requested = !state->interactive;
-            return 1;
+            return sh_compound_abandon(state);
         }
     }
     for (size_t i = 0; i < fields.count; i++) {
@@ -167,10 +171,8 @@ static int run_case(struct sh_state *state, const struct sh_node *node)
 {
     const struct sh_node *item;
 
-    if (!choose_item(state, node, &item)) {
-        state->exit_requested = !state->interactive;
-        return 1;
-    }
+    if (!choose_item(state, node, &item))
+        return sh_compound_abandon(state);
     return item && item->left ? sh_execute(state, item->left) : 0;
 }
 
