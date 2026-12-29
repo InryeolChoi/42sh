@@ -131,6 +131,35 @@ static void free_job(struct sh_job *job)
     free(job);
 }
 
+/* How the shell itself handles the signals while it has released them. */
+static struct sigaction own_actions[SH_JOBS_SIGNALS];
+
+void sh_jobs_release(struct sh_jobs *jobs)
+{
+    if (!jobs->control)
+        return;
+    for (size_t i = 0; i < SH_JOBS_SIGNALS; i++)
+        sigaction(job_signals[i], NULL, &own_actions[i]);
+    /* While SIGTTOU is still ignored: this may put us in the background. */
+    if (jobs->original_pgid != jobs->shell_pgid) {
+        set_foreground(jobs->terminal, jobs->original_pgid);
+        setpgid(0, jobs->original_pgid);
+    }
+    restore_signals(jobs);
+}
+
+void sh_jobs_retake(struct sh_jobs *jobs)
+{
+    if (!jobs->control)
+        return;
+    for (size_t i = 0; i < SH_JOBS_SIGNALS; i++)
+        sigaction(job_signals[i], &own_actions[i], NULL);
+    if (jobs->original_pgid != jobs->shell_pgid) {
+        setpgid(0, jobs->shell_pgid);
+        set_foreground(jobs->terminal, jobs->shell_pgid);
+    }
+}
+
 void sh_jobs_destroy(struct sh_jobs *jobs)
 {
     while (jobs->completed) {
@@ -145,14 +174,7 @@ void sh_jobs_destroy(struct sh_jobs *jobs)
         free_job(jobs->first);
         jobs->first = next;
     }
-    if (jobs->control) {
-        /* While SIGTTOU is still ignored: this may put us in the background. */
-        if (jobs->original_pgid != jobs->shell_pgid) {
-            set_foreground(jobs->terminal, jobs->original_pgid);
-            setpgid(0, jobs->original_pgid);
-        }
-        restore_signals(jobs);
-    }
+    sh_jobs_release(jobs);
     if (jobs->terminal >= 0)
         close(jobs->terminal);
     *jobs = (struct sh_jobs){.terminal = -1};

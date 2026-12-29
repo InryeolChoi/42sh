@@ -135,7 +135,7 @@ static bool assign(struct sh_state *state, const char *name, const struct input 
     size_t begin, size_t end)
 {
     char *value = strndup(input->text.data + begin, end - begin);
-    bool ok = value && sh_var_set(state, name, value, false);
+    bool ok = value && sh_var_writable(state, name) && sh_var_set(state, name, value, false);
 
     free(value);
     return ok;

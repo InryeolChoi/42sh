@@ -24,6 +24,8 @@ struct sh_position {
 
 #define SH_POSITION_START {.first = true, .command = true}
 
+bool sh_reserved_word(const char *word);
+
 /* What a word would be here. An assignment has the role of a name. */
 enum sh_role sh_position_role(const struct sh_position *position,
     const char *word, size_t length);

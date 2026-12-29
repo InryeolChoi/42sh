@@ -107,6 +107,12 @@ bool sh_jobs_init(struct sh_jobs *jobs, int terminal);
  */
 void sh_jobs_destroy(struct sh_jobs *jobs);
 
+/* Hand back only the terminal and signals, to run a program in place of the shell. */
+void sh_jobs_release(struct sh_jobs *jobs);
+
+/* Take them again after that failed. */
+void sh_jobs_retake(struct sh_jobs *jobs);
+
 /* Create a job able to hold capacity processes. Null when out of memory. */
 struct sh_job *sh_job_new(struct sh_jobs *jobs, const char *command,
     size_t capacity);

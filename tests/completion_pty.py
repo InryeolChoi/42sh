@@ -123,7 +123,7 @@ with tempfile.TemporaryDirectory() as directory:
             ("show \"${ZE", ["ZEBRA", "ZED_ONE"]),
             ("zed", ["zedalias", "zedtool"]),
             ("un", ["unalias", "unset"]),
-            ("e", ["echo", "exit", "export"]),
+            ("e", ["echo", "eval", "exec", "exit", "export"]),
             ("./", ["bin/", "many/", "other/", "sub/", "tool"]),
         ):
             found = session.listing(keys)

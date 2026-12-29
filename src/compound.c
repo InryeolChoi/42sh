@@ -129,6 +129,10 @@ static int run_for(struct sh_state *state, const struct sh_node *node)
         }
     }
     for (size_t i = 0; i < fields.count; i++) {
+        if (!sh_var_writable(state, node->words[0])) {
+            status = sh_compound_abandon(state);
+            break;
+        }
         if (!sh_var_set(state, node->words[0], fields.items[i], false)) {
             fputs("42sh: out of memory\n", stderr);
             status = 1;
@@ -230,7 +234,7 @@ int sh_compound_run(struct sh_state *state, const struct sh_node *node)
 int sh_compound_define(struct sh_state *state, const struct sh_node *node)
 {
     if (sh_function_define(node->words[0], node->left,
-            state->command_line ? state->command_line : ""))
+            state->command_line ? state->command_line : "", state->line))
         return 0;
     fputs("42sh: out of memory\n", stderr);
     return 1;

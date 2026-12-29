@@ -56,6 +56,8 @@ INSERTED = [
     ("unset ZEB\tx", "unset ZEBRA x"),
     ("export ZEB\tx", "export ZEBRA x"),
     ("read -r ZEB\tx", "read -r ZEBRA x"),
+    ("readonly ZEB\tx", "readonly ZEBRA x"),
+    ("command tak\t--al\tx", "command takes --all x"),
     ("export X=al\tx", "export X=alpha x"),
     ("unset -f gree\tx", "unset -f greet x"),
     ("unset ZEBRA ZED\tx", "unset ZEBRA ZED_ONE x"),

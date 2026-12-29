@@ -128,6 +128,16 @@ try:
     out += enter(b"echo status$?", rb"\nstatus130\r" + END)
     assert b"no2" not in out, out
 
+    # A failed exec leaves the shell as it is, with its handling of signals.
+    enter(b"exec nosuch; echo went$((1+1))", rb"\nwent2\r" + END)
+    os.write(terminal, b"sleep 30; echo no$((1+1))\r")
+    time.sleep(0.4)
+    out = stop(b"\x03")
+    assert b"no2" not in out, out
+    # Without a command it changes the shell.
+    enter(b"exec 3>&1 >/dev/null; echo no$((1+1)); exec >&3 3>&-; echo back$((1+1))",
+          rb"\nback2\r" + END)
+
     # Ctrl-Z stops the command and ends the loop around it.
     enter(b"for i in 1 2; do echo round$((i+1)); sleep 30; done", rb"\nround2\r\n")
     out = stop(b"\x1a")

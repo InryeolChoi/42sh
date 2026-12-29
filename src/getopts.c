@@ -105,7 +105,7 @@ static bool set_variables(struct sh_state *state, const char *name,
     }
     snprintf(text, sizeof text, "%zu", found->index);
     ok = ok && sh_var_set(state, "OPTIND", text, false)
-        && sh_var_set(state, name, (char[]){found->name, '\0'}, false);
+        && sh_var_writable(state, name) && sh_var_set(state, name, (char[]){found->name, '\0'}, false);
     /* Only now: an assignment to OPTIND starts with a new argument. */
     state->option_offset = found->offset;
     return ok;
