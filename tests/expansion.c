@@ -393,6 +393,7 @@ static void test_read_only(void)
     string(sh_expand_word(&state, "${u:-a  b}${x:=c}"), "a  bvalue", "forms");
     string(sh_expand_word(&state, "${u:=c}"), NULL, "read-only assignment");
     string(sh_expand_word(&state, "$((x++))"), NULL, "read-only arithmetic");
+    string(sh_expand_word(&state, "$((x = 1))"), NULL, "read-only assignment");
     string(sh_expand_word(&state, "$((x+1))"), "1", "read-only arithmetic value");
     check(strcmp(sh_var_find(&state, "x")->value, "value") == 0,
         "read-only arithmetic state", "x");

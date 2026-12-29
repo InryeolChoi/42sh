@@ -502,12 +502,106 @@ static bool at_arithmetic(const char *text)
 }
 
 /*
+ * The ')' that closes the parenthesis at text, which is the second '(' of
+ * "$((". Quotes, backquotes and command substitutions hide their parentheses.
+ */
+static const char *closing_paren(const char *text)
+{
+    unsigned depth = 0;
+    const char *at = text;
+
+    while (*at) {
+        if (*at == '\\' && at[1]) {
+            at += 2;
+            continue;
+        }
+        if (*at == '\'') {
+            const char *end = strchr(at + 1, '\'');
+
+            if (!end)
+                return NULL;
+            at = end + 1;
+            continue;
+        }
+        if (*at == '"') {
+            at++;
+            while (*at && *at != '"') {
+                if (*at == '\\' && at[1])
+                    at++;
+                at++;
+            }
+            if (!*at)
+                return NULL;
+            at++;
+            continue;
+        }
+        if (*at == '`') {
+            const char *end = strchr(at + 1, '`');
+
+            if (!end)
+                return NULL;
+            at = end + 1;
+            continue;
+        }
+        if (*at == '$' && at[1] == '(') {
+            const char *end = sh_substitution_end(at);
+
+            if (!end)
+                return NULL;
+            at = end;
+            continue;
+        }
+        if (*at == '(') {
+            depth++;
+        } else if (*at == ')') {
+            if (depth == 0)
+                return NULL;
+            depth--;
+            if (depth == 0)
+                return at;
+        }
+        at++;
+    }
+    return NULL;
+}
+
+/*
+ * The parentheses do not pair up, so the text is a command substitution: the
+ * command is the text between the outer parenthesis and the last one.
+ */
+static bool scan_command(struct expansion *ex, const char *end,
+    enum quoting quoting)
+{
+    size_t length = (size_t)(end - ex->input) - 3;
+    char *raw = malloc(length + 4);
+    const char *pointer;
+    char *output;
+    bool ok;
+
+    if (!raw)
+        return out_of_memory();
+    memcpy(raw, "$(", 2);
+    memcpy(raw + 2, ex->input + 2, length);
+    memcpy(raw + 2 + length, ")", 2);
+    pointer = raw;
+    output = sh_capture_expansion(ex->state, &pointer, ex->status);
+    free(raw);
+    if (!output)
+        return fail("command substitution failed");
+    ok = append_value(ex, output, quoting);
+    free(output);
+    ex->input = end;
+    return ok;
+}
+
+/*
  * The text inside "$((" and the closing "))" is expanded as if it were in
  * double quotes, and then evaluated. The result is a decimal number.
  */
 static bool scan_arithmetic(struct expansion *ex, enum quoting quoting)
 {
     const char *end = sh_substitution_end(ex->input);
+    const char *close;
     char *raw = NULL;
     char *expression = NULL;
     char text[32];
@@ -525,6 +619,11 @@ static bool scan_arithmetic(struct expansion *ex, enum quoting quoting)
         ex->input = end;
         return true;
     }
+    /* The second parenthesis must be closed just before the last one, or
+       this is a command substitution. */
+    close = closing_paren(ex->input + 2);
+    if (!close || close != end - 2)
+        return scan_command(ex, end, quoting);
     /* The text between "$((" and "))". */
     raw = strndup(ex->input + 3, (size_t)(end - ex->input) - 5);
     if (!raw)

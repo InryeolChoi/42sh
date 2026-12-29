@@ -79,6 +79,32 @@ compare "printf '<%s>' \$((1+2))"
 compare "printf '<%s>' '\$((1+2))'"
 compare "printf '<%s>' \"\\\$((1+2))\""
 
+# Bitwise operators and shifts
+compare 'printf "<%s>" $((5 & 3)) $((5 | 3)) $((5 ^ 3)) $((~5)) $((!5)) $((!0))'
+compare 'printf "<%s>" $((1 << 4)) $((256 >> 4)) $((-1 >> 1))'
+compare 'printf "<%s>" $((1 | 2 & 3)) $((1 ^ 2 | 4)) $((2 + 3 * 4))'
+
+# Assignment
+compare 'x=5; printf "<%s>" $((x = 3)) $x'
+compare 'x=5; printf "<%s>" $((x += 2)) $x'
+compare 'x=5; printf "<%s>" $((x -= 2)) $x'
+compare 'x=5; printf "<%s>" $((x *= 2)) $x'
+compare 'x=5; printf "<%s>" $((x /= 2)) $x'
+compare 'x=5; printf "<%s>" $((x %= 2)) $x'
+compare 'x=5; printf "<%s>" $((x <<= 2)) $x'
+compare 'x=5; printf "<%s>" $((x >>= 1)) $x'
+compare 'x=5; printf "<%s>" $((x &= 3)) $x'
+compare 'x=5; printf "<%s>" $((x |= 8)) $x'
+compare 'x=5; printf "<%s>" $((x ^= 3)) $x'
+compare 'printf "<%s>" $((a = b = 4)) $a $b'
+compare 'x=0; printf "<%s>" $((x && (x = 1))) $x'
+compare 'x=0; printf "<%s>" $((x || (x = 1))) $x'
+
+# The parentheses do not pair up, so these are command substitutions.
+compare 'printf "<%s>" $((echo a) | cat)'
+compare 'printf "<%s>" $((echo a); (echo b))'
+compare 'printf "<%s>" $((echo a); echo b)'
+
 # Errors
 compare_error 'printf "<%s>" $((1/0))'
 compare_error 'printf "<%s>" $((1%0))'
@@ -93,3 +119,25 @@ status=0
     2>"$results/ours.err" || status=$?
 test "$status" -eq 1 || fail "overflow status $status" "$status"
 test "$(wc -l <"$results/ours.err")" -eq 1 || fail diagnostics overflow
+
+# A shift count that is out of range is an error, Bash masks it.
+status=0
+"$shell" -c 'printf "<%s>" $((1 << 64))' >"$results/ours" \
+    2>"$results/ours.err" || status=$?
+test "$status" -eq 1 || fail "shift count status $status" "$status"
+test "$(wc -l <"$results/ours.err")" -eq 1 || fail diagnostics "shift count"
+
+# A long expression fails with one message, it does not crash the shell.
+deep=$(awk 'BEGIN { for (i = 0; i < 100000; i++) printf "- " }')
+status=0
+printf 'echo $(( %s1))\n' "$deep" | "$shell" >"$results/ours" \
+    2>"$results/ours.err" || status=$?
+test "$status" -eq 1 || fail "long signs status $status" "$status"
+test "$(wc -l <"$results/ours.err")" -eq 1 || fail diagnostics "long signs"
+
+deep=$(awk 'BEGIN { for (i = 0; i < 100000; i++) printf "1?2:" }')
+status=0
+printf 'echo $(( %s3))\n' "$deep" | "$shell" >"$results/ours" \
+    2>"$results/ours.err" || status=$?
+test "$status" -eq 1 || fail "long conditionals status $status" "$status"
+test "$(wc -l <"$results/ours.err")" -eq 1 || fail diagnostics "long conditionals"
