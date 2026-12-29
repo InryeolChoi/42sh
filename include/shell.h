@@ -97,6 +97,7 @@ struct sh_state {
     bool exec_in_place;
     int last_status;
     bool interactive;
+    bool reads_input; /* Commands come from the standard input. */
     bool exit_requested;
     pid_t last_pid;
     pid_t pid; /* That of the shell, also in its subshells. */

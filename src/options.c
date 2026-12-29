@@ -1,7 +1,7 @@
 #include "options.h"
 #include "editor.h"
-#include "expansion.h"
 #include "jobs.h"
+#include "prompt.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -41,6 +41,8 @@ void sh_option_letters(const struct sh_state *state, char letters[SH_OPTION_LETT
         if (options[i].letter && (state->options & (unsigned)options[i].option))
             letters[length++] = options[i].letter;
     }
+    if (state->reads_input)
+        letters[length++] = 's';
     letters[length] = '\0';
 }
 
@@ -95,21 +97,32 @@ static int switch_name(struct sh_state *state, const char *name, bool on)
         if (strcmp(options[i].name, name) == 0)
             return switch_option(state, options[i].option, on) ? 0 : 1;
     }
-    fprintf(stderr, "42sh: set: %s: unknown option\n", name);
+    fprintf(stderr, "42sh: %s: unknown option\n", name);
     return 2;
 }
 
-static int switch_letter(struct sh_state *state, char letter, bool on)
+/* start is null for set, which cannot change how the shell reads commands. */
+static int switch_letter(struct sh_state *state, char letter, bool on, struct sh_start *start)
 {
+    if (start && letter && strchr("cis", letter)) {
+        if (letter == 'c')
+            start->command = on;
+        else if (letter == 'i')
+            start->interactive = on;
+        else
+            start->input = on;
+        return 0;
+    }
     for (size_t i = 0; i < COUNT; i++) {
         if (options[i].letter == letter)
             return switch_option(state, options[i].option, on) ? 0 : 1;
     }
-    fprintf(stderr, "42sh: set: %c%c: unknown option\n", on ? '-' : '+', letter);
+    fprintf(stderr, "42sh: %c%c: unknown option\n", on ? '-' : '+', letter);
     return 2;
 }
 
-int sh_options_take(struct sh_state *state, char *const argv[], size_t *used, bool *operands)
+int sh_options_take(struct sh_state *state, char *const argv[], size_t *used, bool *operands,
+                    struct sh_start *start)
 {
     int status = 0;
 
@@ -134,7 +147,7 @@ int sh_options_take(struct sh_state *state, char *const argv[], size_t *used, bo
         }
         for (const char *letter = word + 1; status == 0 && *letter; letter++) {
             if (*letter != 'o')
-                status = switch_letter(state, *letter, on);
+                status = switch_letter(state, *letter, on, start);
             else if (argv[*used + 1])
                 status = switch_name(state, argv[++*used], on);
             else
@@ -165,30 +178,12 @@ static void print_word(FILE *output, const char *word)
     fputc('\'', output);
 }
 
-static void print_prompt(struct sh_state *state, FILE *output)
-{
-    const struct sh_var *prompt = sh_var_find(state, "PS4");
-    int status = state->last_status;
-    char *text = NULL;
-
-    if (!prompt || !prompt->has_value) {
-        fputs("+ ", output);
-        return;
-    }
-    /* What it runs is not to be traced as well. */
-    state->options &= ~(unsigned)SH_XTRACE;
-    text = sh_expand_string(state, prompt->value);
-    state->options |= SH_XTRACE;
-    state->last_status = status;
-    fputs(text ? text : prompt->value, output);
-    free(text);
-}
-
 /* In one piece, since other processes can write to the same place. */
 static void trace(struct sh_state *state, const char *name, char *const words[])
 {
     char *text = NULL;
     size_t length = 0;
+    char *prompt;
     FILE *output;
 
     if (!sh_option_on(state, SH_XTRACE))
@@ -196,7 +191,9 @@ static void trace(struct sh_state *state, const char *name, char *const words[])
     output = open_memstream(&text, &length);
     if (!output)
         return;
-    print_prompt(state, output);
+    prompt = sh_prompt(state, "PS4");
+    fputs(prompt ? prompt : "+ ", output);
+    free(prompt);
     if (name)
         fprintf(output, "%s=", name);
     for (size_t i = 0; words[i]; i++) {

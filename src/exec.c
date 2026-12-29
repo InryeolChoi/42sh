@@ -223,6 +223,7 @@ static bool copy_state(struct sh_state *copy, const struct sh_state *state)
         .command_begin = state->command_begin,
         .command_end = state->command_end,
         .interactive = state->interactive,
+        .reads_input = state->reads_input,
         .exec_in_place = state->exec_in_place,
         .pid = state->pid,
         .name = state->name,

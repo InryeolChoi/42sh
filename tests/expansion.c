@@ -527,7 +527,9 @@ static void test_vector(void)
     deep[used] = '\0';
     check(!sh_expand_fields(&state, deep, &result, NULL), "nesting", "${u:-...");
     sh_fields_destroy(&result);
+    /* A long pattern is matched, and stays if there is no such file. */
     memset(deep, '*', used);
+    deep[used - 1] = '\001';
     check(sh_expand_fields(&state, deep, &result, NULL) && result.count == 1
         && strlen(result.items[0]) == used, "long pattern", "***...");
     sh_fields_destroy(&result);

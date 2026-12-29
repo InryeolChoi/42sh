@@ -17,7 +17,7 @@ LOCALE = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
 
 
 class Session:
-    def __init__(self, home, inputrc="/dev/null", term="dumb"):
+    def __init__(self, home, inputrc="/dev/null", term="dumb", extra=None):
         self.pid, self.tty = pty.fork()
         if self.pid == 0:
             os.chdir(home)
@@ -25,6 +25,7 @@ class Session:
                 "HOME": home, "PWD": home, "PATH": home + "/bin", "HISTFILE": "",
                 "INPUTRC": inputrc, "TERM": term, "LC_ALL": LOCALE,
                 "COLUMNS": "200", "LINES": "100", "ZED_ONE": "one", "ZEBRA": "stripes",
+                **(extra or {}),
             })
         self.pending = b""
         self.until(re.escape(PROMPT))

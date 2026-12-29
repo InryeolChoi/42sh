@@ -362,7 +362,7 @@ static int set_builtin(struct sh_state *state, char *const argv[])
 
     if (!argv[1])
         return list_variables(state, ALL);
-    status = sh_options_take(state, argv + 1, &used, &operands);
+    status = sh_options_take(state, argv + 1, &used, &operands, NULL);
     if (status == 2) {
         fputs("usage: set [-+abCefhmnuvx] [-+o [option]] [--] [argument ...]\n", stderr);
         return 2 | SH_SPECIAL_ERROR;

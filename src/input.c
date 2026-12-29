@@ -6,6 +6,7 @@
 #include "editor.h"
 #include "jobs.h"
 #include "options.h"
+#include "prompt.h"
 #include "sh_history.h"
 #include "trap.h"
 
@@ -22,12 +23,23 @@
 /* Where the text of here-documents comes from. */
 struct text_source {
     FILE *input;
-    struct sh_jobs *jobs;
+    struct sh_state *state;
     size_t *lines; /* Counts what is read. */
     bool editing;
     bool verbose;
     bool interrupted;
 };
+
+static ssize_t read_typed(struct sh_state *state, char **line, size_t *capacity,
+                          enum sh_editor_purpose purpose)
+{
+    char *prompt = sh_prompt(state, purpose == SH_EDITOR_COMMAND ? "PS1" : "PS2");
+    ssize_t length = sh_editor_getline(line, capacity, purpose, prompt ? prompt : "",
+        state->jobs);
+
+    free(prompt);
+    return length;
+}
 
 /*
  * What is typed ahead is in the terminal as the line editor wants it, so only that
@@ -39,7 +51,7 @@ static ssize_t read_text(char **line, size_t *capacity, void *context)
     ssize_t length;
 
     if (source->editing)
-        length = sh_editor_getline(line, capacity, SH_EDITOR_TEXT, source->jobs);
+        length = read_typed(source->state, line, capacity, SH_EDITOR_TEXT);
     else
         length = getline(line, capacity, source->input);
     source->interrupted = source->editing && length == SH_EDITOR_INTERRUPTED;
@@ -67,7 +79,7 @@ static enum sh_parse_result process_text(struct sh_state *state, const char *sou
         result = sh_parse(&tokens, &root, error);
         if (result == SH_PARSE_OK || result == SH_PARSE_INCOMPLETE) {
             struct text_source text = {
-                .input = input, .jobs = state->jobs, .editing = editing, .lines = lines,
+                .input = input, .state = state, .editing = editing, .lines = lines,
                 .verbose = is_verbose(state),
             };
             enum sh_parse_result collected = sh_collect_heredocs(docs, &tokens, read_text,
@@ -247,8 +259,8 @@ static bool evaluate(struct sh_state *state, FILE *input, size_t first_line,
         }
         if (editing) {
             sh_completion_context(used ? source : "");
-            len = sh_editor_getline(&line, &capacity,
-                used ? SH_EDITOR_CONTINUATION : SH_EDITOR_COMMAND, state->jobs);
+            len = read_typed(state, &line, &capacity,
+                used ? SH_EDITOR_CONTINUATION : SH_EDITOR_COMMAND);
         } else {
             len = getline(&line, &capacity, input);
         }

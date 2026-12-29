@@ -8,6 +8,7 @@
 #include "options.h"
 #include "script.h"
 #include "sh_history.h"
+#include "startup.h"
 #include "trap.h"
 
 #include <signal.h>
@@ -19,9 +20,11 @@
 int main(int argc, char **argv, char **envp)
 {
     struct sh_state state;
+    struct sh_start start = {0};
     struct sh_jobs jobs;
     int status = 0;
-    int first = argc;
+    size_t used = 0;
+    bool ended;
     const char *text = NULL;
     char *script = NULL;
 
@@ -29,33 +32,52 @@ int main(int argc, char **argv, char **envp)
         puts("42sh (development)");
         return 0;
     }
-    if (argc > 1 && strcmp(argv[1], "-c") == 0) {
-        text = argc > 2 ? argv[2] : NULL;
-        first = 3;
-    } else if (argc > 1 && argv[1][0] != '-') {
-        script = sh_script_read(argv[1], &status);
-        if (!script)
-            return status;
-        text = script;
-        first = 1;
-    }
-    if (argc > 1 && !text) {
-        fputs("usage: 42sh [script [argument ...]]\n"
-              "       42sh -c command [name [argument ...]]\n", stderr);
-        return 2;
-    }
     if (!sh_state_init(&state, envp)) {
         fputs("42sh: cannot initialize variables\n", stderr);
         return 1;
     }
-    if (first < argc) {
-        state.name = argv[first];
-        state.params.items = argv + first + 1;
-        state.params.count = (size_t)(argc - first - 1);
+    state.jobs = NULL;
+    if (argc > 0) {
+        state.name = argv[0];
+        status = sh_options_take(&state, argv + 1, &used, &ended, &start);
+        argv += 1 + used;
     }
-    state.interactive = argc == 1 && isatty(STDIN_FILENO);
-    sh_jobs_init(&jobs, state.interactive ? STDIN_FILENO : -1);
+    if (status != 0 || (start.command && !*argv)) {
+        fputs("usage: 42sh [-+abCefhimnuvx] [-+o option] [script [argument ...]]\n"
+              "       42sh [options] -c command [name [argument ...]]\n"
+              "       42sh [options] -s [argument ...]\n", stderr);
+        sh_state_destroy(&state);
+        return 2;
+    }
+    if (start.command) {
+        text = *argv++;
+    } else if (*argv && !start.input) {
+        script = sh_script_read(*argv, &status);
+        if (!script) {
+            sh_state_destroy(&state);
+            return status;
+        }
+        text = script;
+    }
+    state.reads_input = !text;
+    if (!start.input && *argv)
+        state.name = *argv++;
+    state.params.items = argv;
+    while (argv[state.params.count])
+        state.params.count++;
+    state.interactive = start.interactive
+        || (!text && isatty(STDIN_FILENO) && isatty(STDERR_FILENO));
+    if (!sh_startup_variables(&state)) {
+        fputs("42sh: cannot initialize variables\n", stderr);
+        sh_state_destroy(&state);
+        free(script);
+        return 1;
+    }
+    sh_jobs_init(&jobs, state.interactive && isatty(STDIN_FILENO) ? STDIN_FILENO : -1);
     state.jobs = &jobs;
+    jobs.notify_now = sh_option_on(&state, SH_NOTIFY);
+    if (sh_option_on(&state, SH_MONITOR))
+        sh_jobs_set_control(&jobs, true);
     if (jobs.control)
         state.options |= SH_MONITOR;
     if (state.interactive) {
@@ -66,15 +88,20 @@ int main(int argc, char **argv, char **envp)
         sigemptyset(&quit.sa_mask);
         sigaction(SIGINT, &interrupt, NULL);
         sigaction(SIGQUIT, &quit, NULL);
-        sh_history_init(&state);
-        sh_editor_init();
-        sh_completion_install(&state);
+        /* First the file, which can set HISTFILE. */
+        sh_startup_file(&state);
+        state.jump = SH_JUMP_NONE;
+        if (!text) {
+            sh_history_init(&state);
+            sh_editor_init();
+            sh_completion_install(&state);
+        }
     }
     if (text) {
         sh_eval_text(&state, text);
         free(script);
     } else {
-        if (!state.interactive && setvbuf(stdin, NULL, _IONBF, 0) != 0) {
+        if (!isatty(STDIN_FILENO) && setvbuf(stdin, NULL, _IONBF, 0) != 0) {
             fputs("42sh: could not configure stdin\n", stderr);
             sh_jobs_destroy(&jobs);
             sh_state_destroy(&state);

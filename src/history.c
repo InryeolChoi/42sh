@@ -346,6 +346,11 @@ void sh_history_destroy(void)
     memset(&session, 0, sizeof session);
 }
 
+int sh_history_next(void)
+{
+    return history_base + history_length;
+}
+
 void sh_history_add(const char *command)
 {
     size_t length = strlen(command);
