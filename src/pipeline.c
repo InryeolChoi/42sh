@@ -106,8 +106,8 @@ static pid_t start_stage(struct sh_state *state, struct sh_jobs *jobs, struct sh
                         const struct sh_node *stage, int input, const int ends[2],
                         bool foreground)
 {
-    pid_t pid = sh_jobs_fork(jobs, job, foreground);
     bool null_input = !foreground && !jobs->control;
+    pid_t pid = sh_jobs_fork(jobs, job, foreground);
     struct sh_jobs own;
     int status;
 
