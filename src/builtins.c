@@ -120,13 +120,18 @@ static char *logical_current(const struct sh_state *state)
     return current_directory();
 }
 
+/* Returns false only when memory runs out. If the current directory cannot
+   be determined (for example, it was removed), PWD is left unset and the
+   shell carries on. */
 bool sh_init_pwd(struct sh_state *state)
 {
-    char *path = logical_current(state);
+    char *path;
     bool ok;
 
+    errno = 0;
+    path = logical_current(state);
     if (!path)
-        return false;
+        return errno != ENOMEM;
     ok = sh_var_set(state, "PWD", path, true);
     free(path);
     return ok;

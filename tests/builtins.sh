@@ -178,3 +178,6 @@ compare_out 'ulimit -c 0; ulimit -c'
 compare 'ulimit -x'
 compare 'ulimit -n 99999999999'
 test "$("$shell" -c 'ulimit -a' | grep -c '(')" -ge 6
+# A shell started in a directory that was removed still runs its command or script.
+test "$(mkdir "$work/gone" && cd "$work/gone" && rmdir "$work/gone" && "$shell" -c 'echo ran')" = ran
+test "$(mkdir "$work/gone2" && cd "$work/gone2" && rmdir "$work/gone2" && echo 'echo ran-stdin' | "$shell")" = ran-stdin
