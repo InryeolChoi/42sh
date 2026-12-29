@@ -1,6 +1,8 @@
 #include "completion.h"
 #include "alias.h"
+#include "arguments.h"
 #include "builtins.h"
+#include "candidates.h"
 #include "function.h"
 #include "position.h"
 
@@ -20,35 +22,6 @@
 
 static const struct sh_state *shell;
 static const char *earlier = "";
-
-/* Text */
-
-struct text {
-    char *data;
-    size_t length;
-    size_t capacity;
-    bool failed;
-};
-
-static void append(struct text *text, const char *data, size_t length)
-{
-    if (text->failed)
-        return;
-    if (length >= text->capacity - text->length || !text->data) {
-        size_t capacity = (text->length + length + 1) * 2;
-        char *grown = realloc(text->data, capacity);
-
-        if (!grown) {
-            text->failed = true;
-            return;
-        }
-        text->data = grown;
-        text->capacity = capacity;
-    }
-    memcpy(text->data + text->length, data, length);
-    text->length += length;
-    text->data[text->length] = '\0';
-}
 
 static size_t name_length(const char *text)
 {
@@ -73,12 +46,26 @@ static size_t assignment_length(const char *word)
 
 enum subject { NOTHING, WORD, VARIABLE };
 
+struct word {
+    size_t begin;
+    size_t length; /* 0 if there is none. */
+};
+
+/* The words of the command up to the cursor, as far as they matter there. */
+struct words {
+    struct word command;
+    struct word operand;  /* The first that is no option. */
+    struct word previous; /* The last one, if that is not the command. */
+    bool options_ended;
+};
+
 struct place {
     enum subject subject;
     size_t begin;  /* Of the word or of the name of the variable. */
     char quote;    /* The one that is open at the cursor, or 0. */
     bool command;  /* The word names a command. */
     bool braced;
+    struct words before;
 };
 
 /*
@@ -88,6 +75,7 @@ struct place {
 struct frame {
     char kind;
     struct sh_position place;
+    struct words words;
     bool no_file; /* The next word is the end of a here-document. */
     bool in_word;
     size_t word;
@@ -126,19 +114,52 @@ static void begin_word(struct scanner *sc)
     }
 }
 
+/* Note a word that ends in front of the cursor, with its role. */
+static void note_word(struct words *words, const char *text, struct word word,
+    enum sh_role role)
+{
+    const char *data = text + word.begin;
+
+    if (role == SH_ROLE_RESERVED) {
+        *words = (struct words){0};
+    } else if (role == SH_ROLE_NAME) {
+        if (assignment_length(data) == 0)
+            *words = (struct words){.command = word};
+    } else if (words->command.length > 0) {
+        words->previous = word;
+        if (word.length == 2 && memcmp(data, "--", 2) == 0) {
+            words->options_ended = true;
+        } else if (words->operand.length == 0 && (*data != '-' || words->options_ended)) {
+            char *command = strndup(text + words->command.begin, words->command.length);
+
+            /* That of "env a=b command" is the command. */
+            if (command && sh_argument_runs_command(command)) {
+                if (assignment_length(data) == 0)
+                    *words = (struct words){.command = word};
+            } else {
+                words->operand = word;
+            }
+            free(command);
+        }
+    }
+}
+
 static void end_word(struct scanner *sc)
 {
     struct frame *frame = &sc->frames[sc->depth];
     const char *word = sc->text + frame->word;
     size_t length = sc->at - frame->word;
     char next = sc->text[sc->at];
+    bool number = (next == '<' || next == '>') && strspn(word, "0123456789") >= length;
 
     if (!frame->in_word)
         return;
+    if (!number && !frame->place.operand)
+        note_word(&frame->words, sc->text, (struct word){frame->word, length},
+            sh_position_role(&frame->place, word, length));
     frame->in_word = false;
     frame->no_file = false;
-    sh_position_word(&frame->place, word, length,
-        (next == '<' || next == '>') && strspn(word, "0123456789") >= length);
+    sh_position_word(&frame->place, word, length, number);
 }
 
 /* Go past a "$". False if the cursor is in the name of a variable. */
@@ -170,6 +191,13 @@ static bool scan_dollar(struct scanner *sc)
     if (length == 0 && strchr("0123456789?!$#@*-", *(sc->text + sc->at)))
         sc->at++;
     return true;
+}
+
+/* Go past an operator that ends a command. */
+static void end_command(struct frame *frame, enum sh_token_kind kind)
+{
+    frame->words = (struct words){0};
+    sh_position_operator(&frame->place, kind);
 }
 
 /* What means the same in every construct. False ends the scan. */
@@ -256,7 +284,7 @@ static bool scan_command(struct scanner *sc)
         sc->at += frame->no_file && text[2] == '-';
         break;
     case '(':
-        sh_position_operator(&frame->place, SH_OPEN);
+        end_command(frame, SH_OPEN);
         if (sh_position_in_pattern(&frame->place))
             break;
         sc->at--;
@@ -265,17 +293,17 @@ static bool scan_command(struct scanner *sc)
         if (frame->kind == '(' && !sh_position_in_pattern(&frame->place))
             frame = &sc->frames[--sc->depth];
         if (!frame->in_word)
-            sh_position_operator(&frame->place, SH_CLOSE);
+            end_command(frame, SH_CLOSE);
         break;
     case ';':
         sc->at += text[1] == ';';
-        sh_position_operator(&frame->place, text[1] == ';' ? SH_DSEMI : SH_SEMI);
+        end_command(frame, text[1] == ';' ? SH_DSEMI : SH_SEMI);
         break;
     case '\n':
-        sh_position_operator(&frame->place, SH_NEWLINE);
+        end_command(frame, SH_NEWLINE);
         break;
     default:
-        sh_position_operator(&frame->place, *text == '|' ? SH_PIPE : SH_AMP);
+        end_command(frame, *text == '|' ? SH_PIPE : SH_AMP);
     }
     return true;
 }
@@ -325,6 +353,9 @@ static struct place find_place(const char *text)
         sc.place.begin = frame->in_word ? frame->word : sc.at;
         sc.place.command = sh_position_role(&frame->place, text + sc.place.begin,
             strlen(text + sc.place.begin)) != SH_ROLE_OTHER;
+        /* The file of a redirection is not for the command. */
+        if (!frame->place.operand)
+            sc.place.before = frame->words;
         if (frame->no_file)
             sc.place.subject = NOTHING;
     }
@@ -343,7 +374,7 @@ static const char *value_of(const char *name, size_t length)
 }
 
 /* Go past the user of a "~/" or "~user/" and append the directory. */
-static bool add_home(struct text *out, const char **word)
+static bool add_home(struct sh_text *out, const char **word)
 {
     size_t length = strcspn(*word + 1, "/");
     const char *home = value_of("HOME", 4);
@@ -356,7 +387,7 @@ static bool add_home(struct text *out, const char **word)
         home = entry ? entry->pw_dir : NULL;
     }
     if (found && home) {
-        append(out, home, strlen(home));
+        sh_text_append(out, home, strlen(home));
         *word += length + 1;
     }
     free(user);
@@ -368,7 +399,7 @@ static bool add_home(struct text *out, const char **word)
  * expansions, which must not be run for a completion. The text after the last
  * unquoted separator is what counts; cut receives where that begins in the result.
  */
-static bool interpret(const char *word, const char *separators, struct text *out,
+static bool interpret(const char *word, const char *separators, struct sh_text *out,
     size_t *cut)
 {
     char quote = 0;
@@ -387,7 +418,7 @@ static bool interpret(const char *word, const char *separators, struct text *out
         if (c == quote) {
             quote = 0;
         } else if (quote == '\'') {
-            append(out, &c, 1);
+            sh_text_append(out, &c, 1);
         } else if (c == '"' || (c == '\'' && !quote)) {
             quote = c;
         } else if (c == '\\') {
@@ -397,7 +428,7 @@ static bool interpret(const char *word, const char *separators, struct text *out
             }
             if (!quote || strchr("\"\\$`", *word))
                 c = *word++;
-            append(out, &c, 1);
+            sh_text_append(out, &c, 1);
         } else if (c == '`' || ((c == '<' || c == '>') && !quote)) {
             return false;
         } else if (c == '$') {
@@ -409,73 +440,32 @@ static bool interpret(const char *word, const char *separators, struct text *out
                 return false;
             value = value_of(word + braced, length);
             if (value)
-                append(out, value, strlen(value));
+                sh_text_append(out, value, strlen(value));
             word += length + (braced ? 2 : 0);
         } else {
-            append(out, &c, 1);
+            sh_text_append(out, &c, 1);
             if (!quote && strchr(separators, c)) {
                 *cut = out->length;
                 start = true;
             }
         }
     }
-    append(out, "", 0);
+    sh_text_append(out, "", 0);
     return !out->failed;
 }
 
 /* Candidates */
 
-struct candidates {
-    char **words;
-    size_t count;
-    size_t capacity;
-    bool failed;
+enum files {
+    ANY_FILE,
+    PATH_TO_PROGRAM, /* Also directories, on the way to one. */
+    PROGRAM,
+    DIRECTORY
 };
 
-static void drop(struct candidates *list)
-{
-    for (size_t i = 0; i < list->count; i++)
-        free(list->words[i]);
-    free(list->words);
-    *list = (struct candidates){0};
-}
-
-static bool starts_with(const char *word, const char *prefix)
-{
-    return strncmp(word, prefix, strlen(prefix)) == 0;
-}
-
-static void add(struct candidates *list, const char *word, const char *end)
-{
-    struct text copy = {0};
-
-    if (list->failed)
-        return;
-    /* One more for the null that ends the list, and one for the common part. */
-    if (list->count + 2 >= list->capacity) {
-        size_t capacity = list->capacity ? list->capacity * 2 : 32;
-        char **grown = realloc(list->words, capacity * sizeof *grown);
-
-        if (!grown) {
-            list->failed = true;
-            return;
-        }
-        list->words = grown;
-        list->capacity = capacity;
-    }
-    append(&copy, word, strlen(word));
-    append(&copy, end, strlen(end));
-    if (copy.failed) {
-        free(copy.data);
-        list->failed = true;
-        return;
-    }
-    list->words[list->count++] = copy.data;
-}
-
 /* The entries of a directory, with a slash if they are directories themselves. */
-static void add_files(struct candidates *list, const char *directory,
-    const char *prefix, bool programs, bool directories)
+static void add_files(struct sh_candidates *list, const char *directory,
+    const char *prefix, enum files wanted)
 {
     DIR *stream = opendir(directory);
     struct dirent *entry;
@@ -484,62 +474,58 @@ static void add_files(struct candidates *list, const char *directory,
         return;
     while ((entry = readdir(stream)) != NULL) {
         const char *name = entry->d_name;
-        struct text path = {0};
+        struct sh_text path = {0};
         struct stat info;
         bool known;
 
-        if (!starts_with(name, prefix) || (*name == '.' && *prefix != '.')
+        if (!sh_starts_with(name, prefix) || (*name == '.' && *prefix != '.')
             || strcmp(name, ".") == 0
             || (strcmp(name, "..") == 0 && strcmp(prefix, "..") != 0))
             continue;
-        append(&path, directory, strlen(directory));
-        append(&path, "/", 1);
-        append(&path, name, strlen(name));
+        sh_text_append(&path, directory, strlen(directory));
+        sh_text_append(&path, "/", 1);
+        sh_text_append(&path, name, strlen(name));
         known = !path.failed && stat(path.data, &info) == 0;
         if (known && S_ISDIR(info.st_mode)) {
-            if (directories)
-                add(list, name, "/");
-        } else if (!programs
-            || (known && S_ISREG(info.st_mode) && access(path.data, X_OK) == 0)) {
-            add(list, name, "");
+            if (wanted != PROGRAM)
+                sh_candidates_add(list, name, "/");
+        } else if (wanted == ANY_FILE
+            || (wanted != DIRECTORY && known && S_ISREG(info.st_mode) && access(path.data, X_OK) == 0)) {
+            sh_candidates_add(list, name, "");
         }
         free(path.data);
     }
     closedir(stream);
 }
 
-static void add_path(struct candidates *list, const char *path, bool programs)
+static void add_path(struct sh_candidates *list, const char *path, enum files wanted)
 {
     const char *slash = strrchr(path, '/');
     char *directory;
 
     if (!slash) {
-        add_files(list, ".", path, programs, true);
+        add_files(list, ".", path, wanted);
         return;
     }
     directory = strndup(path, (size_t)(slash - path) + 1);
     if (directory)
-        add_files(list, directory, slash + 1, programs, true);
+        add_files(list, directory, slash + 1, wanted);
     free(directory);
 }
 
-static void add_commands(struct candidates *list, const char *prefix)
+static void add_commands(struct sh_candidates *list, const char *prefix)
 {
     const char *path = value_of("PATH", 4);
-    const char *const *names = sh_builtin_names();
     const char *name;
 
-    for (; *names; names++) {
-        if (starts_with(*names, prefix))
-            add(list, *names, "");
-    }
+    sh_candidates_add_matching(list, sh_builtin_names(), prefix);
     for (size_t i = 0; (name = sh_function_name(i)) != NULL; i++) {
-        if (starts_with(name, prefix))
-            add(list, name, "");
+        if (sh_starts_with(name, prefix))
+            sh_candidates_add(list, name, "");
     }
     for (size_t i = 0; (name = sh_alias_name(i)) != NULL; i++) {
-        if (starts_with(name, prefix))
-            add(list, name, "");
+        if (sh_starts_with(name, prefix))
+            sh_candidates_add(list, name, "");
     }
     if (!path)
         path = "/usr/bin:/bin";
@@ -548,7 +534,7 @@ static void add_commands(struct candidates *list, const char *prefix)
         char *directory = length ? strndup(path, length) : strdup(".");
 
         if (directory)
-            add_files(list, directory, prefix, true, false);
+            add_files(list, directory, prefix, PROGRAM);
         free(directory);
         if (!path[length])
             break;
@@ -556,77 +542,34 @@ static void add_commands(struct candidates *list, const char *prefix)
     }
 }
 
-static int by_name(const void *a, const void *b)
-{
-    return strcmp(*(char *const *)a, *(char *const *)b);
-}
-
-static void sort(struct candidates *list)
-{
-    size_t kept = 0;
-
-    if (list->count == 0)
-        return;
-    qsort(list->words, list->count, sizeof *list->words, by_name);
-    for (size_t i = 1; i < list->count; i++) {
-        if (strcmp(list->words[kept], list->words[i]) == 0)
-            free(list->words[i]);
-        else
-            list->words[++kept] = list->words[i];
-    }
-    list->count = kept + 1;
-}
-
-/* How many bytes all have in common, without a part of a character. */
-static size_t common_length(const struct candidates *list)
-{
-    const char *first = list->words[0];
-    size_t length = strlen(first);
-
-    for (size_t i = 1; i < list->count; i++) {
-        size_t same = 0;
-
-        while (same < length && first[same] == list->words[i][same])
-            same++;
-        if (same < length) {
-            /* A byte of UTF-8 that continues a character is 10xxxxxx. */
-            while (same > 0 && (((unsigned char)first[same] & 0xC0) == 0x80
-                || ((unsigned char)list->words[i][same] & 0xC0) == 0x80))
-                same--;
-            length = same;
-        }
-    }
-    return length;
-}
-
 /* The line */
 
 /* Append text so that the shell reads it as it is behind an open quote. */
-static void add_quoted(struct text *out, const char *data, size_t length, char quote)
+static void add_quoted(struct sh_text *out, const char *data, size_t length, char quote)
 {
     for (size_t i = 0; i < length; i++) {
         char c = data[i];
 
         if (quote == '\'') {
             if (c == '\'')
-                append(out, "'\\''", 4);
+                sh_text_append(out, "'\\''", 4);
             else
-                append(out, &c, 1);
+                sh_text_append(out, &c, 1);
         } else if (quote == '"') {
             /* A backslash would hide "!" from the history but stay itself. */
             if (c == '!') {
-                append(out, "\"'!'\"", 5);
+                sh_text_append(out, "\"'!'\"", 5);
                 continue;
             }
             if (strchr("\"\\$`", c))
-                append(out, "\\", 1);
-            append(out, &c, 1);
+                sh_text_append(out, "\\", 1);
+            sh_text_append(out, &c, 1);
         } else if (c == '\n') {
-            append(out, "'\n'", 3);
+            sh_text_append(out, "'\n'", 3);
         } else {
             if (strchr(" \t\"'\\$`*?[]#~(){}<>|&;!", c))
-                append(out, "\\", 1);
-            append(out, &c, 1);
+                sh_text_append(out, "\\", 1);
+            sh_text_append(out, &c, 1);
         }
     }
 }
@@ -645,7 +588,7 @@ static void insert_once(char c)
 
 static bool insert(const char *data, size_t length, char quote)
 {
-    struct text text = {0};
+    struct sh_text text = {0};
 
     add_quoted(&text, data, length, quote);
     if (!text.failed && text.length > 0)
@@ -654,7 +597,7 @@ static bool insert(const char *data, size_t length, char quote)
     return !text.failed;
 }
 
-static void show(struct candidates *list)
+static void show(struct sh_candidates *list)
 {
     int point = rl_point;
     size_t widest = 0;
@@ -703,64 +646,153 @@ static bool is_on(const char *variable)
     return value && strcmp(value, "on") == 0;
 }
 
+/* The value of a word before the cursor, or null if that is not known. */
+static char *word_value(const char *text, struct word word)
+{
+    struct sh_text value = {0};
+    char *copy;
+    size_t cut;
+
+    if (word.length == 0)
+        return NULL;
+    copy = strndup(text + word.begin, word.length);
+    if (!copy || !interpret(copy, "", &value, &cut)) {
+        free(value.data);
+        value.data = NULL;
+    }
+    free(copy);
+    return value.data;
+}
+
+/* The command that an alias stands for, as far as its value begins with one. */
+static char *command_behind(char *command)
+{
+    /* Aliases can lead to each other in a circle. */
+    for (int i = 0; command && i < 16; i++) {
+        const char *value = sh_alias_find(command);
+        size_t length = value ? strcspn(value, " \t\n;&|<>()$`\"'\\") : 0;
+        char *next;
+
+        if (length == 0 || strncmp(command, value, length + 1) == 0)
+            break;
+        next = strndup(value, length);
+        free(command);
+        command = next;
+    }
+    return command;
+}
+
+/* Add what the command takes as an argument. */
+static enum sh_argument_kind add_arguments(struct sh_candidates *list, const char *text,
+    const struct words *before, const char *word)
+{
+    enum sh_argument_kind kind = SH_ARGUMENT_FILE;
+    char *command = command_behind(word_value(text, before->command));
+    char *operand = word_value(text, before->operand);
+    char *previous = word_value(text, before->previous);
+
+    /* What a function takes is not known. */
+    if (command && !sh_function_find(command))
+        kind = sh_argument_complete(shell, &(struct sh_argument){
+            .command = command, .operand = operand, .previous = previous, .word = word,
+            .options_ended = before->options_ended}, list);
+    free(command);
+    free(operand);
+    free(previous);
+    return kind;
+}
+
+/* The files and commands that word can stand for. */
+static void add_kind(struct sh_candidates *list, enum sh_argument_kind kind,
+    const char *word)
+{
+    switch (kind) {
+    case SH_ARGUMENT_COMMAND:
+        if (strchr(word, '/'))
+            add_path(list, word, PATH_TO_PROGRAM);
+        else
+            add_commands(list, word);
+        break;
+    case SH_ARGUMENT_FILE:
+        add_path(list, word, ANY_FILE);
+        break;
+    case SH_ARGUMENT_DIRECTORY:
+        add_path(list, word, DIRECTORY);
+        break;
+    case SH_ARGUMENT_LISTED:
+        break;
+    }
+}
+
 /* Collect the candidates. Returns the part of them that is typed already. */
-static char *collect(const char *text, struct place *place, struct candidates *list)
+static char *collect(const char *text, struct place *place, struct sh_candidates *list)
 {
     const char *word = text + place->begin;
     const char *separators = "";
-    struct text value = {0};
-    const char *slash;
+    enum sh_argument_kind kind = SH_ARGUMENT_FILE;
+    struct sh_text value = {0};
+    const char *slash = NULL;
     size_t cut;
     char *typed;
 
     if (place->subject == VARIABLE) {
         for (const struct sh_var *var = shell->vars; var; var = var->next) {
-            if (starts_with(var->name, word))
-                add(list, var->name, "");
+            if (sh_starts_with(var->name, word))
+                sh_candidates_add(list, var->name, "");
         }
         return strdup(word);
     }
     if (assignment_length(word)) {
         word += assignment_length(word);
         separators = ":";
-        place->command = false;
+    } else if (place->command) {
+        kind = SH_ARGUMENT_COMMAND;
     }
     if (!interpret(word, separators, &value, &cut)) {
         free(value.data);
         return NULL;
     }
-    if (place->command && !strchr(value.data, '/')) {
-        add_commands(list, value.data);
-    } else {
-        add_path(list, value.data + cut, place->command);
-        /* As in --file=name. */
-        if (list->count == 0 && !place->command && !*separators) {
+    if (kind == SH_ARGUMENT_FILE && !*separators && place->before.command.length > 0)
+        kind = add_arguments(list, text, &place->before, value.data);
+    add_kind(list, kind, value.data + cut);
+    /* As in --file=name. */
+    if (list->count == 0 && kind == SH_ARGUMENT_FILE && !*separators) {
+        free(value.data);
+        value = (struct sh_text){0};
+        if (!interpret(word, "=", &value, &cut)) {
             free(value.data);
-            value = (struct text){0};
-            if (!interpret(word, "=", &value, &cut)) {
-                free(value.data);
-                return NULL;
-            }
-            if (cut > 0)
-                add_path(list, value.data + cut, false);
+            return NULL;
         }
+        if (cut > 0)
+            add_path(list, value.data + cut, ANY_FILE);
     }
-    slash = strrchr(value.data + cut, '/');
+    if (kind != SH_ARGUMENT_LISTED)
+        slash = strrchr(value.data + cut, '/');
     typed = strdup(slash ? slash + 1 : value.data + cut);
     free(value.data);
     return typed;
 }
 
+/* Does more belong to the word behind this candidate? */
+static bool goes_on(const char *candidate)
+{
+    size_t length = strlen(candidate);
+    char last = length > 0 ? candidate[length - 1] : 0;
+
+    /* A directory, or an option like --file=. */
+    return last == '/' || (last == '=' && *candidate == '-');
+}
+
 static int complete(bool only_show)
 {
-    struct candidates list = {0};
-    struct text text = {0};
+    struct sh_candidates list = {0};
+    struct sh_text text = {0};
     struct place place;
     char *typed = NULL;
     bool inserted = false;
 
-    append(&text, earlier, strlen(earlier));
-    append(&text, rl_line_buffer, (size_t)rl_point);
+    sh_text_append(&text, earlier, strlen(earlier));
+    sh_text_append(&text, rl_line_buffer, (size_t)rl_point);
     if (!text.failed) {
         place = find_place(text.data);
         if (place.subject != NOTHING)
@@ -769,18 +801,18 @@ static int complete(bool only_show)
     free(text.data);
     if (!typed || list.failed || list.count == 0) {
         free(typed);
-        drop(&list);
+        sh_candidates_free(&list);
         return rl_ding();
     }
-    sort(&list);
+    sh_candidates_sort(&list);
     if (!only_show) {
         size_t known = strlen(typed);
-        size_t common = common_length(&list);
+        size_t common = sh_candidates_common(&list);
 
         rl_begin_undo_group();
         if (common > known)
             inserted = insert(list.words[0] + known, common - known, place.quote);
-        if (list.count == 1 && list.words[0][common - 1] != '/') {
+        if (list.count == 1 && !goes_on(list.words[0])) {
             if (place.subject == VARIABLE) {
                 if (place.braced)
                     insert_once('}');
@@ -798,7 +830,7 @@ static int complete(bool only_show)
     else if (list.count > 1)
         rl_ding();
     free(typed);
-    drop(&list);
+    sh_candidates_free(&list);
     return 0;
 }
 
