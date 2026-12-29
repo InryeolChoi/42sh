@@ -289,7 +289,32 @@ void sh_jobs_child(struct sh_jobs *jobs, const struct sh_job *job,
         set_signal(SIGQUIT, SIG_IGN);
     }
     jobs->control = false;
+    /* So that destroying the registry changes neither them nor the terminal. */
+    jobs->own_signals = false;
     jobs->child = true;
+}
+
+pid_t sh_jobs_fork(struct sh_jobs *jobs, const struct sh_job *job, bool foreground)
+{
+    sigset_t interrupt;
+    sigset_t before;
+    pid_t pid;
+    int error;
+
+    sigemptyset(&interrupt);
+    sigaddset(&interrupt, SIGINT);
+    sigprocmask(SIG_BLOCK, &interrupt, &before);
+    pid = fork();
+    error = errno;
+    if (pid == 0) {
+        /* This also drops one that has come. */
+        if (!foreground)
+            set_signal(SIGINT, SIG_IGN);
+        sh_jobs_child(jobs, job, foreground);
+    }
+    sigprocmask(SIG_SETMASK, &before, NULL);
+    errno = error;
+    return pid;
 }
 
 void sh_job_discard(struct sh_jobs *jobs, struct sh_job *job)

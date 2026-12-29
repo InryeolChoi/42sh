@@ -202,6 +202,24 @@ try:
     time.sleep(0.2)
     out = stop(b"\x03")
     assert b"no2" not in out, out
+    # What runs in the background goes on: at the prompt, and behind another command.
+    enter(b"later() { sleep 2; echo function; }", END)
+    for job, word in (
+        (b"sh -c 'sleep 2; echo command' &", b"command"),
+        (b"(sleep 2; echo subshell) &", b"subshell"),
+        (b"sleep 2 | { cat; echo pipeline; } &", b"pipeline"),
+        (b"later &", b"function"),
+    ):
+        enter(job, END)
+        os.write(terminal, b"dropped")
+        until(rb"dropped")
+        os.write(terminal, b"\x03")
+        until(END)
+        start(b"sleep 30")
+        stop(b"\x03")
+        out = enter(b"wait $!; echo status$?", rb"\nstatus\d+\r")
+        assert b"\n" + word + b"\r" in out, (job, out)
+        assert b"status0" in out, (job, out)
     enter(b"set -m", END)
     # A script with job control ends when Ctrl-C ends its job.
     start(b"$SELF -c 'set -m; sleep 30; echo no'")

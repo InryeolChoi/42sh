@@ -88,14 +88,13 @@ static pid_t start_stage(struct sh_state *state, struct sh_jobs *jobs, struct sh
                         const struct sh_node *stage, int input, const int ends[2],
                         bool foreground)
 {
-    pid_t pid = fork();
+    pid_t pid = sh_jobs_fork(jobs, job, foreground);
     bool null_input = !foreground && !jobs->control;
     struct sh_jobs own;
     int status;
 
     if (pid != 0)
         return pid;
-    sh_jobs_child(jobs, job, foreground);
     sh_trap_enter_child();
     sh_jobs_destroy(jobs);
     /* The stage waits for its own children only. */

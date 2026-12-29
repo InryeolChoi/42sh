@@ -150,6 +150,13 @@ bool sh_job_add(struct sh_job *job, pid_t pid);
 void sh_jobs_child(struct sh_jobs *jobs, const struct sh_job *job,
     bool foreground);
 
+/*
+ * fork, and sh_jobs_child in the child. A SIGINT that comes meanwhile waits until the
+ * child has its own signals, or the handler of the shell would take it there. A
+ * background job never sees it.
+ */
+pid_t sh_jobs_fork(struct sh_jobs *jobs, const struct sh_job *job, bool foreground);
+
 /* Forget a job without waiting, normally one with no processes. */
 void sh_job_discard(struct sh_jobs *jobs, struct sh_job *job);
 
