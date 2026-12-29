@@ -427,6 +427,18 @@ static bool is_redirection(enum sh_token_kind kind)
         || kind == SH_DUP_IN || kind == SH_DUP_OUT;
 }
 
+/* The 7 of 7>file: digits with the operator right behind them, as the parser
+   has it. The command is still to come. */
+static bool is_io_number(const struct sh_tokens *tokens, size_t i)
+{
+    const struct sh_token *token = &tokens->items[i];
+
+    return i + 1 < tokens->count && token->end == token[1].begin
+        && (is_redirection(token[1].kind) || token[1].kind == SH_HEREDOC
+            || token[1].kind == SH_HEREDOC_STRIP)
+        && *token->text && !token->text[strspn(token->text, "0123456789")];
+}
+
 /* Does the source read the variable or export it? */
 static bool refers(const char *source, const char *name)
 {
@@ -448,7 +460,7 @@ static bool refers(const char *source, const char *name)
                 || (exporting && exports(token->text, name));
             if (i > 0 && is_redirection(tokens.items[i - 1].kind))
                 continue;
-            if (!leading || is_assignment(token->text)
+            if (!leading || is_io_number(&tokens, i) || is_assignment(token->text)
                 || strcmp(token->text, "{") == 0)
                 continue;
             /* The name of the command. An expanded one may be an export. */

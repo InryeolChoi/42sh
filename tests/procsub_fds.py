@@ -94,14 +94,18 @@ for script, sleeps_in in (
 # A child started by a command substitution does not hold the pipe of another
 # one: the consumer sees the end of its file while that child still runs.
 CONSUMER = ">(cat > /dev/null; echo EOF >&2)"
-CHILD = "/bin/cat <&4 > /dev/null 2>&1 &"
-# Gives the shell a pipe as descriptor 4. The redirections of sh need not
+# The child tells its pid on descriptor 5 and waits for the end of descriptor 4.
+CHILD = (
+    "/bin/sh -c 'echo READY $$ >&5; read x <&4; echo RELEASED $$ >&5'"
+    " > /dev/null 2>&1 &"
+)
+# Gives the shell pipes as descriptors 4 and 5. The redirections of sh need not
 # accept a number above 9 for that.
 LAUNCHER = """import os, sys
-gate = int(sys.argv[1])
-os.dup2(gate, 4)
-os.close(gate)
-os.execv(sys.argv[2], sys.argv[2:])
+for source, target in ((int(sys.argv[1]), 4), (int(sys.argv[2]), 5)):
+    os.dup2(source, target)
+    os.close(source)
+os.execv(sys.argv[3], sys.argv[3:])
 """
 
 
@@ -120,6 +124,63 @@ def read_line(fd, seconds):
     return line
 
 
+def pipe_above(number):
+    """A pipe whose ends the launcher does not replace."""
+    ends = []
+    for end in os.pipe():
+        ends.append(fcntl.fcntl(end, fcntl.F_DUPFD_CLOEXEC, number))
+        os.close(end)
+    return ends
+
+
+def alive(pid):
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
+                           stdout=subprocess.PIPE, check=False).stdout.strip()
+    return bool(state) and not state.startswith(b"Z")
+
+
+def check_end_of_file(script, seconds=5):
+    """The consumer of the script gets EOF while the child of it still waits."""
+    gate, release = pipe_above(20)
+    status, status_writer = pipe_above(20)
+    errors, stderr = pipe_above(20)
+    shell = subprocess.Popen(
+        [sys.executable, "-c", LAUNCHER, str(gate), str(status_writer),
+         os.path.abspath(sys.argv[1]), "-c", script],
+        env={**os.environ, "LC_ALL": "C"},
+        pass_fds=(gate, status_writer),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=stderr,
+    )
+    for fd in (gate, status_writer, stderr):
+        os.close(fd)
+    try:
+        word, _, number = read_line(status, seconds).partition(b" ")
+        assert word == b"READY", ("no child", script, word)
+        child = int(number)
+        assert child != shell.pid, script
+        line = read_line(errors, seconds)
+        assert line == b"EOF\n", ("no end of file", script, line)
+        assert shell.wait(timeout=seconds) == 0, (script, shell.returncode)
+        assert alive(child), ("the child is gone", script)
+        assert not select.select([status], [], [], 0.05)[0], ("released", script)
+        os.close(release)
+        release = -1
+        line = read_line(status, seconds)
+        assert line == b"RELEASED %d\n" % child, ("not released", script, line)
+        deadline = time.monotonic() + seconds
+        while alive(child):
+            assert time.monotonic() < deadline, ("the child stays", script)
+            time.sleep(0.02)
+    finally:
+        if release >= 0:
+            os.close(release)
+        shell.wait(timeout=30)
+        os.close(status)
+        os.close(errors)
+
+
 for script in (
     f'echo {CONSUMER} "$({CHILD})"',
     f"/bin/echo {CONSUMER} `{CHILD}`",
@@ -134,31 +195,24 @@ for script in (
     f"p={CONSUMER} v=$(# use $p\n{CHILD})",
     f"p={CONSUMER} v=$(p=3; unset p; {CHILD})",
     f"p={CONSUMER} v=$(echo $(echo '$p' p) $pp >/dev/null; {CHILD})",
+    # A redirection before the command does not make its name a reference.
+    f"p={CONSUMER} v=$(7>/dev/null printf %s export p >/dev/null; {CHILD})",
 ):
-    reader, release = os.pipe()
-    # Not 4, which the launcher replaces.
-    gate = fcntl.fcntl(reader, fcntl.F_DUPFD, 20)
-    os.close(reader)
-    errors, stderr = os.pipe()
-    # The child runs until this test closes its end of the gate.
-    shell = subprocess.Popen(
-        [sys.executable, "-c", LAUNCHER, str(gate),
-         os.path.abspath(sys.argv[1]), "-c", script],
-        env={**os.environ, "LC_ALL": "C"},
-        pass_fds=(gate,),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=stderr,
-    )
-    os.close(gate)
-    os.close(stderr)
+    check_end_of_file(script)
+
+# The check itself must fail without the child, whoever else has the pipes.
+# It may still be ending when the test looks, but then it reports no release.
+ENDED = ("the child is gone", "not released")
+HOLDER = ">(cat > /dev/null; echo EOF >&2; /bin/cat <&4 > /dev/null)"
+for reasons, script in (
+    (("no child",), f"echo {CONSUMER} $(true)"),
+    (("no child",), f"echo {HOLDER} $(true)"),
+    (ENDED, f"echo {HOLDER} $(/bin/sh -c 'echo READY $$ >&5' > /dev/null 2>&1 &)"),
+    (ENDED, f"echo {HOLDER} $(/bin/sh -c 'echo READY $$ >&5; read x' &)"),
+):
     try:
-        line = read_line(errors, 5)
-        assert line == b"EOF\n", (script, line)
-        assert shell.wait(timeout=5) == 0, (script, shell.returncode)
-        # Only the child can still have the other end. Without one, this fails.
-        os.write(release, b"x")
-    finally:
-        os.close(release)
-        shell.wait(timeout=30)
-        os.close(errors)
+        check_end_of_file(script, 5 if reasons is ENDED else 1)
+    except AssertionError as error:
+        assert error.args[0][0] in reasons, (reasons, script, error)
+    else:
+        raise AssertionError(("the check does not notice", script))
