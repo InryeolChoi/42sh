@@ -9,9 +9,12 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-/* The first two are only restored in children; the shell sets its own. */
+/*
+ * The first two are only restored in children; the shell sets its own. SIGTERM is
+ * often sent to all processes of a terminal, and must not end the shell there.
+ */
 static const int job_signals[SH_JOBS_SIGNALS] = {
-    SIGINT, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU
+    SIGINT, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU, SIGTERM
 };
 #define FIRST_IGNORED 2
 
@@ -131,6 +134,35 @@ static void free_job(struct sh_job *job)
     free(job);
 }
 
+/* How the shell itself handles the signals while it has released them. */
+static struct sigaction own_actions[SH_JOBS_SIGNALS];
+
+void sh_jobs_release(struct sh_jobs *jobs)
+{
+    if (!jobs->control)
+        return;
+    for (size_t i = 0; i < SH_JOBS_SIGNALS; i++)
+        sigaction(job_signals[i], NULL, &own_actions[i]);
+    /* While SIGTTOU is still ignored: this may put us in the background. */
+    if (jobs->original_pgid != jobs->shell_pgid) {
+        set_foreground(jobs->terminal, jobs->original_pgid);
+        setpgid(0, jobs->original_pgid);
+    }
+    restore_signals(jobs);
+}
+
+void sh_jobs_retake(struct sh_jobs *jobs)
+{
+    if (!jobs->control)
+        return;
+    for (size_t i = 0; i < SH_JOBS_SIGNALS; i++)
+        sigaction(job_signals[i], &own_actions[i], NULL);
+    if (jobs->original_pgid != jobs->shell_pgid) {
+        setpgid(0, jobs->shell_pgid);
+        set_foreground(jobs->terminal, jobs->shell_pgid);
+    }
+}
+
 void sh_jobs_destroy(struct sh_jobs *jobs)
 {
     while (jobs->completed) {
@@ -145,14 +177,7 @@ void sh_jobs_destroy(struct sh_jobs *jobs)
         free_job(jobs->first);
         jobs->first = next;
     }
-    if (jobs->control) {
-        /* While SIGTTOU is still ignored: this may put us in the background. */
-        if (jobs->original_pgid != jobs->shell_pgid) {
-            set_foreground(jobs->terminal, jobs->original_pgid);
-            setpgid(0, jobs->original_pgid);
-        }
-        restore_signals(jobs);
-    }
+    sh_jobs_release(jobs);
     if (jobs->terminal >= 0)
         close(jobs->terminal);
     *jobs = (struct sh_jobs){.terminal = -1};
@@ -456,11 +481,15 @@ static void note_signal(int signal)
 
 void sh_jobs_watch_begin(const struct sh_jobs *jobs, struct sh_jobs_watch *watch)
 {
+    const struct sh_jobs_traps *traps = jobs->traps;
     sigset_t held;
 
     sigaction(SIGINT, NULL, &watch->interrupt);
     sigaction(SIGTSTP, NULL, &watch->suspend);
-    sigemptyset(&held);
+    if (traps)
+        held = traps->signals;
+    else
+        sigemptyset(&held);
     sigaddset(&held, SIGCHLD);
     /* A shell without a handler is meant to end by SIGINT, or to ignore it. */
     if (watch->interrupt.sa_handler != SIG_DFL
@@ -473,9 +502,9 @@ void sh_jobs_watch_begin(const struct sh_jobs *jobs, struct sh_jobs_watch *watch
     sigaction(SIGCHLD, NULL, &watch->child);
     child_action = watch->child.sa_handler;
     set_signal(SIGCHLD, note_signal);
-    if (sigismember(&held, SIGINT))
+    if (sigismember(&held, SIGINT) && !(traps && sigismember(&traps->signals, SIGINT)))
         set_signal(SIGINT, note_signal);
-    if (sigismember(&held, SIGTSTP))
+    if (sigismember(&held, SIGTSTP) && !(traps && sigismember(&traps->signals, SIGTSTP)))
         set_signal(SIGTSTP, note_signal);
 }
 
@@ -501,8 +530,10 @@ static int await_process(struct sh_jobs *jobs, struct sh_job *job,
     /* Even an inherited SIGCHLD block must allow child events during wait. */
     sigdelset(&wake_mask, SIGCHLD);
     while (!wait_process(jobs, job, process, options)) {
-        if (wait_signal)
-            return wait_signal;
+        int trapped = jobs->traps ? jobs->traps->pending() : 0;
+
+        if (wait_signal || trapped)
+            return wait_signal ? wait_signal : trapped;
         sigsuspend(&wake_mask);
     }
     return 0;

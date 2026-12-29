@@ -3,6 +3,7 @@
 #include "expansion.h"
 #include "function.h"
 #include "jobs.h"
+#include "trap.h"
 
 #include <errno.h>
 #include <fnmatch.h>
@@ -50,9 +51,10 @@ void sh_compound_check(struct sh_state *state)
         if (signal != SIGINT)
             state->jobs->interruption = 0;
     }
+    sh_trap_run(state);
     if (!state->interactive)
         return;
-    if (sh_editor_take_interrupt()) {
+    if (sh_editor_take_interrupt() && !sh_trap_is_set(SIGINT)) {
         signal = SIGINT;
         state->last_status = 128 + SIGINT;
         if (state->jobs)
@@ -129,6 +131,10 @@ static int run_for(struct sh_state *state, const struct sh_node *node)
         }
     }
     for (size_t i = 0; i < fields.count; i++) {
+        if (!sh_var_writable(state, node->words[0])) {
+            status = sh_compound_abandon(state);
+            break;
+        }
         if (!sh_var_set(state, node->words[0], fields.items[i], false)) {
             fputs("42sh: out of memory\n", stderr);
             status = 1;
@@ -230,7 +236,7 @@ int sh_compound_run(struct sh_state *state, const struct sh_node *node)
 int sh_compound_define(struct sh_state *state, const struct sh_node *node)
 {
     if (sh_function_define(node->words[0], node->left,
-            state->command_line ? state->command_line : ""))
+            state->command_line ? state->command_line : "", state->line))
         return 0;
     fputs("42sh: out of memory\n", stderr);
     return 1;

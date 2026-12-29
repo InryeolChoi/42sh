@@ -3,6 +3,7 @@
 #include "function.h"
 #include "jobs.h"
 #include "position.h"
+#include "trap.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -128,6 +129,9 @@ static void run_list(const struct sh_state *state, const char *list,
     close(ends[0]);
     close(ends[1]);
     reset_signals();
+    if (state->interactive)
+        signal(SIGTERM, SIG_DFL);
+    sh_trap_enter_child();
     /* The list waits for its own children only. */
     sh_jobs_init(&jobs, -1);
     copy.jobs = &jobs;
@@ -136,6 +140,7 @@ static void run_list(const struct sh_state *state, const char *list,
     copy.exit_requested = false;
     if (!sh_eval_text(&copy, list))
         copy.last_status = 0;
+    copy.last_status = sh_trap_finish(&copy, copy.last_status);
     if (fflush(NULL) == EOF && copy.last_status == 0)
         copy.last_status = 1;
     _exit(copy.last_status);

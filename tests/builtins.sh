@@ -112,7 +112,7 @@ $commands
 set +o")" = "$commands"
     done
 done
-test "$("$shell" -c 'set -o nothing 2>/dev/null; echo "${?}"; set -x 2>/dev/null; echo "${?}"')" = '2
+test "$("$shell" -c '(set -o nothing) 2>/dev/null; echo "${?}"; (set -Z) 2>/dev/null; echo "${?}"')" = '2
 2'
 test "$("$shell" -c '(set -o vi); x=$(set -o vi); set +o vi; set +o')" = 'set -o emacs
 set +o vi'

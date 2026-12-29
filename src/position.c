@@ -21,6 +21,11 @@ static bool reserved(const char *word, size_t length)
     return false;
 }
 
+bool sh_reserved_word(const char *word)
+{
+    return reserved(word, strlen(word)) || strcmp(word, "in") == 0;
+}
+
 static bool assignment(const char *word, size_t length)
 {
     for (size_t i = 0; i < length; i++) {

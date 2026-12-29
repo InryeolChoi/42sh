@@ -45,6 +45,16 @@ def enter(line, pattern):
     return until(pattern)
 
 
+def start(line):
+    """
+    Type a line that goes on, and let it start. Its output has to be read: until
+    then macOS holds up the shell where it sets the terminal.
+    """
+    os.write(terminal, line + b"\r")
+    until(rb"\r\n")
+    time.sleep(0.4)
+
+
 def stop(key):
     """
     Type a key that stops what runs, and wait for the prompt. A key that comes
@@ -114,6 +124,30 @@ try:
     # What is pasted behind it still runs.
     enter(b"\x1b[200~early; echo no$((1+1))\necho then$((1+1))\x1b[201~", rb"\nthen2\r" + END)
 
+    # read gets a line of the terminal. An interrupt ends it and all around it.
+    os.write(terminal, b"read one two; echo \"<$one><$two>\"\r")
+    time.sleep(0.3)
+    enter(b"a\\", rb"\n> ")
+    enter(b"b c d", rb"\n<ab><c d>\r" + END)
+    os.write(terminal, b"while read one; do echo got$((1+1)); done; echo no$((1+1))\r")
+    time.sleep(0.3)
+    enter(b"a", rb"\ngot2\r\n")
+    os.write(terminal, b"part")
+    time.sleep(0.2)
+    out = stop(b"\x03")
+    out += enter(b"echo status$?", rb"\nstatus130\r" + END)
+    assert b"no2" not in out, out
+
+    # A failed exec leaves the shell as it is, with its handling of signals.
+    enter(b"exec nosuch; echo went$((1+1))", rb"\nwent2\r" + END)
+    os.write(terminal, b"sleep 30; echo no$((1+1))\r")
+    time.sleep(0.4)
+    out = stop(b"\x03")
+    assert b"no2" not in out, out
+    # Without a command it changes the shell.
+    enter(b"exec 3>&1 >/dev/null; echo no$((1+1)); exec >&3 3>&-; echo back$((1+1))",
+          rb"\nback2\r" + END)
+
     # Ctrl-Z stops the command and ends the loop around it.
     enter(b"for i in 1 2; do echo round$((i+1)); sleep 30; done", rb"\nround2\r\n")
     out = stop(b"\x1a")
@@ -125,6 +159,41 @@ try:
     # A command that only reports the status of an interrupt goes on.
     enter(b"for i in 1 2; do sh -c 'exit 130'; echo next$((i+1)); done",
         rb"\nnext2\r\nnext3\r" + END)
+    # With a trap, Ctrl-C ends neither a loop nor the list around wait and read,
+    # but still the line that is being written.
+    enter(b"n=0; trap 'n=$((n+1)); echo T$((n+1))' INT", END)
+    start(b"while test $n -lt 2; do test 1; done; echo end$((1+1))")
+    os.write(terminal, b"\x03")
+    until(rb"T2\r")
+    os.write(terminal, b"\x03")
+    until(rb"T3\r\nend2\r" + END)
+    start(b"sleep 30 & wait; echo w$?")
+    os.write(terminal, b"\x03")
+    until(rb"T4\r\nw130\r" + END)
+    start(b"read x; echo r$?")
+    os.write(terminal, b"\x03")
+    until(rb"T5\r\nr130\r" + END)
+    os.write(terminal, b"echo no$((1+1))")
+    until(rb"1\)\)")
+    os.write(terminal, b"\x03")
+    out = until(rb"T6\r" + END)
+    assert b"no2" not in out, out
+    enter(b"trap - INT; kill $!; wait $!; echo gone$?", rb"\ngone143\r\n[^$]*" + END)
+    start(b"while test 1; do test 1; done; echo no$((1+1))")
+    out = stop(b"\x03")
+    assert b"no2" not in out, out
+    # SIGTERM does not end an interactive shell, but its commands. A stopped one
+    # goes on to end by it.
+    os.kill(pid, signal.SIGTERM)
+    enter(b"sh -c 'kill $$; echo no'; echo t$?", rb"\nt143\r" + END)
+    start(b"sleep 30")
+    stop(b"\x1a")
+    enter(b"kill %+; sleep 0.3; jobs", rb"Terminated[^\n]*sleep 30\r" + END)
+    # The trap runs before the next command.
+    enter(b"trap 'echo U$((1+1))' USR1", END)
+    os.kill(pid, signal.SIGUSR1)
+    enter(b"echo then$((1+1))", rb"U2\r\nthen2\r" + END)
+
     # So does the shell after nesting too deeply.
     enter(b"deep() { deep; }; deep; echo no$((1+1))", rb"too deeply\r" + END)
     enter(b"echo still$((1+1))", rb"\nstill2\r" + END)

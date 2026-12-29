@@ -79,6 +79,12 @@ bool sh_var_set(struct sh_state *state, const char *name, const char *value, boo
     if (!copy)
         return false;
     link = var_link(state, name);
+    if (*link && (*link)->readonly) {
+        free(copy);
+        return false;
+    }
+    if (strcmp(name, "OPTIND") == 0)
+        state->option_offset = 0;
     if (*link) {
         free((*link)->value);
         (*link)->value = copy;
@@ -92,21 +98,58 @@ bool sh_var_set(struct sh_state *state, const char *name, const char *value, boo
     return false;
 }
 
-bool sh_var_export(struct sh_state *state, const char *name)
+/* The variable, which is made without a value if there is none. */
+static struct sh_var *declare(struct sh_state *state, const char *name)
 {
     struct sh_var **link;
 
     if (!sh_name_valid(name))
-        return false;
+        return NULL;
     link = var_link(state, name);
-    if (*link) {
-        (*link)->exported = true;
-        return true;
+    if (!*link) {
+        if (!sh_var_set(state, name, "", false))
+            return NULL;
+        (*link)->has_value = false;
     }
-    if (!sh_var_set(state, name, "", true))
-        return false;
-    (*link)->has_value = false;
-    return true;
+    return *link;
+}
+
+bool sh_var_export(struct sh_state *state, const char *name)
+{
+    struct sh_var *var = declare(state, name);
+
+    if (var)
+        var->exported = true;
+    return var != NULL;
+}
+
+bool sh_var_lock(struct sh_state *state, const char *name)
+{
+    struct sh_var *var = declare(state, name);
+
+    if (var)
+        var->readonly = true;
+    return var != NULL;
+}
+
+bool sh_var_writable(const struct sh_state *state, const char *name)
+{
+    const struct sh_var *var = sh_var_find(state, name);
+
+    if (!var || !var->readonly)
+        return true;
+    fprintf(stderr, "42sh: %s: readonly variable\n", name);
+    return false;
+}
+
+size_t sh_line_number(const struct sh_state *state)
+{
+    const char *text = state->command_line;
+    size_t line = state->line ? state->line : 1;
+
+    for (size_t i = 0; text && text[i] && i < state->command_begin; i++)
+        line += text[i] == '\n';
+    return line;
 }
 
 void sh_var_unset(struct sh_state *state, const char *name)
@@ -114,7 +157,7 @@ void sh_var_unset(struct sh_state *state, const char *name)
     struct sh_var **link = var_link(state, name);
     struct sh_var *var = *link;
 
-    if (var) {
+    if (var && !var->readonly) {
         *link = var->next;
         var_free(var);
     }
@@ -122,6 +165,7 @@ void sh_var_unset(struct sh_state *state, const char *name)
 
 bool sh_state_init(struct sh_state *state, char *const envp[])
 {
+    char parent[32];
     size_t i;
 
     *state = (struct sh_state){.pid = getpid(), .name = "42sh"};
@@ -140,6 +184,12 @@ bool sh_state_init(struct sh_state *state, char *const envp[])
         if (!ok)
             goto failure;
     }
+    /* Not those of another shell. */
+    snprintf(parent, sizeof parent, "%ld", (long)getppid());
+    sh_var_unset(state, "OPTIND");
+    sh_var_unset(state, "PPID");
+    if (!sh_var_set(state, "OPTIND", "1", false) || !sh_var_set(state, "PPID", parent, false))
+        goto failure;
     return true;
 
 failure:

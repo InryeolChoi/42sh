@@ -385,6 +385,20 @@ int sh_redir_begin(struct sh_state *state, const struct sh_redir *redirs,
     return result;
 }
 
+void sh_redir_keep(struct sh_redir_saved *saved)
+{
+    if (saved && saved == active_scope)
+        active_scope = saved->outer;
+    while (saved) {
+        struct sh_redir_saved *next = saved->next;
+
+        if (saved->copy >= 0)
+            close(saved->copy);
+        free(saved);
+        saved = next;
+    }
+}
+
 int sh_redir_end(struct sh_redir_saved *saved)
 {
     int result = 0;

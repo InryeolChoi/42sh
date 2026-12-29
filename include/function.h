@@ -11,6 +11,7 @@ struct sh_function {
     char *name;
     struct sh_node *body;
     char *source; /* The text that the offsets in the body refer to. */
+    size_t line;  /* The number of its first line. */
     unsigned uses; /* Calls that run it, and the table. */
     struct sh_function *next;
 };
@@ -21,7 +22,8 @@ const struct sh_function *sh_function_find(const char *name);
 const char *sh_function_name(size_t index);
 
 /* Define or replace a function. It shares the body with its tree. */
-bool sh_function_define(const char *name, struct sh_node *body, const char *source);
+bool sh_function_define(const char *name, struct sh_node *body, const char *source,
+    size_t line);
 
 /* Forget a function. False if there is none. */
 bool sh_function_unset(const char *name);

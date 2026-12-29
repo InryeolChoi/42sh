@@ -1,5 +1,6 @@
 #include "pipeline.h"
 #include "jobs.h"
+#include "trap.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -95,6 +96,7 @@ static pid_t start_stage(struct sh_state *state, struct sh_jobs *jobs, struct sh
     if (pid != 0)
         return pid;
     sh_jobs_child(jobs, job, foreground);
+    sh_trap_enter_child();
     sh_jobs_destroy(jobs);
     /* The stage waits for its own children only. */
     sh_jobs_init(&own, -1);
@@ -108,7 +110,7 @@ static pid_t start_stage(struct sh_state *state, struct sh_jobs *jobs, struct sh
     close_extra(ends[0]);
     close_extra(ends[1]);
     state->exec_in_place = stage->kind == SH_COMMAND;
-    status = sh_execute(state, stage);
+    status = sh_trap_finish(state, sh_execute(state, stage));
     if (fflush(NULL) == EOF && !status)
         status = 1;
     _exit(status);
