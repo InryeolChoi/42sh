@@ -94,6 +94,15 @@ try:
     # Nothing is left of the call: a return is outside of any function.
     enter(b"return; echo out$?", rb"function\r\nout1\r" + END)
 
+    # What is pasted behind it is dropped, whatever was interrupted.
+    for line in (b"while test 1 = 1; do x=1; done", b"sleep 30; /bin/echo no$((1+1))",
+                 b"for i in 1 2; do sleep 30; done", b"sleep 30 & wait; echo no$((1+1))"):
+        enter(b"\x1b[200~echo up$((1+1)); " + line + b"\necho no$((1+1))\x1b[201~",
+              rb"\nup2\r\n")
+        out = stop(b"\x03")
+        out += enter(b"echo then$((1+1))", rb"\nthen2\r" + END)
+        assert b"no2" not in out, (line, out)
+
     # Ctrl-Z stops the command and ends the loop around it.
     enter(b"for i in 1 2; do echo round$((i+1)); sleep 30; done", rb"\nround2\r\n")
     out = stop(b"\x1a")

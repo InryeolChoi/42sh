@@ -676,7 +676,8 @@ int sh_job_foreground(struct sh_jobs *jobs, struct sh_job *job, bool resume)
     if (job->grouped) {
         reclaim_terminal(jobs, job);
         describe_interruption(job);
-        jobs->interruption = interruption(job);
+        if (jobs->interruption != SIGINT)
+            jobs->interruption = interruption(job);
     }
     status = sh_job_status(job);
     if (sh_job_state(job) == SH_JOB_DONE)

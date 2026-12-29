@@ -76,7 +76,11 @@ struct sh_jobs {
     unsigned long recency;
     bool control;
     bool child;
-    int interruption; /* The signal that ended or stopped the last foreground job. */
+    /*
+     * The signal that ended or stopped the last foreground job. SIGINT stays, also
+     * after other jobs, until the owner has set this to 0.
+     */
+    int interruption;
     int terminal;
     pid_t shell_pgid;
     pid_t original_pgid;
