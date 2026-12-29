@@ -19,6 +19,6 @@ enum sh_parse_result sh_collect_heredocs(struct sh_heredocs *docs,
     const struct sh_tokens *tokens, FILE *source, bool interactive);
 enum sh_parse_result sh_attach_heredocs(struct sh_node *node, const struct sh_heredocs *docs);
 void sh_heredocs_destroy(struct sh_heredocs *docs);
-char *sh_expand_heredoc(const struct sh_state *state, const char *source);
+char *sh_expand_heredoc(struct sh_state *state, const char *source);
 
 #endif

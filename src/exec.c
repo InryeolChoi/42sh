@@ -101,7 +101,7 @@ static int try_path(const struct sh_state *state, char **argv, char **envp)
     }
 }
 
-static int execute_external(const struct sh_state *state, const struct sh_state *redir_state,
+static int execute_external(const struct sh_state *state, struct sh_state *redir_state,
                             char **argv, char **env, const struct sh_redir *redirs)
 {
     int error;
@@ -113,7 +113,11 @@ static int execute_external(const struct sh_state *state, const struct sh_state 
     return error == ENOENT || error == ENOTDIR ? 127 : 126;
 }
 
-static int run_external(const struct sh_state *state, const struct sh_state *redir_state,
+/*
+ * Redirections of external commands are expanded in the child, as in Bash: what
+ * they assign is lost, and a failed one ends only the command.
+ */
+static int run_external(const struct sh_state *state, struct sh_state *redir_state,
                         char **argv, const struct sh_redir *redirs)
 {
     char **env = sh_env_build(state);
@@ -258,6 +262,12 @@ static int expansion_failed(struct sh_state *state)
     return 1;
 }
 
+/* The status after sh_redir_begin failed for a command run by the shell. */
+static int redirection_failed(struct sh_state *state, int result)
+{
+    return result == SH_REDIR_EXPANSION ? expansion_failed(state) : 1;
+}
+
 static bool expand_words(struct sh_state *state, const struct sh_node *node,
                          size_t first, struct sh_fields *fields, int *substatus)
 {
@@ -281,16 +291,16 @@ static bool special_builtin(const char *name)
         || strcmp(name, "set") == 0 || strcmp(name, "unset") == 0;
 }
 
-static int builtin(struct sh_state *state, const struct sh_state *redir_state,
+static int builtin(struct sh_state *state, struct sh_state *redir_state,
                    char **argv, const struct sh_redir *redirs)
 {
     struct sh_redir_saved *saved = NULL;
-    int status;
+    int status = fflush(NULL) == EOF ? 1 : sh_redir_begin(redir_state, redirs, &saved);
 
-    if (fflush(NULL) == EOF || sh_redir_begin(redir_state, redirs, &saved) != 0) {
+    if (status != 0) {
         if (!state->interactive && special_builtin(argv[0]))
             state->exit_requested = true;
-        return 1;
+        return redirection_failed(redir_state, status);
     }
     status = sh_run_builtin(state, argv);
     if (fflush(stdout) == EOF && status == 0)
@@ -349,9 +359,10 @@ static int run_without_command(struct sh_state *state, const struct sh_node *nod
                                size_t count, int status)
 {
     struct sh_redir_saved *saved = NULL;
+    int result = sh_redir_begin(state, node->redirs, &saved);
 
-    if (sh_redir_begin(state, node->redirs, &saved) != 0)
-        return 1;
+    if (result != 0)
+        return redirection_failed(state, result);
     if (!apply_assignments(state, NULL, node, count, false, &status))
         status = expansion_failed(state);
     return sh_redir_end(saved) != 0 ? 1 : status;
@@ -395,10 +406,10 @@ static bool take_right(const struct sh_node *node, int status)
 static int execute_group(struct sh_state *state, const struct sh_node *node)
 {
     struct sh_redir_saved *saved = NULL;
-    int status;
+    int status = fflush(NULL) == EOF ? 1 : sh_redir_begin(state, node->redirs, &saved);
 
-    if (fflush(NULL) == EOF || sh_redir_begin(state, node->redirs, &saved) != 0)
-        return 1;
+    if (status != 0)
+        return redirection_failed(state, status);
     status = sh_execute(state, node->left);
     if (fflush(NULL) == EOF)
         status = 1;
