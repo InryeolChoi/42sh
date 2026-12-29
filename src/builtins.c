@@ -1,4 +1,6 @@
 #include "builtins.h"
+#include "alias.h"
+#include "hash.h"
 #include "test_builtin.h"
 #include "jobs.h"
 #include "editor.h"
@@ -371,43 +373,6 @@ static int unset_builtin(struct sh_state *state, char *const argv[])
     return status;
 }
 
-static char *locate(const struct sh_state *state, const char *name)
-{
-    struct stat info;
-    const char *path = lookup(state, "PATH");
-
-    if (strchr(name, '/')) {
-        if (access(name, X_OK) == 0 && stat(name, &info) == 0 && S_ISREG(info.st_mode))
-            return strdup(name);
-        return NULL;
-    }
-    if (!path)
-        path = "/usr/bin:/bin";
-    for (;;) {
-        const char *separator = strchr(path, ':');
-        size_t length = separator ? (size_t)(separator - path) : strlen(path);
-        const char *directory = length ? path : ".";
-        size_t prefix = length ? length : 1;
-        size_t name_size = strlen(name);
-        char *full;
-
-        if (prefix > SIZE_MAX - name_size || prefix + name_size > SIZE_MAX - 2)
-            return NULL;
-        full = malloc(prefix + name_size + 2);
-        if (!full)
-            return NULL;
-        memcpy(full, directory, prefix);
-        full[prefix] = '/';
-        memcpy(full + prefix + 1, name, name_size + 1);
-        if (access(full, X_OK) == 0 && stat(full, &info) == 0 && S_ISREG(info.st_mode))
-            return full;
-        free(full);
-        if (!separator)
-            return NULL;
-        path = separator + 1;
-    }
-}
-
 static int type_builtin(const struct sh_state *state, char *const argv[])
 {
     int status = 0;
@@ -418,11 +383,20 @@ static int type_builtin(const struct sh_state *state, char *const argv[])
     if (!argv[first])
         return diagnostic("type", "missing operand");
     for (size_t i = first; argv[i]; i++) {
-        if (sh_is_builtin(argv[i])) {
+        const char *alias = sh_alias_find(argv[i]);
+        const char *hashed = sh_hash_peek(state, argv[i]);
+
+        if (alias) {
+            if (dprintf(STDOUT_FILENO, "%s is aliased to `%s'\n", argv[i], alias) < 0)
+                return 1;
+        } else if (sh_is_builtin(argv[i])) {
             if (dprintf(STDOUT_FILENO, "%s is a shell builtin\n", argv[i]) < 0)
                 return 1;
+        } else if (hashed) {
+            if (dprintf(STDOUT_FILENO, "%s is hashed (%s)\n", argv[i], hashed) < 0)
+                return 1;
         } else {
-            char *path = locate(state, argv[i]);
+            char *path = sh_path_find(state, argv[i]);
             if (path) {
                 if (dprintf(STDOUT_FILENO, "%s is %s\n", argv[i], path) < 0)
                     status = 1;
@@ -596,7 +570,7 @@ static int run_history(struct sh_state *state, const char *source)
 
 bool sh_is_builtin(const char *name)
 {
-    static const char *const commands[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test", "wait", "fc"};
+    static const char *const commands[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test", "wait", "fc", "alias", "unalias", "hash"};
 
     for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
         if (strcmp(name, commands[i]) == 0)
@@ -627,6 +601,12 @@ int sh_run_builtin(struct sh_state *state, char *const argv[])
         return sh_test_builtin(argv);
     if (strcmp(argv[0], "wait") == 0)
         return wait_builtin(state, argv);
+    if (strcmp(argv[0], "alias") == 0)
+        return sh_alias_builtin(argv);
+    if (strcmp(argv[0], "unalias") == 0)
+        return sh_unalias_builtin(argv);
+    if (strcmp(argv[0], "hash") == 0)
+        return sh_hash_builtin(state, argv);
     if (strcmp(argv[0], "fc") == 0)
         return sh_history_fc(state, argv, run_history);
     return unset_builtin(state, argv);

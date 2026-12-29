@@ -1,4 +1,5 @@
 #include "procsub.h"
+#include "alias.h"
 #include "jobs.h"
 
 #include <errno.h>
@@ -466,7 +467,7 @@ static bool refers(const char *source, const char *name)
             /* The name of the command. An expanded one may be an export. */
             leading = false;
             exporting = is_export(token->text);
-            result = result || is_dynamic(token->text);
+            result = result || is_dynamic(token->text) || sh_alias_find(token->text);
         } else if (!is_redirection(token->kind)) {
             leading = true;
             exporting = false;

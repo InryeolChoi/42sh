@@ -64,6 +64,12 @@ class Session:
         self.run(command + b" &")
         pid = int(self.run(b'echo "pid=$!"').split(b"pid=")[1].split()[0])
         self.jobs.append(pid)
+        # macOS can lose a stop signal that arrives during exec.
+        deadline = time.monotonic() + 5
+        while binary in subprocess.run(["ps", "-o", "args=", "-p", str(pid)],
+                                       stdout=subprocess.PIPE, text=True).stdout:
+            assert time.monotonic() < deadline, "the job did not start"
+            time.sleep(0.005)
         return pid
 
     def wait_then(self, line, act):
