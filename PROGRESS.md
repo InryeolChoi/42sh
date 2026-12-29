@@ -1,28 +1,35 @@
 # Progress
 
-This ledger tracks coverage by requirement row, as of `main` at `7a3d22a`. A merged PR or a closed Issue does not by itself complete a subject category: the final acceptance audit in Issue #9 is being rerun on the integrated revision and has not finished, and the POSIX conformance audit in #17 is open.
+This ledger tracks coverage by requirement row, as of `main` at `7a3d22a`. A merged PR or a closed Issue does not by itself complete a subject category. The final acceptance audit in Issue #9 has been rerun on this revision, and its results are recorded below with their limits. The POSIX conformance audit in #17 is open, and B03 is not yet confirmed.
 
 Status key:
-- **Merged**: the work is on `main`.
-- **Open**: not finished.
+- **Passed (macOS)**: the checks listed in the audit passed on macOS. Linux was not checked, so this is not a complete pass.
+- **Known limit**: a limit found by the audit, recorded with the Issue that tracks it.
+- **Not confirmed**: not checked, or not checked to the requirement.
 
-| Part | Row | Status |
+| Part | Row | Audit result (#9, macOS) |
 | --- | --- | --- |
-| Mandatory | M01 (executable, Makefile, no crashes or leaks) | Merged; defect found by #9 fixed in #79 (#76, #77, #78); #9 rerun in progress |
-| Mandatory | M02 (prompt, PATH, full line editing) | Merged; defect found by #9 fixed in #79 (#78); #9 rerun in progress |
-| Mandatory | M03–M07, M09 | Merged; final audit pending (#9) |
-| Mandatory | M08 (jobs, fg, bg, &) | Merged; defects found by #9 fixed in #81 (#80) and #79 (#76); #9 rerun in progress. A stopped job inside a loop aborts the whole line (#88) |
-| Modular | D01–D13 | Merged; final audit pending (#9) |
-| Bonus | B01 (scripts) | Merged (#44); final audit pending (#9) |
-| Bonus | B02 (argument completion) | Merged (#49); final audit pending (#9) |
-| Bonus | B03 (full POSIX compliance) | Partly checked, not yet confirmed by #9. Round 5 merged in #85. Open: #17. Remaining gaps: #74, #86 (Ctrl-C loss in a fast loop; partly fixed by #87, still open), #88 |
+| Mandatory | M01 (executable, Makefile, no crashes or leaks) | Passed (macOS). Leak check on macOS only; Linux and valgrind not confirmed. |
+| Mandatory | M02 (prompt, PATH, full line editing) | Passed (macOS). Known limit: after `^Z`, `stty` changes, `fg`, then a normal exit, the shell restores the settings from the stop. Bash does not do this. |
+| Mandatory | M03 (redirections) | Passed (macOS). `>&file` is not supported; POSIX does not specify it. |
+| Mandatory | M04 (pipes, lists, precedence) | Passed (macOS). |
+| Mandatory | M05 (cd, echo, exit, type) | Passed (macOS). Differences are in output format or implementation-defined behaviour. |
+| Mandatory | M06 (variables, environment) | Passed (macOS). |
+| Mandatory | M07 (`${}`, `${?}`) | Passed (macOS). |
+| Mandatory | M08 (jobs, fg, bg, `&`) | Passed (macOS). The notification output format differs from Bash. |
+| Mandatory | M09 (signals) | Passed (macOS), except the first Ctrl-C in a fast loop. Known limit: #86 (the first `^C` does not stop some fast loops; a second one does). Bash comparison for this case not confirmed. |
+| Mandatory | M09 (built-in options, POSIX) | Passed for the cases tested: options and output in 101 cases compared with `bash --posix`. Not every option combination was checked. |
+| Modular | D01–D13 | Passed (macOS) in the audit's cases. The cases were run at `41978c9`; D01–D07, D11–D13 and B01 were rechecked at `9206790`, and D08–D10 and B02 at `941d80d` (same output as `41978c9` except for process IDs). D10 covers the listed keys; some vi key combinations were checked for output only. Not Linux. |
+| Bonus | B01 (scripts) | Passed (macOS) in the audit's cases, checked at `41978c9` and `9206790`. |
+| Bonus | B02 (argument completion) | Passed (macOS) for representative cases, checked at `41978c9` and `941d80d`. `kill -TE<Tab>` does not complete. |
+| Bonus | B03 (full POSIX compliance) | Not confirmed. Needs a separate conformance check, which the audit did not run. Open: #17. |
 
-Not yet confirmed by #9: Linux interactive behaviour and the Linux leak check. No row is marked complete.
+Not yet confirmed: Linux interactive behaviour, the Linux leak check, B03, and the other terminal types (the audit tested `TERM` as xterm and dumb only). No row is marked complete.
 
 ## Issues
 
-- Open: #9 (mandatory acceptance and resource checks; final audit rerun in progress), #17 (POSIX conformance and final quality audit), #74 (an interactive pipeline group stops after a failed `.`), #86 (the first Ctrl-C often fails to stop a fast loop; partly fixed by #87, still open), #88 (a stopped job inside a loop aborts the whole line).
-- Closed on GitHub since the previous update: none beyond the earlier list. Earlier: #76, #77, #78, #80, #82, #83, #84, #40, #41, #66, #70.
+- Open: #9 (mandatory acceptance; audit rerun done, results recorded above, not closed), #17 (POSIX conformance and final quality audit), #74 (an interactive pipeline group stops after a failed `.`), #86 (the first Ctrl-C often fails to stop a fast loop; partly fixed by #87, still open), #88 (a stopped job inside a loop aborts the whole line).
+- Closed on GitHub: #76, #77, #78, #80, #82, #83, #84, #40, #41, #66, #70.
 
 ## Open pull requests
 
@@ -60,6 +67,7 @@ None.
 
 ## Next
 
-1. Finish the #9 rerun on the integrated `main`, including the Linux interactive and Linux leak checks that are not yet confirmed. Only then mark rows complete.
-2. Fix #86 (remaining Ctrl-C loss) and #88 after independent QA and CI on the exact head.
-3. POSIX conformance and quality audit (#17), including triage of #74.
+1. Fix #86 (the remaining first-`^C` loss in fast loops) and #88 after independent QA and CI on the exact head SHA.
+2. Check Linux interactive behaviour and Linux leaks, which the audit did not confirm.
+3. POSIX conformance and quality audit (#17), including B03 and triage of #74.
+4. Decide, once #86 and #88 are fixed, whether #9 can be closed and rows marked complete on the integrated revision.
