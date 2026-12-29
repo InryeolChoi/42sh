@@ -1,4 +1,5 @@
 #include "expansion.h"
+#include "options.h"
 #include "arithmetic.h"
 #include "heredoc.h"
 #include "procsub.h"
@@ -176,7 +177,7 @@ static char *make_pattern(const struct cell *cells, size_t count)
 struct parameter {
     char *name;
     const char *value; /* Null if unset. May point to a member or a variable. */
-    char status[32];
+    char status[32]; /* Also holds the letters of $-. */
     char *joined;
     char list; /* '@' or '*' for all positional parameters. */
 };
@@ -256,7 +257,8 @@ static bool special_value(const struct sh_state *state, struct parameter *parame
         number = state->last_pid > 0 ? (long)state->last_pid : -1;
         break;
     case '-':
-        parameter->value = state->interactive ? "i" : "";
+        sh_option_letters(state, parameter->status);
+        parameter->value = parameter->status;
         break;
     case '@':
     case '*':
@@ -326,6 +328,15 @@ static bool append_value(struct expansion *ex, const char *value,
         quoting == UNQUOTED ? RESULT : QUOTED);
 }
 
+/* With nounset, using an unset parameter is an error. */
+static bool is_set(const struct expansion *ex, const struct parameter *parameter)
+{
+    if (parameter->value || parameter->list || ex->skipping
+        || !sh_option_on(ex->state, SH_NOUNSET))
+        return true;
+    return fail("%s: parameter not set", parameter->name);
+}
+
 /* Each positional parameter becomes a field of its own where that is possible. */
 static bool append_parameter(struct expansion *ex, const struct parameter *parameter,
     enum quoting quoting)
@@ -334,6 +345,8 @@ static bool append_parameter(struct expansion *ex, const struct parameter *param
     bool quoted = quoting != UNQUOTED;
     bool ok = true;
 
+    if (!is_set(ex, parameter))
+        return false;
     if (!parameter->list || !ex->fields || (quoted && parameter->list == '*'))
         return append_value(ex, parameter->value, quoting);
     if (quoted && params->count == 0)
@@ -470,6 +483,8 @@ static bool expand_trimmed(struct expansion *ex,
     bool ok;
 
     ex->input += longest;
+    if (!is_set(ex, parameter))
+        return false;
     if (!parameter->value || ex->skipping)
         return skip_word(ex, UNQUOTED);
     /* The pattern might assign to the variable that owns the value. */
@@ -497,7 +512,7 @@ static bool expand_length(struct expansion *ex, enum quoting quoting)
     snprintf(length, sizeof length, "%zu",
         parameter.list ? ex->state->params.count
                        : parameter.value ? strlen(parameter.value) : (size_t)0);
-    ok = append_value(ex, length, quoting);
+    ok = is_set(ex, &parameter) && append_value(ex, length, quoting);
     free_parameter(&parameter);
     return ok;
 }
@@ -1087,11 +1102,11 @@ static bool vanishes(const struct cell *cells, size_t count)
 }
 
 static bool finish_field(struct sh_fields *fields, const struct cell *cells,
-    size_t count)
+    size_t count, bool pathnames)
 {
     if (vanishes(cells, count))
         return true;
-    if (has_pattern(cells, count)) {
+    if (pathnames && has_pattern(cells, count)) {
         char *pattern = make_pattern(cells, count);
         bool matched = false;
         bool ok = pattern && expand_pathnames(fields, pattern, &matched);
@@ -1114,7 +1129,7 @@ static bool is_separator(const struct cell *cell, const char *separators)
  * with the white space around it. Only the latter can make an empty field.
  */
 static bool split_fields(struct sh_fields *fields, const struct cells *cells,
-    const char *separators)
+    const char *separators, bool pathnames)
 {
     size_t start = 0;
     bool open = false;     /* cells from start on belong to a field. */
@@ -1125,7 +1140,7 @@ static bool split_fields(struct sh_fields *fields, const struct cells *cells,
         bool space;
 
         if (cell->origin == BREAK) {
-            if (open && !finish_field(fields, cells->items + start, i - start))
+            if (open && !finish_field(fields, cells->items + start, i - start, pathnames))
                 return false;
             open = false;
             absorbed = false;
@@ -1140,7 +1155,7 @@ static bool split_fields(struct sh_fields *fields, const struct cells *cells,
         }
         space = strchr(" \t\n", cell->byte) != NULL;
         if (open || (!space && !absorbed)) {
-            if (!finish_field(fields, cells->items + start, open ? i - start : 0))
+            if (!finish_field(fields, cells->items + start, open ? i - start : 0, pathnames))
                 return false;
             absorbed = space;
         } else if (!space) {
@@ -1149,7 +1164,7 @@ static bool split_fields(struct sh_fields *fields, const struct cells *cells,
         open = false;
     }
     return !open || finish_field(fields, cells->items + start,
-        cells->count - start);
+        cells->count - start, pathnames);
 }
 
 bool sh_expand_fields(struct sh_state *state, const char *raw,
@@ -1163,7 +1178,8 @@ bool sh_expand_fields(struct sh_state *state, const char *raw,
     if (ok) {
         ifs = sh_var_find(state, "IFS");
         ok = split_fields(fields, &ex.cells,
-            ifs && ifs->has_value ? ifs->value : " \t\n");
+            ifs && ifs->has_value ? ifs->value : " \t\n",
+            !sh_option_on(state, SH_NOGLOB));
     }
     free(ex.cells.items);
     return ok;

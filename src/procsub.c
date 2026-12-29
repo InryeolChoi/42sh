@@ -138,6 +138,7 @@ static void run_list(const struct sh_state *state, const char *list,
     copy.interactive = false;
     copy.exec_in_place = false;
     copy.exit_requested = false;
+    copy.echoed = true;
     if (!sh_eval_text(&copy, list))
         copy.last_status = 0;
     copy.last_status = sh_trap_finish(&copy, copy.last_status);
@@ -432,7 +433,8 @@ static bool is_export(const char *text)
 static bool is_redirection(enum sh_token_kind kind)
 {
     return kind == SH_IN || kind == SH_OUT || kind == SH_APPEND
-        || kind == SH_DUP_IN || kind == SH_DUP_OUT;
+        || kind == SH_DUP_IN || kind == SH_DUP_OUT
+        || kind == SH_CLOBBER || kind == SH_READ_WRITE;
 }
 
 /* The 7 of 7>file: digits with the operator right behind them, as the parser

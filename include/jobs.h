@@ -82,6 +82,8 @@ struct sh_jobs {
     unsigned long recency;
     bool control;
     bool child;
+    bool own_signals; /* original is valid: the shell has set its own. */
+    bool notify_now; /* Report changes also while a line is being typed. */
     /*
      * The signal that ended or stopped the last foreground job. SIGINT stays, also
      * after other jobs, until the owner has set this to 0.
@@ -113,6 +115,16 @@ bool sh_jobs_init(struct sh_jobs *jobs, int terminal);
  * signaled or waited for. Also safe in a child, where it only frees.
  */
 void sh_jobs_destroy(struct sh_jobs *jobs);
+
+/*
+ * Turn job control on or off for new jobs. A shell that did not begin with it only
+ * needs process groups; it uses the terminal if it is in its foreground. False if
+ * that is not possible.
+ */
+bool sh_jobs_set_control(struct sh_jobs *jobs, bool on);
+
+/* Is there anything for sh_jobs_notify to print? */
+bool sh_jobs_have_news(const struct sh_jobs *jobs);
 
 /* Hand back only the terminal and signals, to run a program in place of the shell. */
 void sh_jobs_release(struct sh_jobs *jobs);

@@ -6,6 +6,7 @@
 #include "script.h"
 #include "test_builtin.h"
 #include "jobs.h"
+#include "options.h"
 #include "kill.h"
 #include "trap.h"
 #include "editor.h"
@@ -355,38 +356,21 @@ static int list_variables(const struct sh_state *state, enum listing wanted)
  */
 static int set_builtin(struct sh_state *state, char *const argv[])
 {
-    bool vi = sh_editor_is_vi();
-    bool on;
+    size_t used;
+    bool operands;
+    int status;
 
     if (!argv[1])
         return list_variables(state, ALL);
-    if (strcmp(argv[1], "--") == 0 || (*argv[1] != '-' && *argv[1] != '+')) {
-        if (sh_params_set(&state->params, argv + 1 + (*argv[1] == '-')))
-            return 0;
-        return diagnostic("set", "out of memory");
-    }
-    if (strcmp(argv[1], "-o") != 0 && strcmp(argv[1], "+o") != 0) {
-        fputs("usage: set [-o|+o [vi|emacs|readline]]\n"
-              "       set [--] [argument ...]\n", stderr);
+    status = sh_options_take(state, argv + 1, &used, &operands);
+    if (status == 2) {
+        fputs("usage: set [-+abCefhmnuvx] [-+o [option]] [--] [argument ...]\n", stderr);
         return 2 | SH_SPECIAL_ERROR;
     }
-    on = argv[1][0] == '-';
-    if (!argv[2]) {
-        int written = on
-            ? dprintf(STDOUT_FILENO, "emacs\t%s\nvi\t%s\n", vi ? "off" : "on", vi ? "on" : "off")
-            : dprintf(STDOUT_FILENO, "set %co emacs\nset %co vi\n", vi ? '+' : '-', vi ? '-' : '+');
-
-        return written < 0 ? diagnostic("set", strerror(errno)) : 0;
-    }
-    for (size_t i = 2; argv[i]; i++) {
-        bool named_vi = strcmp(argv[i], "vi") == 0;
-
-        if (!named_vi && strcmp(argv[i], "emacs") != 0 && strcmp(argv[i], "readline") != 0) {
-            fprintf(stderr, "42sh: set: %s: unknown option\n", argv[i]);
-            return 2 | SH_SPECIAL_ERROR;
-        }
-        sh_editor_set_vi(named_vi == on);
-    }
+    if (status != 0)
+        return status;
+    if ((operands || argv[1 + used]) && !sh_params_set(&state->params, argv + 1 + used))
+        return diagnostic("set", "out of memory");
     return 0;
 }
 

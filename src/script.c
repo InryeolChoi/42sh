@@ -59,9 +59,9 @@ char *sh_script_read(const char *path, int *status)
 }
 
 /* Run the text as if it stood here. What is wrong with it ends some shells. */
-static int run_text(struct sh_state *state, const char *text, size_t first_line)
+static int run_text(struct sh_state *state, const char *text, size_t first_line, bool echoed)
 {
-    return sh_eval_source(state, text, first_line) ? state->last_status
+    return sh_eval_source(state, text, first_line, echoed) ? state->last_status
                                                    : state->last_status | SH_SPECIAL_ERROR;
 }
 
@@ -87,7 +87,7 @@ int sh_eval_builtin(struct sh_state *state, char *const argv[])
             *end++ = ' ';
         end = stpcpy(end, argv[i]);
     }
-    status = run_text(state, text, sh_line_number(state));
+    status = run_text(state, text, sh_line_number(state), true);
     free(text);
     return status;
 }
@@ -151,7 +151,7 @@ int sh_source_builtin(struct sh_state *state, char *const argv[])
     }
     /* A return ends the script as it does a function. */
     state->functions++;
-    status = run_text(state, text, 1);
+    status = run_text(state, text, 1, false);
     state->functions--;
     if (state->jump == SH_JUMP_RETURN)
         state->jump = SH_JUMP_NONE;

@@ -280,7 +280,8 @@ static bool scan_command(struct scanner *sc)
     case '>':
         sh_position_operator(&frame->place, SH_OUT);
         frame->no_file = text[0] == '<' && text[1] == '<';
-        sc->at += text[1] == *text || text[1] == '&';
+        sc->at += text[1] == *text || text[1] == '&'
+            || (text[1] == (*text == '<' ? '>' : '|'));
         sc->at += frame->no_file && text[2] == '-';
         break;
     case '(':

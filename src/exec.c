@@ -7,6 +7,7 @@
 #include "hash.h"
 #include "pipeline.h"
 #include "jobs.h"
+#include "options.h"
 #include "procsub.h"
 #include "redir.h"
 #include "sh_history.h"
@@ -241,6 +242,7 @@ static bool copy_state(struct sh_state *copy, const struct sh_state *state)
         if (var->readonly)
             sh_var_lock(copy, var->name);
     }
+    copy->options = state->options;
     copy->option_offset = state->option_offset;
     return true;
 }
@@ -278,11 +280,12 @@ static bool keep_defaults(struct sh_state *shell, const struct sh_state *child,
 
 /*
  * If state is a copy made for one command, shell is the original. substatus, if
- * not null, receives the status of the last command substitution.
+ * not null, receives the status of the last command substitution. words, if not null,
+ * are the command, to be traced behind the assignments.
  */
 static bool apply_assignments(struct sh_state *state, struct sh_state *shell,
                               const struct sh_node *node, size_t count, bool exported,
-                              int *substatus)
+                              char *const words[], int *substatus)
 {
     for (size_t i = 0; i < count; i++) {
         const char *raw = strchr(node->words[i], '=') + 1;
@@ -293,12 +296,16 @@ static bool apply_assignments(struct sh_state *state, struct sh_state *shell,
         /* Only a word with another equals sign can hold ${name:=word}. */
         if (ok && shell && strchr(raw, '='))
             ok = keep_defaults(shell, state, node, i);
+        if (ok)
+            sh_trace_assignment(state, name, value);
         ok = ok && sh_var_writable(state, name) && sh_var_set(state, name, value, exported);
         free(name);
         free(value);
         if (!ok)
             return false;
     }
+    if (words)
+        sh_trace(state, words);
     return true;
 }
 
@@ -407,12 +414,17 @@ static bool restore_variable(struct sh_state *state, const struct sh_state *befo
                              const char *name)
 {
     const struct sh_var *old = sh_var_find(before, name);
+    unsigned options = state->options;
+    bool ok = true;
 
     sh_var_unset(state, name);
-    if (!old)
-        return true;
-    return old->has_value ? sh_var_set(state, name, old->value, old->exported)
-                          : sh_var_export(state, name);
+    /* It is exported only if it was before. */
+    state->options &= ~(unsigned)SH_ALLEXPORT;
+    if (old)
+        ok = old->has_value ? sh_var_set(state, name, old->value, old->exported)
+                            : sh_var_export(state, name);
+    state->options = options;
+    return ok;
 }
 
 static int call_function(struct sh_state *state, struct sh_function *function,
@@ -467,13 +479,14 @@ static int run_function(struct sh_state *state, char **argv, const struct sh_red
 /* What is left of a command once the words "command" before it are taken off. */
 struct call {
     char **argv;
+    char **words;  /* All of them. */
     bool plain;    /* No function, and a special builtin is like any other. */
     bool standard; /* Search it where the standard utilities are. */
 };
 
 static struct call find_call(char **argv)
 {
-    struct call call = {.argv = argv};
+    struct call call = {.argv = argv, .words = argv};
 
     while (strcmp(call.argv[0], "command") == 0
         && (call.plain || !sh_function_find("command"))) {
@@ -506,7 +519,7 @@ static int run_here_with_assignments(struct sh_state *state, const struct sh_nod
 
     if (!copy_state(&before, state))
         return 1;
-    if (!apply_assignments(state, NULL, node, first, true, NULL))
+    if (!apply_assignments(state, NULL, node, first, true, call->words, NULL))
         status = sh_compound_abandon(state);
     else if (!call->plain && sh_function_find(call->argv[0]))
         status = run_function(state, call->argv, node->redirs);
@@ -531,7 +544,7 @@ static int run_with_copy(struct sh_state *state, const struct sh_node *node,
 
     if (!copy_state(&child, state))
         return 1;
-    if (!apply_assignments(&child, state, node, first, true, NULL)) {
+    if (!apply_assignments(&child, state, node, first, true, call->words, NULL)) {
         status = sh_compound_abandon(state);
     } else if (sh_is_builtin(call->argv[0])) {
         status = builtin(&child, state, call->argv, node->redirs, false);
@@ -560,13 +573,14 @@ static int run_with_assignments(struct sh_state *state, const struct sh_node *no
     bool function = !call.plain && !special && sh_function_find(name);
 
     if (special) {
-        if (!apply_assignments(state, NULL, node, first, true, NULL))
+        if (!apply_assignments(state, NULL, node, first, true, call.words, NULL))
             return sh_compound_abandon(state);
         return builtin(state, state, call.argv, node->redirs, true);
     }
     if (first > 0)
         return function || needs_shell(name) ? run_here_with_assignments(state, node, &call, first)
                                              : run_with_copy(state, node, &call, first);
+    sh_trace(state, call.words);
     if (function)
         return run_function(state, call.argv, node->redirs);
     if (sh_is_builtin(name))
@@ -582,7 +596,7 @@ static int run_without_command(struct sh_state *state, const struct sh_node *nod
 
     if (result != 0)
         return redirection_failed(state, result);
-    if (!apply_assignments(state, NULL, node, count, false, &status))
+    if (!apply_assignments(state, NULL, node, count, false, NULL, &status))
         status = sh_compound_abandon(state);
     return sh_redir_end(saved) != 0 ? 1 : status;
 }
@@ -642,6 +656,7 @@ static int execute_compound(struct sh_state *state, const struct sh_node *node)
     status = fflush(NULL) == EOF ? 1 : sh_redir_begin(state, node->redirs, &saved);
     if (status != 0) {
         status = redirection_failed(state, status);
+        sh_compound_failed(state);
     } else {
         status = sh_compound_run(state, node);
         if (fflush(NULL) == EOF)
@@ -708,7 +723,9 @@ static int execute_leaf(struct sh_state *state, const struct sh_node *node)
         return execute_compound(state, node);
     state->exit_warning = false;
     if (node->kind == SH_NOT) {
+        state->tested++;
         sh_execute(state, node->left);
+        state->tested--;
         return state->jump == SH_JUMP_NONE && !state->exit_requested
             ? state->last_status == 0 : state->last_status;
     }
@@ -736,13 +753,21 @@ static int execute_leaf(struct sh_state *state, const struct sh_node *node)
     return 2;
 }
 
+/* Is it a command that a failure of ends the shell with errexit? */
+static bool is_checked(const struct sh_node *node)
+{
+    return node->kind == SH_COMMAND || node->kind == SH_PIPELINE || node->kind == SH_SUBSHELL;
+}
+
 int sh_execute(struct sh_state *state, const struct sh_node *node)
 {
+    size_t conditions = 0; /* The lists in parents whose left side runs. */
     const struct sh_node **parents = NULL;
     size_t used = 0;
     size_t capacity = 0;
 
-    while (node && !state->exit_requested && state->jump == SH_JUMP_NONE) {
+    while (node && !state->exit_requested && state->jump == SH_JUMP_NONE
+        && (state->interactive || !sh_option_on(state, SH_NOEXEC))) {
         if (control_node(node)) {
             if (used == capacity) {
                 size_t next = capacity ? capacity * 2 : 16;
@@ -759,15 +784,21 @@ int sh_execute(struct sh_state *state, const struct sh_node *node)
                 capacity = next;
             }
             parents[used++] = node;
+            conditions += node->kind != SH_SEQUENCE;
             node = node->left;
             continue;
         }
+        state->tested += conditions > 0;
         state->last_status = execute_leaf(state, node);
+        state->tested -= conditions > 0;
+        if (state->last_status != 0 && conditions == 0 && is_checked(node))
+            sh_compound_failed(state);
         sh_compound_check(state);
         node = NULL;
         while (used && !node) {
             const struct sh_node *parent = parents[--used];
 
+            conditions -= parent->kind != SH_SEQUENCE;
             if (take_right(parent, state->last_status))
                 node = parent->right;
         }

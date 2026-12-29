@@ -481,7 +481,8 @@ static enum sh_parse_result lex_operator(struct lexer *lx)
         /* Two-byte operators precede their one-byte prefixes. */
         {'&', '&', SH_AND}, {'&', '\0', SH_AMP},
         {'|', '|', SH_OR}, {'|', '\0', SH_PIPE},
-        {'<', '<', SH_HEREDOC}, {'<', '&', SH_DUP_IN}, {'<', '\0', SH_IN},
+        {'<', '<', SH_HEREDOC}, {'<', '&', SH_DUP_IN}, {'<', '>', SH_READ_WRITE},
+        {'<', '\0', SH_IN}, {'>', '|', SH_CLOBBER},
         {'>', '>', SH_APPEND}, {'>', '&', SH_DUP_OUT}, {'>', '\0', SH_OUT},
         {';', ';', SH_DSEMI}, {';', '\0', SH_SEMI}, {'\n', '\0', SH_NEWLINE},
         {'(', '\0', SH_OPEN}, {')', '\0', SH_CLOSE},

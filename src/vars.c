@@ -1,4 +1,5 @@
 #include "shell.h"
+#include "options.h"
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -75,6 +76,7 @@ bool sh_var_set(struct sh_state *state, const char *name, const char *value, boo
 
     if (!sh_name_valid(name))
         return false;
+    exported = exported || sh_option_on(state, SH_ALLEXPORT);
     copy = strdup(value);
     if (!copy)
         return false;

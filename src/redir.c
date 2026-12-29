@@ -1,4 +1,5 @@
 #include "redir.h"
+#include "options.h"
 #include "expansion.h"
 #include "heredoc.h"
 #include "procsub.h"
@@ -67,17 +68,38 @@ static int redir_move(int from, int to)
     return error ? redir_fd_error(to, error) : 0;
 }
 
-static int redir_file(const struct sh_redir *redir, const char *path)
+/* With noclobber > makes files but only writes to those that are no regular ones. */
+static int redir_open_new(const char *path)
 {
+    struct stat status;
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0666);
+
+    if (fd >= 0 || errno != EEXIST)
+        return fd;
+    fd = open(path, O_WRONLY);
+    if (fd >= 0 && fstat(fd, &status) == 0 && S_ISREG(status.st_mode)) {
+        close(fd);
+        fd = -1;
+        errno = EEXIST;
+    }
+    return fd;
+}
+
+static int redir_file(const struct sh_state *state, const struct sh_redir *redir,
+    const char *path)
+{
+    bool new = redir->kind == SH_OUT && sh_option_on(state, SH_NOCLOBBER);
     int flags = O_RDONLY;
     int fd;
 
-    if (redir->kind == SH_OUT)
+    if (redir->kind == SH_OUT || redir->kind == SH_CLOBBER)
         flags = O_WRONLY | O_CREAT | O_TRUNC;
     else if (redir->kind == SH_APPEND)
         flags = O_WRONLY | O_CREAT | O_APPEND;
+    else if (redir->kind == SH_READ_WRITE)
+        flags = O_RDWR | O_CREAT;
     do {
-        fd = open(path, flags, 0666);
+        fd = new ? redir_open_new(path) : open(path, flags, 0666);
     } while (fd < 0 && errno == EINTR); /* Opening a FIFO can block. */
     if (fd < 0)
         return redir_error(path, strerror(errno));
@@ -227,7 +249,7 @@ static int redir_subst(const struct sh_redir *redir, const char *path, int fd,
     bool output)
 {
     bool wants_output = redir->kind == SH_OUT || redir->kind == SH_APPEND
-        || redir->kind == SH_DUP_OUT;
+        || redir->kind == SH_DUP_OUT || redir->kind == SH_CLOBBER;
 
     if (output != wants_output)
         return redir_error(path, strerror(EACCES));
@@ -258,7 +280,7 @@ static int redir_one(struct sh_state *state, const struct sh_redir *redir,
         free(word);
         return result;
     }
-    result = dup ? redir_dup(redir, word, saved) : redir_file(redir, word);
+    result = dup ? redir_dup(redir, word, saved) : redir_file(state, redir, word);
     free(word);
     return result;
 }

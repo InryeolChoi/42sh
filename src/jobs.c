@@ -46,6 +46,8 @@ static bool set_foreground(int terminal, pid_t pgid)
 {
     int result;
 
+    if (terminal < 0)
+        return true;
     do {
         result = tcsetpgrp(terminal, pgid);
     } while (result < 0 && errno == EINTR);
@@ -119,6 +121,7 @@ bool sh_jobs_init(struct sh_jobs *jobs, int terminal)
     for (size_t i = 0; i < SH_JOBS_SIGNALS; i++)
         sigaction(job_signals[i], NULL, &jobs->original[i]);
     jobs->control = enable_control(jobs, terminal);
+    jobs->own_signals = jobs->control;
     if (!jobs->control) {
         restore_signals(jobs);
         if (jobs->terminal >= 0)
@@ -126,6 +129,36 @@ bool sh_jobs_init(struct sh_jobs *jobs, int terminal)
         jobs->terminal = -1;
     }
     return jobs->control;
+}
+
+bool sh_jobs_set_control(struct sh_jobs *jobs, bool on)
+{
+    int terminal;
+
+    if (jobs->child)
+        return !on;
+    if (!on || jobs->own_signals) {
+        jobs->control = on;
+        return true;
+    }
+    for (size_t i = 0; i < SH_JOBS_SIGNALS; i++)
+        sigaction(job_signals[i], NULL, &jobs->original[i]);
+    jobs->original_pgid = getpgrp();
+    jobs->shell_pgid = jobs->original_pgid;
+    terminal = open("/dev/tty", O_RDWR | O_CLOEXEC);
+    if (terminal >= 0 && tcgetpgrp(terminal) == jobs->shell_pgid) {
+        jobs->terminal = fcntl(terminal, F_DUPFD_CLOEXEC, 100);
+        if (jobs->terminal < 0)
+            jobs->terminal = fcntl(terminal, F_DUPFD_CLOEXEC, 10);
+    }
+    if (terminal >= 0)
+        close(terminal);
+    /* To take the terminal back it must not stop the shell. */
+    if (jobs->terminal >= 0)
+        set_signal(SIGTTOU, SIG_IGN);
+    jobs->own_signals = true;
+    jobs->control = true;
+    return true;
 }
 
 static void free_job(struct sh_job *job)
@@ -139,7 +172,7 @@ static struct sigaction own_actions[SH_JOBS_SIGNALS];
 
 void sh_jobs_release(struct sh_jobs *jobs)
 {
-    if (!jobs->control)
+    if (!jobs->own_signals)
         return;
     for (size_t i = 0; i < SH_JOBS_SIGNALS; i++)
         sigaction(job_signals[i], NULL, &own_actions[i]);
@@ -153,7 +186,7 @@ void sh_jobs_release(struct sh_jobs *jobs)
 
 void sh_jobs_retake(struct sh_jobs *jobs)
 {
-    if (!jobs->control)
+    if (!jobs->own_signals)
         return;
     for (size_t i = 0; i < SH_JOBS_SIGNALS; i++)
         sigaction(job_signals[i], &own_actions[i], NULL);
@@ -244,7 +277,13 @@ void sh_jobs_child(struct sh_jobs *jobs, const struct sh_job *job,
         if (foreground)
             set_foreground(jobs->terminal, pgid);
         restore_signals(jobs);
-    } else if (!foreground) {
+    } else if (jobs->own_signals) {
+        /* A job in the group of the shell could not be continued, so none is stopped. */
+        sigaction(SIGINT, &jobs->original[0], NULL);
+        sigaction(SIGQUIT, &jobs->original[1], NULL);
+        sigaction(SIGTERM, &jobs->original[SH_JOBS_SIGNALS - 1], NULL);
+    }
+    if (!jobs->control && !foreground) {
         /* The job shares the shell's group, so the keyboard must not hit it. */
         set_signal(SIGINT, SIG_IGN);
         set_signal(SIGQUIT, SIG_IGN);
@@ -828,6 +867,15 @@ static void report_jobs(struct sh_jobs *jobs, const struct sh_job *only,
         if (sh_job_state(job) == SH_JOB_DONE)
             sh_job_discard(jobs, job);
     }
+}
+
+bool sh_jobs_have_news(const struct sh_jobs *jobs)
+{
+    for (const struct sh_job *job = jobs->first; job; job = job->next) {
+        if (job->changed)
+            return true;
+    }
+    return false;
 }
 
 void sh_jobs_notify(struct sh_jobs *jobs, FILE *output)

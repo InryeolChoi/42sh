@@ -157,6 +157,8 @@ void sh_position_operator(struct sh_position *position, enum sh_token_kind kind)
     case SH_HEREDOC_STRIP:
     case SH_DUP_IN:
     case SH_DUP_OUT:
+    case SH_CLOBBER:
+    case SH_READ_WRITE:
         position->operand = true;
         position->first = false;
         return;

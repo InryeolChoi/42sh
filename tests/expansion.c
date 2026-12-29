@@ -10,6 +10,7 @@
  */
 #include "expansion.h"
 #include "heredoc.h"
+#include "options.h"
 #include "trap.h"
 
 #include <errno.h>
@@ -91,6 +92,13 @@ char *sh_capture_expansion(const struct sh_state *read_only, const char **raw,
     if (status)
         *status = *start - '0';
     return strndup(start + 1, (size_t)(close - start) - 1);
+}
+
+/* Options are not linked here: none is on. */
+void sh_option_letters(const struct sh_state *state, char letters[SH_OPTION_LETTERS])
+{
+    letters[0] = state->interactive ? 'i' : '\0';
+    letters[1] = '\0';
 }
 
 /* Traps matter only to children that run a list, so they are not linked. */

@@ -3,6 +3,7 @@
 #include "function.h"
 #include "jobs.h"
 #include "manual.h"
+#include "options.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -12,7 +13,7 @@
 
 /* What the operands of a command are. */
 enum operand {
-    FILES, DIRECTORIES, COMMANDS, VARIABLES, FUNCTIONS, ALIASES, JOBS, EDITING_MODES,
+    FILES, DIRECTORIES, COMMANDS, VARIABLES, FUNCTIONS, ALIASES, JOBS, SET_OPTIONS,
     SIGNALS, SUBCOMMANDS, TARGETS, NONE
 };
 
@@ -27,7 +28,7 @@ static const struct rule rules[] = {
     {"cd", "", DIRECTORIES}, {"command", "-p -v -V", COMMANDS}, {"continue", "", NONE}, {"echo", "-n", FILES},
     {"eval", "", COMMANDS}, {"exec", "", COMMANDS}, {"exit", "", NONE}, {"export", "-p", VARIABLES}, {"fc", "-e -l -n -r -s", NONE},
     {"fg", "", JOBS}, {"hash", "-r", COMMANDS}, {"jobs", "-l -p", JOBS},
-    {"getopts", "", VARIABLES}, {"read", "-d -r", VARIABLES}, {"readonly", "-p", VARIABLES}, {"return", "", NONE}, {"set", "-- -o", FILES}, {"shift", "", NONE},
+    {"getopts", "", VARIABLES}, {"read", "-d -r", VARIABLES}, {"readonly", "-p", VARIABLES}, {"return", "", NONE}, {"set", "-- -C -a -b -e -f -h -m -n -o -u -v -x", FILES}, {"shift", "", NONE},
     {"test", "-b -c -d -e -eq -f -g -ge -gt -L -le -lt -ne -p -r -S -s -u -w -x -z", FILES},
     {"trap", "-p", SIGNALS}, {"type", "", COMMANDS}, {"unalias", "-a", ALIASES}, {"unset", "-f -v", VARIABLES},
     {"wait", "", JOBS},
@@ -48,7 +49,7 @@ static const struct {
 } option_rules[] = {
     {"fc", "-e", COMMANDS}, {"git", "-C", DIRECTORIES}, {"gmake", "-C", DIRECTORIES},
     {"gmake", "-f", FILES}, {"kill", "-s", SIGNALS}, {"make", "-C", DIRECTORIES},
-    {"make", "-f", FILES}, {"set", "+o", EDITING_MODES}, {"set", "-o", EDITING_MODES},
+    {"make", "-f", FILES}, {"set", "+o", SET_OPTIONS}, {"set", "-o", SET_OPTIONS},
     {"unset", "-f", FUNCTIONS},
 };
 
@@ -208,9 +209,9 @@ static enum sh_argument_kind add_operands(const struct sh_state *state, enum ope
     case JOBS:
         add_jobs(list, state->jobs, word);
         break;
-    case EDITING_MODES:
-        sh_candidates_add_matching(list, (const char *const[]){"emacs", "readline", "vi", NULL},
-            word);
+    case SET_OPTIONS:
+        for (size_t i = 0; sh_option_name(i); i++)
+            sh_candidates_add_matching(list, (const char *const[]){sh_option_name(i), NULL}, word);
         break;
     case SIGNALS:
         sh_candidates_add_matching(list, signals, word);
@@ -265,7 +266,7 @@ enum sh_argument_kind sh_argument_complete(const struct sh_state *state,
             return SH_ARGUMENT_LISTED;
         /* An operand can begin like this, too. */
     }
-    /* The other form of the only option of set. */
+    /* The other form of the option that completion helps with. */
     if (strcmp(argument->command, "set") == 0 && *argument->word == '+') {
         sh_candidates_add_matching(list, (const char *const[]){"+o", NULL}, argument->word);
         return SH_ARGUMENT_LISTED;

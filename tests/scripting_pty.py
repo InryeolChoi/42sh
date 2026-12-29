@@ -17,6 +17,7 @@ if pid == 0:
     # A background job of a script ignores it, and so would the commands here.
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     os.environ.update(TERM="dumb", INPUTRC="/dev/null", HISTFILE="")
+    os.environ["SELF"] = shell
     os.execv(shell, [shell])
 
 
@@ -193,6 +194,31 @@ try:
     enter(b"trap 'echo U$((1+1))' USR1", END)
     os.kill(pid, signal.SIGUSR1)
     enter(b"echo then$((1+1))", rb"U2\r\nthen2\r" + END)
+
+    # Without job control Ctrl-Z stops nothing, and Ctrl-C still ends the command.
+    enter(b"set +m; fg", rb"no job control\r" + END)
+    start(b"sleep 30; echo no$((1+1))")
+    os.write(terminal, b"\x1a")
+    time.sleep(0.2)
+    out = stop(b"\x03")
+    assert b"no2" not in out, out
+    enter(b"set -m", END)
+    # A script with job control ends when Ctrl-C ends its job.
+    start(b"$SELF -c 'set -m; sleep 30; echo no'")
+    out = stop(b"\x03")
+    assert b"\nno\r" not in out, out
+    enter(b"echo own$((1+1))", rb"\nown2\r" + END)
+    # With notify the end of a job is told while a line is typed, which stays.
+    enter(b"set -b; sleep 0.5 &", END)
+    os.write(terminal, b"echo ty")
+    until(rb"Done[^\n]*sleep 0.5 &\r\n[^\n]*echo ty")
+    enter(b"ped", rb"\ntyped\r" + END)
+    # Neither an unset parameter nor noexec ends an interactive shell.
+    enter(b"set -un; echo $unset_one; echo no$((1+1))", rb"parameter not set\r" + END)
+    enter(b"set +un -o ignoreeof; echo on$((1+1))", rb"\non2\r" + END)
+    os.write(terminal, b"\x04")
+    until(rb'use "exit"[^\n]*\r' + END)
+    enter(b"set +o ignoreeof +b", END)
 
     # So does the shell after nesting too deeply.
     enter(b"deep() { deep; }; deep; echo no$((1+1))", rb"too deeply\r" + END)

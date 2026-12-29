@@ -53,7 +53,8 @@ static bool parse_is_redir(enum sh_token_kind kind)
 {
     return kind == SH_IN || kind == SH_OUT || kind == SH_APPEND
         || kind == SH_HEREDOC || kind == SH_HEREDOC_STRIP
-        || kind == SH_DUP_IN || kind == SH_DUP_OUT;
+        || kind == SH_DUP_IN || kind == SH_DUP_OUT
+        || kind == SH_CLOBBER || kind == SH_READ_WRITE;
 }
 
 /*
@@ -125,7 +126,8 @@ static enum sh_parse_result parse_redir(struct parser *ps,
         ps->pos++;
     kind = parse_kind(ps, ps->pos++);
     if (fd < 0)
-        fd = kind == SH_OUT || kind == SH_APPEND || kind == SH_DUP_OUT;
+        fd = kind == SH_OUT || kind == SH_APPEND || kind == SH_DUP_OUT
+            || kind == SH_CLOBBER;
     /*
      * A newline cannot supply the operand, so end of input is an error too.
      * In "2>&1>f" the 1 is the operand, but in "2>3>f" the 3 is a descriptor.

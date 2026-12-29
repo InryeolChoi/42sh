@@ -5,6 +5,7 @@
 #include "function.h"
 #include "hash.h"
 #include "jobs.h"
+#include "options.h"
 #include "script.h"
 #include "sh_history.h"
 #include "trap.h"
@@ -55,6 +56,8 @@ int main(int argc, char **argv, char **envp)
     state.interactive = argc == 1 && isatty(STDIN_FILENO);
     sh_jobs_init(&jobs, state.interactive ? STDIN_FILENO : -1);
     state.jobs = &jobs;
+    if (jobs.control)
+        state.options |= SH_MONITOR;
     if (state.interactive) {
         struct sigaction interrupt = {.sa_handler = sh_editor_interrupt};
         struct sigaction quit = {.sa_handler = SIG_IGN};

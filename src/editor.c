@@ -295,6 +295,12 @@ ssize_t sh_editor_getline(char **line, size_t *capacity,
             notify_owner(&saved);
             if (jobs)
                 sh_jobs_reap(jobs);
+            if (jobs && jobs->notify_now && sh_jobs_have_news(jobs)) {
+                rl_clear_visible_line();
+                sh_jobs_notify(jobs, stderr);
+                rl_on_new_line();
+                rl_redisplay();
+            }
         }
         if (wait_for_input(&saved) > 0)
             rl_callback_read_char();

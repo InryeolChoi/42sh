@@ -62,6 +62,7 @@ static void evaluate_child(struct sh_state state, const char *source, const int 
     state.interactive = false;
     state.exec_in_place = false;
     state.exit_requested = false;
+    state.echoed = true;
     if (!sh_eval_text(&state, source))
         state.last_status = 0;
     state.last_status = sh_trap_finish(&state, state.last_status);
