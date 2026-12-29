@@ -748,6 +748,29 @@ static bool has_pattern(const struct cell *cells, size_t count)
     return false;
 }
 
+/*
+ * Did a pattern, rather than literal text, match "." or ".."? glob may return
+ * them for ".*", which is hardly ever wanted.
+ */
+static bool matches_dots(const char *pattern, const char *path)
+{
+    while (*path) {
+        size_t length;
+        size_t pattern_length;
+
+        path += strspn(path, "/");
+        pattern += strspn(pattern, "/");
+        length = strcspn(path, "/");
+        pattern_length = strcspn(pattern, "/");
+        if (length && length <= 2 && strspn(path, ".") >= length
+            && strcspn(pattern, "*?[") < pattern_length)
+            return true;
+        path += length;
+        pattern += pattern_length;
+    }
+    return false;
+}
+
 /* Append matching pathnames. *matched stays false if there are none. */
 static bool expand_pathnames(struct sh_fields *fields, const char *pattern,
     bool *matched)
@@ -764,9 +787,12 @@ static bool expand_pathnames(struct sh_fields *fields, const char *pattern,
     if (result == GLOB_NOSPACE)
         ok = out_of_memory();
     for (size_t i = 0; ok && result == 0 && i < found.gl_pathc; i++) {
-        char *path = strdup(found.gl_pathv[i]);
+        char *path;
 
+        if (matches_dots(pattern, found.gl_pathv[i]))
+            continue;
         *matched = true;
+        path = strdup(found.gl_pathv[i]);
         ok = path ? add_field(fields, path) : out_of_memory();
     }
     globfree(&found);

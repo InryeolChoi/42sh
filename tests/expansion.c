@@ -341,6 +341,13 @@ static void test_pathnames(void)
     fields("[a-b].h", "[a.h]");
     fields("*", "[*x][[z]][a.c][a.h][b.c][d][dash-][q r][sub]");
     fields(".h*", "[.hidden]");
+    /* Patterns do not match "." and "..", but literal ones stay. */
+    fields(".*", "[.hidden]");
+    fields("./.*", "[./.hidden]");
+    fields(".*/a.c", "[.*/a.c]");
+    fields(".[.]", "[.[.]]");
+    fields("./b.*", "[./b.c]");
+    fields("sub/../b.*", "[sub/../b.c]");
     fields("*/*.c", "[sub/s.c]");
     fields("sub/", "[sub/]");
     fields("*.none", "[*.none]");

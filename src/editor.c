@@ -1,18 +1,20 @@
 #include "editor.h"
+#include "jobs.h"
 
 #include <errno.h>
 #include <limits.h>
-#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/select.h>
 #include <unistd.h>
 
 #include <readline/readline.h>
 
 static volatile sig_atomic_t interrupted;
+static volatile sig_atomic_t child_changed;
 static char *ready_line;
 static bool ready;
 
@@ -59,9 +61,61 @@ static ssize_t copy_line(char **line, size_t *capacity)
     return (ssize_t)length;
 }
 
-ssize_t sh_editor_getline(char **line, size_t *capacity, bool continued)
+static void note_child(int signum)
 {
-    struct pollfd input = {.fd = STDIN_FILENO, .events = POLLIN};
+    (void)signum;
+    child_changed = 1;
+}
+
+/* What to restore after watching for children. */
+struct child_watch {
+    struct sigaction action;
+    sigset_t mask;
+};
+
+/*
+ * Only while waiting for input is SIGCHLD handled. It and SIGINT are then only
+ * delivered within pselect, so that neither is missed just before the shell goes
+ * to sleep.
+ */
+static void watch_children(struct child_watch *saved)
+{
+    struct sigaction action = {.sa_handler = note_child, .sa_flags = SA_RESTART};
+    sigset_t blocked;
+
+    sigemptyset(&blocked);
+    sigaddset(&blocked, SIGCHLD);
+    sigaddset(&blocked, SIGINT);
+    sigprocmask(SIG_BLOCK, &blocked, &saved->mask);
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGCHLD, &action, &saved->action);
+    /* A child may have ended before this. */
+    child_changed = 1;
+}
+
+static void unwatch_children(const struct child_watch *saved)
+{
+    sigaction(SIGCHLD, &saved->action, NULL);
+    sigprocmask(SIG_SETMASK, &saved->mask, NULL);
+}
+
+/* Sleep until there is input or a signal. Returns as pselect does. */
+static int wait_for_input(const struct child_watch *saved)
+{
+    sigset_t mask = saved->mask;
+    fd_set input;
+
+    sigdelset(&mask, SIGCHLD);
+    sigdelset(&mask, SIGINT);
+    FD_ZERO(&input);
+    FD_SET(STDIN_FILENO, &input);
+    return pselect(STDIN_FILENO + 1, &input, NULL, NULL, NULL, &mask);
+}
+
+ssize_t sh_editor_getline(char **line, size_t *capacity, bool continued,
+                          struct sh_jobs *jobs)
+{
+    struct child_watch saved;
     ssize_t result = -1;
 
     ready = false;
@@ -69,17 +123,19 @@ ssize_t sh_editor_getline(char **line, size_t *capacity, bool continued)
     rl_catch_signals = 0;
     rl_outstream = stderr;
     rl_callback_handler_install(continued ? "> " : "42sh$ ", receive);
+    watch_children(&saved);
     while (!interrupted && !ready) {
-        if (poll(&input, 1, -1) < 0) {
-            if (errno != EINTR)
-                break;
-        } else if (input.revents & (POLLIN | POLLHUP)) {
-            rl_callback_read_char();
-        } else if (input.revents & (POLLERR | POLLNVAL)) {
-            errno = EIO;
-            break;
+        if (child_changed) {
+            child_changed = 0;
+            if (jobs)
+                sh_jobs_reap(jobs);
         }
+        if (wait_for_input(&saved) > 0)
+            rl_callback_read_char();
+        else if (errno != EINTR)
+            break;
     }
+    unwatch_children(&saved);
     if (!ready) {
         rl_free_line_state();
         rl_callback_handler_remove();
