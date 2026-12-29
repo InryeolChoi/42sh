@@ -10,7 +10,7 @@ endif
 endif
 LDLIBS += -lreadline
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror -Wpedantic -O2
-SOURCES = src/main.c src/vars.c src/lexer.c src/parser.c src/expand.c src/arithmetic.c src/exec.c src/pipeline.c src/redir.c src/heredoc.c src/editor.c src/builtins.c src/jobs.c src/test_builtin.c src/input.c src/substitute.c src/procsub.c src/history.c src/alias.c src/hash.c
+SOURCES = src/main.c src/vars.c src/lexer.c src/parser.c src/expand.c src/arithmetic.c src/exec.c src/pipeline.c src/redir.c src/heredoc.c src/editor.c src/builtins.c src/jobs.c src/test_builtin.c src/input.c src/substitute.c src/procsub.c src/history.c src/alias.c src/hash.c src/completion.c
 OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
 
 .PHONY: all clean fclean re test test-fds test-pty sanitize
@@ -83,6 +83,8 @@ test-pty: $(NAME)
 	python3 tests/heredoc_pty.py ./$(NAME)
 	python3 tests/history_pty.py ./$(NAME)
 	python3 tests/alias_pty.py ./$(NAME)
+	python3 tests/completion_pty.py ./$(NAME)
+	python3 tests/modes_pty.py ./$(NAME)
 
 sanitize:
 	$(MAKE) BUILD_DIR=build/sanitize NAME=build/sanitize/42sh CFLAGS="-std=c11 -Wall -Wextra -Werror -Wpedantic -g -O1 -fsanitize=address,undefined" LDFLAGS="-fsanitize=address,undefined" test

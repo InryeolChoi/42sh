@@ -1,5 +1,6 @@
 #include "builtins.h"
 #include "alias.h"
+#include "editor.h"
 #include "hash.h"
 #include "test_builtin.h"
 #include "jobs.h"
@@ -335,6 +336,38 @@ static int list_variables(const struct sh_state *state, bool exported_only)
     return 0;
 }
 
+/* The options are the two editing modes, and one of them is always on. */
+static int set_builtin(struct sh_state *state, char *const argv[])
+{
+    bool vi = sh_editor_is_vi();
+    bool on;
+
+    if (!argv[1])
+        return list_variables(state, false);
+    if (strcmp(argv[1], "-o") != 0 && strcmp(argv[1], "+o") != 0) {
+        fputs("usage: set [-o|+o [vi|emacs|readline]]\n", stderr);
+        return 2;
+    }
+    on = argv[1][0] == '-';
+    if (!argv[2]) {
+        int written = on
+            ? dprintf(STDOUT_FILENO, "emacs\t%s\nvi\t%s\n", vi ? "off" : "on", vi ? "on" : "off")
+            : dprintf(STDOUT_FILENO, "set %co emacs\nset %co vi\n", vi ? '+' : '-', vi ? '-' : '+');
+
+        return written < 0 ? diagnostic("set", strerror(errno)) : 0;
+    }
+    for (size_t i = 2; argv[i]; i++) {
+        bool named_vi = strcmp(argv[i], "vi") == 0;
+
+        if (!named_vi && strcmp(argv[i], "emacs") != 0 && strcmp(argv[i], "readline") != 0) {
+            fprintf(stderr, "42sh: set: %s: unknown option\n", argv[i]);
+            return 2;
+        }
+        sh_editor_set_vi(named_vi == on);
+    }
+    return 0;
+}
+
 static int export_builtin(struct sh_state *state, char *const argv[])
 {
     size_t first = 1;
@@ -568,12 +601,17 @@ static int run_history(struct sh_state *state, const char *source)
     return state->last_status;
 }
 
+const char *const *sh_builtin_names(void)
+{
+    static const char *const names[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test", "wait", "fc", "alias", "unalias", "hash", NULL};
+
+    return names;
+}
+
 bool sh_is_builtin(const char *name)
 {
-    static const char *const commands[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test", "wait", "fc", "alias", "unalias", "hash"};
-
-    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
-        if (strcmp(name, commands[i]) == 0)
+    for (const char *const *names = sh_builtin_names(); *names; names++) {
+        if (strcmp(name, *names) == 0)
             return true;
     }
     return false;
@@ -590,7 +628,7 @@ int sh_run_builtin(struct sh_state *state, char *const argv[])
     if (strcmp(argv[0], "export") == 0)
         return export_builtin(state, argv);
     if (strcmp(argv[0], "set") == 0)
-        return argv[1] ? diagnostic("set", "options are not available yet") : list_variables(state, false);
+        return set_builtin(state, argv);
     if (strcmp(argv[0], "type") == 0)
         return type_builtin(state, argv);
     if (strcmp(argv[0], "jobs") == 0)

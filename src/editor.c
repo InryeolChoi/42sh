@@ -1,5 +1,6 @@
 #include "editor.h"
 #include "jobs.h"
+#include "sh_history.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -16,6 +17,7 @@
 static volatile sig_atomic_t interrupted;
 static volatile sig_atomic_t child_changed;
 static char *ready_line;
+static bool continuing;
 static bool ready;
 
 void sh_editor_interrupt(int signum)
@@ -32,8 +34,59 @@ bool sh_editor_take_interrupt(void)
     return true;
 }
 
+/* The command to run in place of the line, or null. */
+static char *replacement;
+
+/*
+ * Leave the line to an editor, or the command of the history with the number that
+ * was typed before the key. fc does the rest, so the line goes to the history. An
+ * alias must not change what is run.
+ */
+static int edit_line(int count, int key)
+{
+    static const char fc[] = "\\fc -e \"${VISUAL:-${EDITOR:-vi}}\"";
+    char number[sizeof fc + 24];
+
+    if (continuing)
+        return rl_ding();
+    if (rl_explicit_arg) {
+        snprintf(number, sizeof number, "%s %d", fc, count);
+        replacement = strdup(number);
+    } else {
+        sh_history_add(rl_line_buffer);
+        replacement = strdup(fc);
+    }
+    return replacement ? rl_newline(1, key) : rl_ding();
+}
+
+void sh_editor_init(void)
+{
+    rl_readline_name = "42sh";
+    rl_outstream = stderr;
+    rl_initialize();
+    rl_add_defun("edit-and-execute-command", edit_line, -1);
+    rl_bind_key_if_unbound_in_map('v', edit_line, vi_movement_keymap);
+    rl_bind_keyseq_if_unbound_in_map("\\C-x\\C-e", edit_line, emacs_standard_keymap);
+}
+
+bool sh_editor_is_vi(void)
+{
+    return rl_editing_mode == 0;
+}
+
+void sh_editor_set_vi(bool vi)
+{
+    if (vi != sh_editor_is_vi())
+        rl_variable_bind("editing-mode", vi ? "vi" : "emacs");
+}
+
 static void receive(char *line)
 {
+    if (replacement) {
+        free(line);
+        line = replacement;
+        replacement = NULL;
+    }
     ready_line = line;
     ready = true;
     rl_callback_handler_remove();
@@ -132,6 +185,7 @@ ssize_t sh_editor_getline(char **line, size_t *capacity, bool continued,
 
     ready = false;
     ready_line = NULL;
+    continuing = continued;
     rl_catch_signals = 0;
     rl_outstream = stderr;
     rl_callback_handler_install(continued ? "> " : "42sh$ ", receive);

@@ -1,5 +1,6 @@
 #include "shell.h"
 #include "alias.h"
+#include "completion.h"
 #include "heredoc.h"
 #include "editor.h"
 #include "jobs.h"
@@ -193,10 +194,12 @@ bool sh_eval_stream(struct sh_state *state, FILE *input)
             sh_jobs_reap(state->jobs);
             sh_jobs_notify(state->jobs, state->interactive ? stderr : NULL);
         }
-        if (editing)
+        if (editing) {
+            sh_completion_context(used ? source : "");
             len = sh_editor_getline(&line, &capacity, used != 0, state->jobs);
-        else
+        } else {
             len = getline(&line, &capacity, input);
+        }
         if (len == SH_EDITOR_INTERRUPTED) {
             sh_heredocs_destroy(&docs);
             clearerr(input);

@@ -43,6 +43,15 @@ const char *sh_alias_find(const char *name)
     return alias ? alias->value : NULL;
 }
 
+const char *sh_alias_name(size_t index)
+{
+    const struct alias *alias = aliases;
+
+    while (alias && index-- > 0)
+        alias = alias->next;
+    return alias ? alias->name : NULL;
+}
+
 static void remove_at(struct alias **link)
 {
     struct alias *alias = *link;
