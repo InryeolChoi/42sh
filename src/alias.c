@@ -1,4 +1,5 @@
 #include "alias.h"
+#include "position.h"
 #include "shell.h"
 
 #include <errno.h>
@@ -111,10 +112,8 @@ struct expansion {
     size_t region_count;
     size_t region_capacity;
     size_t nested;
-    bool first;   /* The next word begins a command, so a brace is no name. */
-    bool leading; /* The next word can be the name of a command. */
-    bool forced;  /* It is looked up wherever it stands. */
-    bool operand; /* It belongs to a redirection. */
+    struct sh_position place;
+    bool forced; /* The next word is looked up wherever it stands. */
     bool changed;
 };
 
@@ -193,30 +192,16 @@ static bool replace(struct expansion *ex, const struct alias *alias,
     return true;
 }
 
-static bool is_assignment(const char *text)
-{
-    const char *equals = strchr(text, '=');
-    char *name;
-    bool valid;
-
-    if (!equals)
-        return false;
-    name = strndup(text, (size_t)(equals - text));
-    valid = name && sh_name_valid(name);
-    free(name);
-    return valid;
-}
-
 /* Go past a word or replace it. The token has absolute offsets. */
 static bool take_word(struct expansion *ex, const struct sh_token *token)
 {
     const char *text = token->text;
     char next = ex->text[token->end];
-    bool brace = ex->first && (strcmp(text, "{") == 0 || strcmp(text, "}") == 0);
     bool number = (next == '<' || next == '>')
         && text[strspn(text, "0123456789")] == '\0';
+    enum sh_role role = sh_position_role(&ex->place, text, strlen(text));
 
-    if ((ex->forced || (ex->leading && !ex->operand)) && !brace && !number) {
+    if (role != SH_ROLE_RESERVED && !number && (ex->forced || role == SH_ROLE_NAME)) {
         const struct alias *alias = find(text);
 
         /* A quoted word keeps its quotes, so it is never a name. */
@@ -224,20 +209,9 @@ static bool take_word(struct expansion *ex, const struct sh_token *token)
             return replace(ex, alias, token->begin, token->end);
     }
     ex->forced = false;
-    ex->first = brace;
-    if (ex->operand)
-        ex->operand = false;
-    else if (!number && !brace && !is_assignment(text))
-        ex->leading = false;
+    sh_position_word(&ex->place, text, strlen(text), number);
     ex->position = token->end;
     return true;
-}
-
-static bool is_redirection(enum sh_token_kind kind)
-{
-    return kind == SH_IN || kind == SH_OUT || kind == SH_APPEND
-        || kind == SH_HEREDOC || kind == SH_HEREDOC_STRIP
-        || kind == SH_DUP_IN || kind == SH_DUP_OUT;
 }
 
 static bool expand(struct expansion *ex)
@@ -262,10 +236,7 @@ static bool expand(struct expansion *ex)
             ok = take_word(ex, &token);
         } else {
             ex->forced = false;
-            ex->operand = is_redirection(token.kind);
-            ex->first = !ex->operand;
-            if (!ex->operand)
-                ex->leading = token.kind != SH_CLOSE;
+            sh_position_operator(&ex->place, token.kind);
             ex->position = token.end;
         }
         free(token.text);
@@ -276,7 +247,7 @@ static bool expand(struct expansion *ex)
 
 bool sh_alias_expand(const char *source, char **expanded)
 {
-    struct expansion ex = {.length = strlen(source), .first = true, .leading = true};
+    struct expansion ex = {.length = strlen(source), .place = SH_POSITION_START};
     int error = ENOMEM;
     bool ok;
 

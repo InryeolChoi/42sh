@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static bool name_start(unsigned char c)
 {
@@ -123,7 +124,7 @@ bool sh_state_init(struct sh_state *state, char *const envp[])
 {
     size_t i;
 
-    *state = (struct sh_state){0};
+    *state = (struct sh_state){.pid = getpid(), .name = "42sh"};
     for (i = 0; envp && envp[i]; i++) {
         const char *equals = strchr(envp[i], '=');
         char *name;
@@ -153,7 +154,38 @@ void sh_state_destroy(struct sh_state *state)
         var_free(state->vars);
         state->vars = next;
     }
+    sh_params_free(&state->params);
     *state = (struct sh_state){0};
+}
+
+void sh_params_free(struct sh_params *params)
+{
+    for (char **item = params->owned; item && *item; item++)
+        free(*item);
+    free(params->owned);
+    *params = (struct sh_params){0};
+}
+
+bool sh_params_set(struct sh_params *params, char *const items[])
+{
+    struct sh_params copy = {0};
+
+    while (items[copy.count])
+        copy.count++;
+    copy.owned = calloc(copy.count + 1, sizeof *copy.owned);
+    if (!copy.owned)
+        return false;
+    copy.items = copy.owned;
+    for (size_t i = 0; i < copy.count; i++) {
+        copy.owned[i] = strdup(items[i]);
+        if (!copy.owned[i]) {
+            sh_params_free(&copy);
+            return false;
+        }
+    }
+    sh_params_free(params);
+    *params = copy;
+    return true;
 }
 
 static char *env_entry(const struct sh_var *var)

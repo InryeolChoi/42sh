@@ -304,7 +304,7 @@ static void test_length_and_trim(void)
     fields("${x:}", "!");
     fields("${x!}", "!");
     fields("${#x:-a}", "!");
-    fields("${#}", "!");
+    fields("${#}", "[0]");
     fields("${-a}", "!");
     fields("${x:-a", "!");
 }

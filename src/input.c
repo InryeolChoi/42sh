@@ -78,10 +78,15 @@ static enum sh_parse_result process_text(struct sh_state *state, const char *sou
     if (editing && (result == SH_PARSE_OK || result == SH_PARSE_SYNTAX))
         sh_history_add(typed);
     if (result == SH_PARSE_OK && root) {
+        const char *outer = state->command_line;
+
         *handled = true;
         state->command_line = source;
         sh_execute(state, root);
-        state->command_line = NULL;
+        state->command_line = outer;
+        /* Whatever it left has come to its end here. */
+        if (editing)
+            state->jump = SH_JUMP_NONE;
     }
     if (result != SH_PARSE_INCOMPLETE)
         sh_heredocs_destroy(docs);
@@ -211,7 +216,7 @@ bool sh_eval_stream(struct sh_state *state, FILE *input)
     bool handled = false;
     enum sh_parse_result result = SH_PARSE_OK;
 
-    while (!state->exit_requested) {
+    while (!state->exit_requested && state->jump == SH_JUMP_NONE) {
         ssize_t len;
 
         if (state->jobs) {

@@ -74,7 +74,7 @@ static void check(bool ok, const char *what, const char *source)
 
 static const char *const token_names[] = {
     "", "NL", ";", "&", "&&", "||", "|", "<", ">", ">>", "<<", "<<-", "<&", ">&",
-    "END", "(", ")"
+    "END", "(", ")", ";;"
 };
 
 static char dump[4096];
@@ -93,18 +93,34 @@ static void put(const char *format, ...)
     dump_len += (size_t)written;
 }
 
+static void put_node(const struct sh_node *node);
+
+/* What only compounds and functions have: words before the list, or no list. */
+static void put_compound(const struct sh_node *node, const char *name)
+{
+    put("(%s ", name);
+    for (size_t i = 0; i < node->word_count; i++)
+        put("[%s] ", node->words[i]);
+    if (node->left)
+        put_node(node->left);
+    else
+        put("-");
+    if (node->right) {
+        put(" ");
+        put_node(node->right);
+    }
+    for (const struct sh_redir *r = node->redirs; r; r = r->next)
+        put(" %d%s[%s]", r->fd, token_names[r->kind], r->word);
+    put(")");
+}
+
 static void put_node(const struct sh_node *node)
 {
-    static const char *const names[] = {"", "seq", "async", "and", "or", "pipe", "sub", "group"};
+    static const char *const names[] = {"", "seq", "async", "and", "or", "pipe", "sub", "group",
+        "not", "if", "while", "until", "for", "case", "function", "parts", "item"};
 
     if (node->kind != SH_COMMAND) {
-        put("(%s ", names[node->kind]);
-        put_node(node->left);
-        if (node->right) {
-            put(" ");
-            put_node(node->right);
-        }
-        put(")");
+        put_compound(node, names[node->kind]);
         return;
     }
     put("{");
@@ -299,11 +315,11 @@ static void test_failures(void)
         const char *source;
         size_t at;
     } syntax[] = {
-        {";", 0}, {"&", 0}, {"|a", 0}, {"&& a", 0}, {"a;;b", 2}, {"a&;b", 2},
+        {";", 0}, {"&", 0}, {"|a", 0}, {"&& a", 0}, {"a;;b", 1}, {"a&;b", 2},
         {"a\n;b", 2}, {"a||;b", 3}, {"a|&b", 2}, {"a&&&b", 3}, {"a|||b", 3},
         {"a|\n;", 3}, {">", 1}, {"a >", 3}, {"a >\nb", 3}, {"a > | b", 4},
         {"a <>b", 3}, {"a >|b", 3}, {"a 2>3>b", 4}, {"a <<", 4},
-        {"a )", 2}, {"a(", 1}, {"b;c>x;&", 6},
+        {"a )", 2}, {"a(b", 2}, {"b;c>x;&", 6},
     };
     static const struct {
         const char *source;
@@ -312,13 +328,96 @@ static void test_failures(void)
         {"a 'b", 2}, {"a \"b\n", 2}, {"a\"$(b", 2}, {"a ${b", 2}, {"$(a (b)", 0},
         {"$(a 'b)", 4}, {"$(a #)", 0}, {"a `b\\`", 2}, {"a `b\\", 2}, {"a\\", 1},
         {"a \\\n", 2}, {"a&\\\n", 2}, {"a|", 2}, {"a&&", 3}, {"a||\n\n", 5},
-        {"a;b|c&&#x\n", 10},
+        {"a;b|c&&#x\n", 10}, {"a(", 2},
     };
 
     for (size_t i = 0; i < sizeof syntax / sizeof *syntax; i++)
         fails(syntax[i].source, SH_PARSE_SYNTAX, syntax[i].at);
     for (size_t i = 0; i < sizeof incomplete / sizeof *incomplete; i++)
         fails(incomplete[i].source, SH_PARSE_INCOMPLETE, incomplete[i].at);
+}
+
+static void test_compounds(void)
+{
+    static const char *const syntax[] = {
+        "then", "fi", "do a", "done", "esac", "}", "a; }", "if a; fi", "if a; then fi",
+        "if a; then b; else fi", "if a then b; fi", "if ; then a; fi", "while a; do done",
+        "while do a; done", "for\n", "for 1 in a; do b; done", "for a-b in c; do d; done",
+        "for a in b do c; done;)", "for a; in b; do c; done", "for a in b; c", "case a b",
+        "case a in b c) d;; esac", "case a in b) c;; ;; esac", "case a in |b) c;; esac",
+        "if a; then b; fi c", "{ if a; then b; fi c; }", "{ a }; )", "a() b", "a-b() { c; }",
+        "a(b) { c; }", "'a'() { b; }", "f() { }", "! ! a", "a | ! b", "!; a", "a;; b",
+        "while a; do b; done done", "if a; then b; done", "(a; fi)", "x=1 { a; })",
+    };
+    static const char *const incomplete[] = {
+        "if", "if a", "if a; then", "if a; then b", "if a; then b; else", "if a; then b; elif c",
+        "while a", "until a; do b", "for", "for a", "for a in", "for a in b", "for a in b; do c",
+        "case", "case a", "case a in", "case a in b", "case a in b)", "case a in b) c;;",
+        "f()", "f(", "f() {", "f() { a", "!", "{ a }", "if a; then b fi", "if 'a",
+        "x $(case a in b) c", "x $(case a in b) c;;)",
+    };
+    char deep[1024];
+    struct sh_node *root;
+
+    parses("if a; then b; fi", "(if (parts {[a]} (parts {[b]})))");
+    parses("if a\nthen\nb\nelse c; fi >d", "(if (parts {[a]} (parts {[b]} {[c]})) 1>[d])");
+    parses("if a; then b; elif c; then d; else e; fi",
+        "(if (parts {[a]} (parts {[b]} (if (parts {[c]} (parts {[d]} {[e]}))))))");
+    parses("while a; b; do c; done 2>&1",
+        "(while (parts (seq {[a]} {[b]}) {[c]}) 2>&[1])");
+    parses("until a; do b & done", "(until (parts {[a]} (async {[b]})))");
+    parses("for i in a b; do c; done", "(for [i] [a] [b] {[c]})");
+    parses("for i in; do c; done", "(for [i] {[c]})");
+    parses("for i\nin a\n\ndo c; done", "(for [i] [a] {[c]})");
+    parses("for i do c; done; for i; do c; done; for i\ndo c; done",
+        "(seq (seq (for [i] [\"$@\"] {[c]}) (for [i] [\"$@\"] {[c]})) (for [i] [\"$@\"] {[c]}))");
+    parses("for in in in; do in; done", "(for [in] [in] {[in]})");
+    parses("case a in esac", "(case [a] -)");
+    parses("case a in b) c;; (d|e) ;; f)\nesac",
+        "(case [a] (item [b] {[c]} (item [d] [e] - (item [f] -))))");
+    parses("case a\nin\n\nb) c\n;;\n\nesac | d", "(pipe (case [a] (item [b] {[c]})) {[d]})");
+    parses("case in in in) in;; if) if a; then b; fi esac",
+        "(case [in] (item [in] {[in]} (item [if] (if (parts {[a]} (parts {[b]}))))))");
+    parses("f() { a; } >b; c", "(seq (function [f] (group {[a]} 1>[b])) {[c]})");
+    parses("f ( )\n\n( a ) && g", "(and (function [f] (sub {[a]})) {[g]})");
+    parses("f() for i in a; do b; done", "(function [f] (for [i] [a] {[b]}))");
+    parses("! a | b && ! c", "(and (not (pipe {[a]} {[b]})) (not {[c]}))");
+    parses("! { a; }", "(not (group {[a]}))");
+    parses("{ if a; then b; fi }", "(group (if (parts {[a]} (parts {[b]}))))");
+    parses("if (a) then { b; } fi", "(if (parts (sub {[a]}) (parts (group {[b]}))))");
+    parses("a if then; 'if' b; \\if; b ! }", "(seq (seq (seq {[a] [if] [then]} {['if'] [b]})"
+        " {[\\if]}) {[b] [!] [}]})");
+    parses("a >if then; >if a", "(seq {[a] [then] 1>[if]} {[a] 1>[if]})");
+    parses("x $(case a in b) c;; (d) e;; esac) f", "{[x] [$(case a in b) c;; (d) e;; esac)] [f]}");
+    parses("x $(if case a in b) c;; esac then d; fi)y",
+        "{[x] [$(if case a in b) c;; esac then d; fi)y]}");
+    parses("x \"$(for case in a; do case $case in a|b) c;; esac; done)\" d",
+        "{[x] [\"$(for case in a; do case $case in a|b) c;; esac; done)\"] [d]}");
+    parses("x $(echo case a in) $(>case in) $(a 2>&1 | case b in b) c; esac)",
+        "{[x] [$(echo case a in)] [$(>case in)] [$(a 2>&1 | case b in b) c; esac)]}");
+    parses("x $(f() { case a in b) c;; esac; }; f) <(case a in b) (c);; esac)",
+        "{[x] [$(f() { case a in b) c;; esac; }; f)] [<(case a in b) (c);; esac)]}");
+    parses("x $(case a in # b)\nc) d; esac # )\n)", "{[x] [$(case a in # b)\nc) d; esac # )\n)]}");
+
+    for (size_t i = 0; i < sizeof syntax / sizeof *syntax; i++) {
+        size_t error;
+
+        check(run(syntax[i], &root, &error) == SH_PARSE_SYNTAX, "no syntax error", syntax[i]);
+        sh_node_free(root);
+    }
+    for (size_t i = 0; i < sizeof incomplete / sizeof *incomplete; i++) {
+        size_t error;
+
+        check(run(incomplete[i], &root, &error) == SH_PARSE_INCOMPLETE, "not incomplete",
+            incomplete[i]);
+        sh_node_free(root);
+    }
+    /* Nesting has a limit, which comes before that of the C stack. */
+    deep[0] = '\0';
+    for (size_t i = 0; i < 200; i++)
+        strcat(deep, "if ");
+    check(run(deep, &root, &(size_t){0}) == SH_PARSE_SYNTAX, "nesting limit", "if if ...");
+    sh_node_free(root);
 }
 
 /* Fail every allocation in turn; each must be reported and leave nothing. */
@@ -331,6 +430,9 @@ static void test_allocation_failures(void)
         "$( ( ( ( ( ( ( ( ( ( ( ( ( ( ( ( ( ( a ",
         "a $(b <<c <<-\"d e\" <(f <<g)\n)\nc\n\td e\n) <(h <<i\n)\ni)",
         "a <(b <<c\n)\n",
+        "if a; then b; elif c; then d; else e; fi >f; while g; do h; done",
+        "for i in a b; do case $i in a|b) c;; (d) esac; done; for j; do k; done",
+        "f() { g() { a; }; ! b; } 2>c; x $(case a in b) c;; esac)", "if a; then b; elif c",
     };
 
     for (size_t i = 0; i < sizeof sources / sizeof *sources; i++) {
@@ -435,6 +537,7 @@ int main(void)
     test_lexer();
     test_parser();
     test_failures();
+    test_compounds();
     test_allocation_failures();
     test_free_empty();
     test_large();
