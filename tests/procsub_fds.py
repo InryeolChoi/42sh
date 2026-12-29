@@ -95,6 +95,31 @@ for script, sleeps_in in (
 # one: the consumer sees the end of its file while that child still runs.
 CONSUMER = ">(cat > /dev/null; echo EOF >&2)"
 CHILD = "/bin/cat <&4 > /dev/null 2>&1 &"
+# Gives the shell a pipe as descriptor 4. The redirections of sh need not
+# accept a number above 9 for that.
+LAUNCHER = """import os, sys
+gate = int(sys.argv[1])
+os.dup2(gate, 4)
+os.close(gate)
+os.execv(sys.argv[2], sys.argv[2:])
+"""
+
+
+def read_line(fd, seconds):
+    """Read up to a newline, which may take several reads, or as far as it goes."""
+    deadline = time.monotonic() + seconds
+    line = b""
+    while not line.endswith(b"\n"):
+        remaining = max(deadline - time.monotonic(), 0)
+        if not select.select([fd], [], [], remaining)[0]:
+            break
+        chunk = os.read(fd, 100)
+        if not chunk:
+            break
+        line += chunk
+    return line
+
+
 for script in (
     f'echo {CONSUMER} "$({CHILD})"',
     f"/bin/echo {CONSUMER} `{CHILD}`",
@@ -111,14 +136,14 @@ for script in (
     f"p={CONSUMER} v=$(echo $(echo '$p' p) $pp >/dev/null; {CHILD})",
 ):
     reader, release = os.pipe()
-    # Not 4, which the shell below gets.
+    # Not 4, which the launcher replaces.
     gate = fcntl.fcntl(reader, fcntl.F_DUPFD, 20)
     os.close(reader)
     errors, stderr = os.pipe()
     # The child runs until this test closes its end of the gate.
     shell = subprocess.Popen(
-        ["/bin/sh", "-c", f'exec "$0" -c "$1" 4<&{gate} {gate}<&-',
-         sys.argv[1], script],
+        [sys.executable, "-c", LAUNCHER, str(gate),
+         os.path.abspath(sys.argv[1]), "-c", script],
         env={**os.environ, "LC_ALL": "C"},
         pass_fds=(gate,),
         stdin=subprocess.DEVNULL,
@@ -128,11 +153,12 @@ for script in (
     os.close(gate)
     os.close(stderr)
     try:
-        ready = select.select([errors], [], [], 5)[0]
-        assert ready, ("the consumer got no end of file", script)
-        assert os.read(errors, 100) == b"EOF\n", script
+        line = read_line(errors, 5)
+        assert line == b"EOF\n", (script, line)
+        assert shell.wait(timeout=5) == 0, (script, shell.returncode)
+        # Only the child can still have the other end. Without one, this fails.
+        os.write(release, b"x")
     finally:
         os.close(release)
         shell.wait(timeout=30)
         os.close(errors)
-    assert shell.returncode == 0, (script, shell.returncode)

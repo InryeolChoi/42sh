@@ -199,6 +199,18 @@ export p; /bin/sh -c 'cat "$p"'
 </dev/null export p; /bin/sh -c 'cat "$p"'
 n=p; { a=1 export $n; }; /bin/sh -c 'cat "$p"'
 echo $(export p; /bin/sh -c 'cat "$p"')
+'export' p; /bin/sh -c 'cat "$p"'
+"export" 'p'; /bin/sh -c 'cat "$p"'
+ex'po'rt "p"; /bin/sh -c 'cat "$p"'
+{ a=1 </dev/null \\export p; }; /bin/sh -c 'cat "$p"'
+cmd=export; "$cmd" p; /bin/sh -c 'cat "$p"'
+cmd='export p'; $cmd; /bin/sh -c 'cat "$p"'
+e=ex; ${e}port p; /bin/sh -c 'cat "$p"'
+$(echo export) p; /bin/sh -c 'cat "$p"'
+`echo export` p; /bin/sh -c 'cat "$p"'
+$nothing export p; /bin/sh -c 'cat "$p"'
+echo $('export' p; /bin/sh -c 'cat "$p"')
+echo "${q:-$(c=export; $c p; /bin/sh -c 'cat "$p"')}"
 END
 
 # A list waits for its own background children, and only for them.

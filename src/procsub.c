@@ -297,15 +297,39 @@ static bool mentions(const char *text, const char *name)
     return false;
 }
 
+/* The text without the characters that quote. Null means there is no memory. */
+static char *strip_quotes(const char *text)
+{
+    char *stripped = malloc(strlen(text) + 1);
+    size_t length = 0;
+
+    if (!stripped)
+        return NULL;
+    for (; *text; text++) {
+        if (!strchr("'\"\\", *text))
+            stripped[length++] = *text;
+    }
+    stripped[length] = '\0';
+    return stripped;
+}
+
 /*
- * Where quotes cannot be followed with certainty, every name after a dollar
- * counts, and any name if something is exported: a descriptor too many only
- * delays an end of file, but one too few breaks the command.
+ * For text whose quotes cannot be followed with certainty. An expansion in it
+ * can give anything, also the command export. When in doubt the answer is yes:
+ * a descriptor too many only delays an end of file, as in Bash, but one too few
+ * breaks a command.
  */
 static bool may_refer(const char *text, const char *name)
 {
-    return expands(text, name)
-        || (strstr(text, "export") && mentions(text, name));
+    char *stripped;
+    bool result;
+
+    if (strpbrk(text, "$`"))
+        return true;
+    stripped = strip_quotes(text);
+    result = !stripped || mentions(stripped, name);
+    free(stripped);
+    return result;
 }
 
 static bool refers(const char *source, const char *name);
@@ -339,10 +363,12 @@ static bool word_refers(const char *text, const char *name)
             if (!end || refers_part(text + 2, end - 1, name))
                 return true;
             text = end;
-        } else if (*text == '`' || (text[0] == '$'
-            && (text[1] == '{' || text[1] == '('))) {
-            /* These have quoting rules of their own. */
+        } else if (*text == '`') {
             return may_refer(text, name);
+        } else if (text[0] == '$' && (text[1] == '{' || text[1] == '(')) {
+            /* The rest has quoting rules of its own. */
+            return expands(text, name) || strchr(text, '`')
+                || strstr(text + (text[1] == '(' ? 3 : 2), "$(");
         } else if (*text == '$' && skip_name(text + 1, name)) {
             return true;
         } else {
@@ -358,8 +384,41 @@ static bool word_refers(const char *text, const char *name)
 static bool exports(const char *text, const char *name)
 {
     size_t length = strcspn(text, "=$`");
+    char *stripped;
+    bool result;
 
-    return text[length] == '$' || text[length] == '`' || mentions(text, name);
+    if (text[length] == '$' || text[length] == '`')
+        return true;
+    stripped = strip_quotes(text);
+    result = !stripped || mentions(stripped, name);
+    free(stripped);
+    return result;
+}
+
+static bool is_assignment(const char *text)
+{
+    const char *equals = text;
+
+    while (name_character(*equals))
+        equals++;
+    return equals > text && *equals == '=';
+}
+
+/* What the word is once it is expanded cannot be told without doing it. */
+static bool is_dynamic(const char *text)
+{
+    const char *bracket = strchr(text, '[');
+
+    return strpbrk(text, "$`*?") || (bracket && strchr(bracket, ']'));
+}
+
+static bool is_export(const char *text)
+{
+    char *stripped = strip_quotes(text);
+    bool result = !stripped || strcmp(stripped, "export") == 0;
+
+    free(stripped);
+    return result;
 }
 
 static bool is_redirection(enum sh_token_kind kind)
@@ -389,10 +448,13 @@ static bool refers(const char *source, const char *name)
                 || (exporting && exports(token->text, name));
             if (i > 0 && is_redirection(tokens.items[i - 1].kind))
                 continue;
-            if (leading && strcmp(token->text, "export") == 0)
-                exporting = true;
-            leading = leading && (strcmp(token->text, "{") == 0
-                || strchr(token->text, '='));
+            if (!leading || is_assignment(token->text)
+                || strcmp(token->text, "{") == 0)
+                continue;
+            /* The name of the command. An expanded one may be an export. */
+            leading = false;
+            exporting = is_export(token->text);
+            result = result || is_dynamic(token->text);
         } else if (!is_redirection(token->kind)) {
             leading = true;
             exporting = false;
