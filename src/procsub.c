@@ -17,6 +17,7 @@
 /* One descriptor kept open for a command, with the child that fills it. */
 struct entry {
     int fd;
+    int home; /* The number in the path; fd differs while it is moved. */
     pid_t child;
     char *path;
     bool output; /* True for >(list), false for <(list). */
@@ -261,17 +262,178 @@ static bool name_character(char c)
         || (c >= 'A' && c <= 'Z');
 }
 
-/* Is the name in the source, not as a part of a longer one? */
-static bool mentions(const char *source, const char *name)
+/* The end of the name when text starts with it and not with a longer one. */
+static const char *skip_name(const char *text, const char *name)
 {
     size_t length = strlen(name);
 
-    for (const char *at = source; (at = strstr(at, name)); at++) {
-        if ((at == source || !name_character(at[-1]))
-            && !name_character(at[length]))
+    if (strncmp(text, name, length) != 0 || name_character(text[length]))
+        return NULL;
+    return text + length;
+}
+
+/* Is there a $name or ${name in the text? Quotes are not looked at. */
+static bool expands(const char *text, const char *name)
+{
+    while ((text = strchr(text, '$'))) {
+        text++;
+        if (*text == '{')
+            text++;
+        if (*text == '#')
+            text++;
+        if (skip_name(text, name))
             return true;
     }
     return false;
+}
+
+/* Is the name anywhere, not as a part of a longer one? */
+static bool mentions(const char *text, const char *name)
+{
+    for (const char *at = text; (at = strstr(at, name)); at++) {
+        if ((at == text || !name_character(at[-1])) && skip_name(at, name))
+            return true;
+    }
+    return false;
+}
+
+/*
+ * Where quotes cannot be followed with certainty, every name after a dollar
+ * counts, and any name if something is exported: a descriptor too many only
+ * delays an end of file, but one too few breaks the command.
+ */
+static bool may_refer(const char *text, const char *name)
+{
+    return expands(text, name)
+        || (strstr(text, "export") && mentions(text, name));
+}
+
+static bool refers(const char *source, const char *name);
+
+/* The same for the source of a nested command substitution. */
+static bool refers_part(const char *begin, const char *end, const char *name)
+{
+    char *part = strndup(begin, (size_t)(end - begin));
+    bool result = !part || refers(part, name);
+
+    free(part);
+    return result;
+}
+
+/* Does expanding this word read the variable? */
+static bool word_refers(const char *text, const char *name)
+{
+    bool quoted = false;
+
+    while (*text) {
+        if (*text == '\\' && text[1]) {
+            text += 2;
+        } else if (*text == '\'' && !quoted) {
+            text = strchr(text + 1, '\'');
+            if (!text)
+                return true;
+            text++;
+        } else if (text[0] == '$' && text[1] == '(' && text[2] != '(') {
+            const char *end = sh_substitution_end(text);
+
+            if (!end || refers_part(text + 2, end - 1, name))
+                return true;
+            text = end;
+        } else if (*text == '`' || (text[0] == '$'
+            && (text[1] == '{' || text[1] == '('))) {
+            /* These have quoting rules of their own. */
+            return may_refer(text, name);
+        } else if (*text == '$' && skip_name(text + 1, name)) {
+            return true;
+        } else {
+            if (*text == '"')
+                quoted = !quoted;
+            text++;
+        }
+    }
+    return false;
+}
+
+/* Does this argument of export name the variable, or may it after expansion? */
+static bool exports(const char *text, const char *name)
+{
+    size_t length = strcspn(text, "=$`");
+
+    return text[length] == '$' || text[length] == '`' || mentions(text, name);
+}
+
+static bool is_redirection(enum sh_token_kind kind)
+{
+    return kind == SH_IN || kind == SH_OUT || kind == SH_APPEND
+        || kind == SH_DUP_IN || kind == SH_DUP_OUT;
+}
+
+/* Does the source read the variable or export it? */
+static bool refers(const char *source, const char *name)
+{
+    struct sh_tokens tokens;
+    bool leading = true; /* Can the next word be the name of a command? */
+    bool exporting = false;
+    bool result = false;
+
+    if (sh_lex(source, &tokens, NULL) != SH_PARSE_OK)
+        return may_refer(source, name);
+    for (size_t i = 0; i < tokens.count && !result; i++) {
+        const struct sh_token *token = &tokens.items[i];
+
+        if (token->kind == SH_HEREDOC || token->kind == SH_HEREDOC_STRIP) {
+            /* The body is not a word. */
+            result = may_refer(source, name);
+        } else if (token->kind == SH_WORD) {
+            result = word_refers(token->text, name)
+                || (exporting && exports(token->text, name));
+            if (i > 0 && is_redirection(tokens.items[i - 1].kind))
+                continue;
+            if (leading && strcmp(token->text, "export") == 0)
+                exporting = true;
+            leading = leading && (strcmp(token->text, "{") == 0
+                || strchr(token->text, '='));
+        } else if (!is_redirection(token->kind)) {
+            leading = true;
+            exporting = false;
+        }
+    }
+    sh_tokens_free(&tokens);
+    return result;
+}
+
+/* The source without its line continuations, which can split a name. */
+static char *join_lines(const char *source)
+{
+    char *joined = malloc(strlen(source) + 1);
+    size_t length = 0;
+
+    while (joined && *source) {
+        if (source[0] == '\\' && source[1] == '\n') {
+            source += 2;
+            continue;
+        }
+        if (source[0] == '\\' && source[1])
+            joined[length++] = *source++;
+        joined[length++] = *source++;
+    }
+    if (joined)
+        joined[length] = '\0';
+    return joined;
+}
+
+/* As it is written, for a comment ends at its line, or with joined lines. */
+static bool source_refers(const char *source, const char *name)
+{
+    char *joined;
+    bool result = refers(source, name);
+
+    if (result || !strstr(source, "\\\n"))
+        return result;
+    joined = join_lines(source);
+    result = !joined || refers(joined, name);
+    free(joined);
+    return result;
 }
 
 /* Only a variable can carry a path into the source of another shell. */
@@ -280,7 +442,7 @@ static bool reachable(const struct sh_state *state, const char *source,
 {
     for (const struct sh_var *var = state->vars; var; var = var->next) {
         if (var->value && strstr(var->value, path)
-            && (var->exported || mentions(source, var->name)))
+            && (var->exported || source_refers(source, var->name)))
             return true;
     }
     return false;
@@ -311,22 +473,46 @@ bool sh_procsub_owns(int fd)
     return false;
 }
 
-bool sh_procsub_yield(const struct sh_redir *redirs)
+/* Only at the number in its path can a command open it, so only there may a
+   command inherit it. */
+static void set_fd(struct entry *entry, int fd)
 {
-    for (struct entry *entry = entries; entry; entry = entry->next) {
-        int fd;
+    entry->fd = fd;
+    fcntl(fd, F_SETFD, fd == entry->home ? 0 : FD_CLOEXEC);
+}
 
-        if (!reserved(redirs, entry->fd))
+bool sh_procsub_yield(const struct sh_redir *redirs, int fd, int *moved)
+{
+    *moved = -1;
+    for (struct entry *entry = entries; entry; entry = entry->next) {
+        if (entry->fd != fd)
             continue;
-        fd = reserve_fd(entry->fd, redirs);
-        if (fd < 0)
+        *moved = reserve_fd(fd, redirs);
+        if (*moved < 0)
             return false;
-        /* Its path names the user's descriptor now; no command needs this. */
-        fcntl(fd, F_SETFD, FD_CLOEXEC);
-        close(entry->fd);
-        entry->fd = fd;
+        close(fd);
+        set_fd(entry, *moved);
+        return true;
     }
     return true;
+}
+
+void sh_procsub_return(int moved, int fd)
+{
+    for (struct entry *entry = entries; entry; entry = entry->next) {
+        int result;
+
+        if (entry->fd != moved)
+            continue;
+        do {
+            result = dup2(moved, fd);
+        } while (result < 0 && errno == EINTR);
+        if (result >= 0) {
+            close(moved);
+            set_fd(entry, fd);
+        }
+        return;
+    }
 }
 
 /* Close every descriptor of one scope. */
@@ -425,6 +611,7 @@ char *sh_procsub_create(const struct sh_state *state, const char *list,
         return NULL;
     }
     entry->fd = keep;
+    entry->home = keep;
     entry->child = child;
     entry->output = output;
     entry->scope = current;

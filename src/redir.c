@@ -18,6 +18,7 @@ struct sh_redir_saved {
     int fd;
     int copy;  /* Duplicate of the original, or -1 if fd was closed. */
     int flags; /* Original descriptor flags. */
+    int moved; /* Where the process substitution at fd went, or -1. */
     struct sh_redir_saved *next;
     struct sh_redir_saved *outer;
 };
@@ -297,10 +298,6 @@ static int redir_copy(const struct sh_redir *redirs, int fd)
 
 static bool relocate_hidden(const struct sh_redir *redirs)
 {
-    if (!sh_procsub_yield(redirs)) {
-        redir_error("process substitution", strerror(errno));
-        return false;
-    }
     for (struct sh_redir_saved *scope = active_scope; scope; scope = scope->outer) {
         for (struct sh_redir_saved *entry = scope; entry; entry = entry->next) {
             int fd;
@@ -321,8 +318,14 @@ static bool relocate_hidden(const struct sh_redir *redirs)
 
 int sh_redir_apply(struct sh_state *state, const struct sh_redir *redirs)
 {
+    int moved;
+
     if (!relocate_hidden(redirs))
         return 1;
+    for (const struct sh_redir *r = redirs; r; r = r->next) {
+        if (!sh_procsub_yield(redirs, r->fd, &moved))
+            return redir_fd_error(r->fd, errno);
+    }
     return redir_list(state, redirs, active_scope);
 }
 
@@ -336,6 +339,12 @@ static int redir_save(const struct sh_redir *redirs, int fd,
         return redir_fd_error(fd, ENOMEM);
     entry->fd = fd;
     entry->copy = -1;
+    if (!sh_procsub_yield(redirs, fd, &entry->moved)) {
+        int error = errno;
+
+        free(entry);
+        return redir_fd_error(fd, error);
+    }
     entry->flags = fcntl(fd, F_GETFD);
     if (entry->flags >= 0) {
         entry->copy = redir_copy(redirs, fd);
@@ -382,17 +391,22 @@ int sh_redir_end(struct sh_redir_saved *saved)
 
     if (saved && saved == active_scope)
         active_scope = saved->outer;
+    for (struct sh_redir_saved *entry = saved; entry; entry = entry->next) {
+        if (entry->copy < 0) {
+            close(entry->fd);
+        } else {
+            if (redir_dup2(entry->copy, entry->fd) < 0
+                || fcntl(entry->fd, F_SETFD, entry->flags) < 0)
+                result = 1;
+            close(entry->copy);
+        }
+    }
+    /* Now every target is free that a process substitution had to leave. */
     while (saved) {
         struct sh_redir_saved *next = saved->next;
 
-        if (saved->copy < 0) {
-            close(saved->fd);
-        } else {
-            if (redir_dup2(saved->copy, saved->fd) < 0
-                || fcntl(saved->fd, F_SETFD, saved->flags) < 0)
-                result = 1;
-            close(saved->copy);
-        }
+        if (saved->moved >= 0)
+            sh_procsub_return(saved->moved, saved->fd);
         free(saved);
         saved = next;
     }

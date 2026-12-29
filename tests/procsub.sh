@@ -149,6 +149,27 @@ test "$("$shell" -c '{ { echo mine 10>&1 >&010; }; cat; } < <(echo data)')" = 'm
 data'
 test "$("$shell" -c '{ { /bin/cat <(echo inner) <&010; } 10<&-; cat; } < <(echo data)' 2>/dev/null)" = data
 
+# Once the redirections of an inner command end, the path in a variable leads
+# to the substitution again, also if they failed or were nested.
+for inner in '{ true; } 10<"$0"' 'echo inner 10<"$0" >/dev/null' \
+    '{ true; } 10<&-' '{ true; } 10<"$0" 10<"$0"' \
+    '{ true; } 10<"$0" 2>/dev/null 3</nonexistent' '{ true; } 11<"$0" 10<"$0"' \
+    '{ { true; } 11<"$0" 12<"$0"; true; } 10<"$0"' \
+    '{ { true; } 3<"$0"; cat <&010 >/dev/null; } 10<"$0"' \
+    '{ { { echo inner 10<"$0"; cat; } < <(echo x) >/dev/null; }; } 10<&-'; do
+    inner=$(printf '%s' "$inner" | sed "s|\"\$0\"|$mine|g")
+    for script in "p=<(echo data) v=\$($inner; /bin/cat \"\$p\")" \
+        "p=<(echo data) v=\$($inner; cat <\"\$p\")" \
+        "p=<(echo da) q=<(echo ta) v=\$($inner; /bin/cat \$p \$q | tr -d '\\n')"; do
+        test "$("$shell" -c "$script; echo \"\$v\"")" = data || {
+            printf 'procsub: path lost by %s\n' "$script" >&2
+            exit 1
+        }
+    done
+done
+test "$("$shell" -c "{ p=>(cat) v=\$({ true; } 10<$mine; echo data | tee \$p); echo \"\$v\"; } | cat")" = 'data
+data'
+
 # The operand is expanded once, after the redirections before it.
 test "$("$shell" -c 'M=8; echo data <(true) <&$((M+=1)); echo $M' 2>/dev/null)" = 9
 test "$("$shell" -c '{ echo data >"${v:=/dev/null}" <(true) >&${v:+3}; } 3>&1' | sed 's/ .*//')" = data
@@ -159,6 +180,26 @@ test "$("$shell" -c 'p=<(echo x) v=$(echo $( (cat "${p}") )); echo "$v"')" = x
 test "$("$shell" -c 'export p; p=<(echo x) v=$(/bin/sh -c "cat \$0" "$p"); echo "$v"')" = x
 test "$("$shell" -c '{ p=>(cat) v=$(echo x | tee $p); echo "$v"; } | cat')" = 'x
 x'
+while IFS= read -r source; do
+    source=$(printf "$source")
+    test "$("$shell" -c "p=<(echo x) v=\$($source
+); echo \"\$v\"")" = x || {
+        printf 'procsub: no descriptor for %s\n' "$source" >&2
+        exit 1
+    }
+done <<'END'
+cat "${q:-$p}"
+cat "$(echo "it's" >/dev/null; echo "$p")"
+echo `cat $p`
+true # don't \\\ncat $p
+sh <<E\n# it's\ncat $p\nE
+cat $\\\np
+q=$p; cat $q
+export p; /bin/sh -c 'cat "$p"'
+</dev/null export p; /bin/sh -c 'cat "$p"'
+n=p; { a=1 export $n; }; /bin/sh -c 'cat "$p"'
+echo $(export p; /bin/sh -c 'cat "$p"')
+END
 
 # A list waits for its own background children, and only for them.
 test "$("$shell" -c 'cat <(/bin/sh -c "sleep 0.2; echo in; exit 5" & wait $!; echo $?)')" = 'in

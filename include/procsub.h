@@ -47,15 +47,20 @@ bool sh_procsub_descriptor(const char *path, int *fd, bool *output);
 bool sh_procsub_owns(int fd);
 
 /*
- * Move our descriptors away from those the redirections target. False means
- * that there was no descriptor left; errno tells why.
+ * If fd is one of ours, move it away from the targets of the redirections. The
+ * new number goes to *moved, or -1 if there was nothing to move. False means
+ * that no descriptor was left; errno tells why.
  */
-bool sh_procsub_yield(const struct sh_redir *redirs);
+bool sh_procsub_yield(const struct sh_redir *redirs, int fd, int *moved);
+
+/* Undo that once fd is free again. The last one moved returns first. */
+void sh_procsub_return(int moved, int fd);
 
 /*
  * For the child of a command substitution that evaluates source: close every
- * descriptor but those whose path source can get from a variable. Otherwise
- * what it starts could keep a pipe open and delay the end of its file.
+ * descriptor but those whose path is in a variable that is exported or that
+ * source refers to. Otherwise what it starts could keep a pipe open and delay
+ * the end of its file.
  */
 void sh_procsub_keep(const struct sh_state *state, const char *source);
 

@@ -1,5 +1,6 @@
 """Check that process substitutions keep no descriptors and no children."""
 
+import fcntl
 import os
 import resource
 import select
@@ -102,8 +103,17 @@ for script in (
     f"echo x > {CONSUMER} 3> $({CHILD} echo /dev/null)",
     f"cat <(echo {CONSUMER} $({CHILD}))",
     f"p=<(true); echo {CONSUMER} $({CHILD})",
+    # The source has the name of the variable, but does not refer to it.
+    f"p={CONSUMER} v=$(printf %s p >/dev/null; {CHILD})",
+    f"p={CONSUMER} v=$(echo '$p' \\$p \"\\$p\" export p >/dev/null; {CHILD})",
+    f"p={CONSUMER} v=$(# use $p\n{CHILD})",
+    f"p={CONSUMER} v=$(p=3; unset p; {CHILD})",
+    f"p={CONSUMER} v=$(echo $(echo '$p' p) $pp >/dev/null; {CHILD})",
 ):
-    gate, release = os.pipe()
+    reader, release = os.pipe()
+    # Not 4, which the shell below gets.
+    gate = fcntl.fcntl(reader, fcntl.F_DUPFD, 20)
+    os.close(reader)
     errors, stderr = os.pipe()
     # The child runs until this test closes its end of the gate.
     shell = subprocess.Popen(
