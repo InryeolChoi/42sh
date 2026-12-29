@@ -246,6 +246,17 @@ try:
     enter(b"sleep 30 &", END)
     enter(b"jobs | cat", rb"\n\[\d+\] \+ Running sleep 30 &\r" + END)
     enter(b"kill $(jobs -p %%); wait $!; echo gone$?", rb"\ngone143\r\n[^$]*" + re.escape(PROMPT))
+    for stage in (b"(sleep 0.2 & wait; echo quiet)", b"{ sleep 0.2 & wait; echo quiet; }",
+                  b"if true; then sleep 0.2 & wait; echo quiet; fi", b"quiet"):
+        enter(b"quiet() { sleep 0.2 & wait; echo quiet; }", END)
+        out = enter(stage + b" | cat", rb"\nquiet\r" + END)
+        assert not re.search(rb"\[\d+\] \d", out), (stage, out)
+    for stage in (b"(trap 'echo ended' EXIT; sh -c 'kill $PPID'; echo no) | cat",
+                  b"{ trap 'echo ended' EXIT; sh -c 'kill $PPID'; echo no; } | cat"):
+        out = enter(stage, rb"\nended\r" + END)
+        assert b"\nno\r" not in out, (stage, out)
+    for stage in (b"(echo $-)", b"{ echo $-; } | cat", b"echo $- | cat"):
+        enter(stage, rb"\n[a-z]*i[a-z]*\r" + END)
     enter(b"set -o pipefail", END)
     start(b"sleep 30 | true")
     stop(b"\x03")

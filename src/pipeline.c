@@ -133,6 +133,8 @@ static pid_t start_stage(struct sh_state *state, struct sh_jobs *jobs, struct sh
     close_extra(ends[1]);
     state->exec_in_place = stage->kind == SH_COMMAND;
     state->runs_in_own_process = is_compound(stage);
+    if (stage->kind != SH_COMMAND)
+        state->interactive = false;
     status = sh_trap_finish(state, sh_execute(state, stage));
     if (fflush(NULL) == EOF && !status)
         status = 1;

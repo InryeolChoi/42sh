@@ -92,9 +92,9 @@ check 'trap "" USR1; sleep 0.5 & (sleep 0.1; kill -USR1 $$) & wait; echo $?' '0'
 check 'trap "echo t" CHLD; sleep 0.2 & wait $! ; trap - CHLD; echo $? >/dev/null' 't'
 
 # The action for the end also runs when a signal without one ends the shell
-for signal in HUP INT TERM; do
+for signal in 1 2 15; do
     check "trap 'echo bye' EXIT; kill -$signal \$\$; echo no" "bye
-status $((128 + $(kill -l $signal)))"
+status $((128 + signal))"
 done
 check 'trap "echo bye" EXIT; (sleep 0.3; kill $$) & sleep 5; echo no' 'bye
 status 143'

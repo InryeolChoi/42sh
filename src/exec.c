@@ -222,6 +222,7 @@ static bool copy_state(struct sh_state *copy, const struct sh_state *state)
         .command_begin = state->command_begin,
         .command_end = state->command_end,
         .interactive = state->interactive,
+        .started_interactive = state->started_interactive,
         .reads_input = state->reads_input,
         .exec_in_place = state->exec_in_place,
         .pid = state->pid,
@@ -470,6 +471,7 @@ static int run_function(struct sh_state *state, char **argv, const struct sh_red
         return redirection_failed(state, status);
     }
     if (state->exec_in_place) {
+        state->interactive = false;
         sh_redir_keep(saved);
         saved = NULL;
     }
@@ -780,7 +782,7 @@ int sh_execute(struct sh_state *state, const struct sh_node *node)
     size_t capacity = 0;
 
     while (node && !state->exit_requested && state->jump == SH_JUMP_NONE
-        && (state->interactive || !sh_option_on(state, SH_NOEXEC))) {
+        && (state->started_interactive || !sh_option_on(state, SH_NOEXEC))) {
         if (control_node(node)) {
             if (used == capacity) {
                 size_t next = capacity ? capacity * 2 : 16;
