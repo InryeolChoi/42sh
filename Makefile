@@ -10,7 +10,7 @@ endif
 endif
 LDLIBS += -lreadline
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror -Wpedantic -O2
-SOURCES = src/main.c src/vars.c src/lexer.c src/parser.c src/expand.c src/exec.c src/pipeline.c src/redir.c src/heredoc.c src/editor.c src/builtins.c src/jobs.c src/test_builtin.c src/input.c src/substitute.c
+SOURCES = src/main.c src/vars.c src/lexer.c src/parser.c src/expand.c src/arithmetic.c src/exec.c src/pipeline.c src/redir.c src/heredoc.c src/editor.c src/builtins.c src/jobs.c src/test_builtin.c src/input.c src/substitute.c
 OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
 
 .PHONY: all clean fclean re test test-fds test-pty sanitize
@@ -40,10 +40,13 @@ $(BUILD_DIR)/test-jobs: tests/jobs.c $(BUILD_DIR)/jobs.o
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $^
 
 # The test includes src/expand.c to count and fail its allocations.
-$(BUILD_DIR)/test-expansion: tests/expansion.c src/expand.c include/expansion.h include/heredoc.h include/shell.h $(BUILD_DIR)/vars.o $(BUILD_DIR)/lexer.o
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/expansion.c $(BUILD_DIR)/vars.o $(BUILD_DIR)/lexer.o
+$(BUILD_DIR)/test-expansion: tests/expansion.c src/expand.c include/expansion.h include/heredoc.h include/shell.h $(BUILD_DIR)/vars.o $(BUILD_DIR)/lexer.o $(BUILD_DIR)/arithmetic.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/expansion.c $(BUILD_DIR)/vars.o $(BUILD_DIR)/lexer.o $(BUILD_DIR)/arithmetic.o
 
-test: $(NAME) $(BUILD_DIR)/test-vars $(BUILD_DIR)/test-syntax $(BUILD_DIR)/test-redir $(BUILD_DIR)/test-expansion $(BUILD_DIR)/test-jobs
+$(BUILD_DIR)/test-arithmetic: tests/arithmetic.c include/arithmetic.h include/shell.h $(BUILD_DIR)/vars.o $(BUILD_DIR)/arithmetic.o
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ tests/arithmetic.c $(BUILD_DIR)/vars.o $(BUILD_DIR)/arithmetic.o
+
+test: $(NAME) $(BUILD_DIR)/test-vars $(BUILD_DIR)/test-syntax $(BUILD_DIR)/test-redir $(BUILD_DIR)/test-expansion $(BUILD_DIR)/test-arithmetic $(BUILD_DIR)/test-jobs
 	./$(BUILD_DIR)/test-vars
 	./$(BUILD_DIR)/test-syntax
 	./$(BUILD_DIR)/test-expansion $(BUILD_DIR)/expansion-fixture
@@ -54,6 +57,8 @@ test: $(NAME) $(BUILD_DIR)/test-vars $(BUILD_DIR)/test-syntax $(BUILD_DIR)/test-
 	sh tests/redirections.sh ./$(NAME)
 	sh tests/builtins.sh ./$(NAME)
 	sh tests/expansion.sh ./$(NAME) $(BUILD_DIR)/expansion-fixture
+	sh tests/arithmetic.sh ./$(NAME) $(BUILD_DIR)
+	$(BUILD_DIR)/test-arithmetic
 	sh tests/test_builtin.sh ./$(NAME)
 	sh tests/groups.sh ./$(NAME)
 	$(BUILD_DIR)/test-jobs

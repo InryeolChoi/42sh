@@ -6,6 +6,7 @@ Restore from the actual GitHub state and detached QA SHA. Read [PROGRESS.md](PRO
 | --- | --- |
 | #6 | Pipeline, redirection ordering, reversible FD state and heredoc collection are prepared. Confirm full QA/CI evidence before merge. Nested fd-save scopes with grouping need additional review in #11. |
 | #7 | Initial builtins checkpoint exists. Complete option semantics and retest parent state, redirections and command-local assignments. |
+| #12 | Arithmetic expansion $((...)) is prepared on feat/arithmetic: the evaluator lives in src/arithmetic.c, the expansion in src/expand.c, with a unit test and a Bash comparison. The assignment operators, the bitwise operators and the logical negation are in, every recursive path of the evaluator is bounded, the part between a "?" and a ":" is a whole expression as in C, and a $(() whose parentheses do not pair up is a command substitution. Bash's wrap-around on overflow, its arrays and process substitution stay open. |
 | #29 | The `feat/heredoc-strip` worktree contains the `<<-` implementation and parser, Bash-differential, and interactive PTY tests. Resume from that worktree; the completed SHA and verification statuses are in the ops-records handoff. |
 | #8 | Implement process groups, foreground terminal handoff, stopped/background wait state and interactive editing against a PTY. Begin once #6 and #7 are integrated. |
 | #9–#17 | Use the native blocking graph. Track every row with [REQUIREMENTS.md](docs/REQUIREMENTS.md). |
