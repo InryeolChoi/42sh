@@ -1,6 +1,6 @@
 # Progress
 
-This ledger tracks coverage by requirement row, as of `main` at `7a3d22a`. A merged PR or a closed Issue does not by itself complete a subject category. The final acceptance audit in Issue #9 has been rerun on this revision, and its results are recorded below with their limits. The POSIX conformance audit in #17 is open, and B03 is not yet confirmed.
+This ledger tracks coverage by requirement row, as of `main` at `7a3d22a`. A merged PR or a closed Issue does not by itself complete a subject category. The final acceptance audit in Issue #9 was rerun on the #87 heads: M08, M09, leak and crash checks at `941d80d` (same files as `7a3d22a`); M01–M07 at `9206790`. Its results are recorded below with their limits. The POSIX conformance audit in #17 is open, and B03 is not yet confirmed.
 
 Status key:
 - **Passed (macOS)**: the checks listed in the audit passed on macOS. Linux was not checked, so this is not a complete pass.
