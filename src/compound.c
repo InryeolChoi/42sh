@@ -3,6 +3,7 @@
 #include "expansion.h"
 #include "function.h"
 #include "jobs.h"
+#include "trap.h"
 
 #include <errno.h>
 #include <fnmatch.h>
@@ -14,16 +15,21 @@
 /* Compounds and functions within each other, for the sake of the C stack. */
 #define MAX_DEPTH 1000
 
+int sh_compound_abandon(struct sh_state *state)
+{
+    if (state->interactive)
+        state->jump = SH_JUMP_INTERRUPT;
+    else
+        state->exit_requested = true;
+    return 1;
+}
+
 bool sh_compound_enter(struct sh_state *state)
 {
     if (state->depth >= MAX_DEPTH) {
         fputs("42sh: commands nested too deeply\n", stderr);
         /* Without this, every caller would go on and fail again. */
-        if (state->interactive)
-            state->jump = SH_JUMP_INTERRUPT;
-        else
-            state->exit_requested = true;
-        state->last_status = 1;
+        state->last_status = sh_compound_abandon(state);
         return false;
     }
     state->depth++;
@@ -45,9 +51,10 @@ void sh_compound_check(struct sh_state *state)
         if (signal != SIGINT)
             state->jobs->interruption = 0;
     }
+    sh_trap_run(state);
     if (!state->interactive)
         return;
-    if (sh_editor_take_interrupt()) {
+    if (sh_editor_take_interrupt() && !sh_trap_is_set(SIGINT)) {
         signal = SIGINT;
         state->last_status = 128 + SIGINT;
         if (state->jobs)
@@ -120,11 +127,14 @@ static int run_for(struct sh_state *state, const struct sh_node *node)
     for (size_t i = 1; i < node->word_count; i++) {
         if (!sh_expand_fields(state, node->words[i], &fields, NULL)) {
             sh_fields_destroy(&fields);
-            state->exit_requested = !state->interactive;
-            return 1;
+            return sh_compound_abandon(state);
         }
     }
     for (size_t i = 0; i < fields.count; i++) {
+        if (!sh_var_writable(state, node->words[0])) {
+            status = sh_compound_abandon(state);
+            break;
+        }
         if (!sh_var_set(state, node->words[0], fields.items[i], false)) {
             fputs("42sh: out of memory\n", stderr);
             status = 1;
@@ -167,10 +177,8 @@ static int run_case(struct sh_state *state, const struct sh_node *node)
 {
     const struct sh_node *item;
 
-    if (!choose_item(state, node, &item)) {
-        state->exit_requested = !state->interactive;
-        return 1;
-    }
+    if (!choose_item(state, node, &item))
+        return sh_compound_abandon(state);
     return item && item->left ? sh_execute(state, item->left) : 0;
 }
 
@@ -228,7 +236,7 @@ int sh_compound_run(struct sh_state *state, const struct sh_node *node)
 int sh_compound_define(struct sh_state *state, const struct sh_node *node)
 {
     if (sh_function_define(node->words[0], node->left,
-            state->command_line ? state->command_line : ""))
+            state->command_line ? state->command_line : "", state->line))
         return 0;
     fputs("42sh: out of memory\n", stderr);
     return 1;

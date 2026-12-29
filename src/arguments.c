@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 /* What the operands of a command are. */
 enum operand {
@@ -23,16 +24,16 @@ struct rule {
 
 static const struct rule rules[] = {
     {"alias", "-p", ALIASES}, {"bg", "", JOBS}, {"break", "", NONE},
-    {"cd", "", DIRECTORIES}, {"continue", "", NONE}, {"echo", "-n", FILES},
-    {"exit", "", NONE}, {"export", "-p", VARIABLES}, {"fc", "-e -l -n -r -s", NONE},
+    {"cd", "", DIRECTORIES}, {"command", "-p -v -V", COMMANDS}, {"continue", "", NONE}, {"echo", "-n", FILES},
+    {"eval", "", COMMANDS}, {"exec", "", COMMANDS}, {"exit", "", NONE}, {"export", "-p", VARIABLES}, {"fc", "-e -l -n -r -s", NONE},
     {"fg", "", JOBS}, {"hash", "-r", COMMANDS}, {"jobs", "-l -p", JOBS},
-    {"return", "", NONE}, {"set", "-- -o", FILES}, {"shift", "", NONE},
+    {"getopts", "", VARIABLES}, {"read", "-d -r", VARIABLES}, {"readonly", "-p", VARIABLES}, {"return", "", NONE}, {"set", "-- -o", FILES}, {"shift", "", NONE},
     {"test", "-b -c -d -e -eq -f -g -ge -gt -L -le -lt -ne -p -r -S -s -u -w -x -z", FILES},
-    {"type", "", COMMANDS}, {"unalias", "-a", ALIASES}, {"unset", "-f -v", VARIABLES},
+    {"trap", "-p", SIGNALS}, {"type", "", COMMANDS}, {"unalias", "-a", ALIASES}, {"unset", "-f -v", VARIABLES},
     {"wait", "", JOBS},
 
     {"cargo", NULL, SUBCOMMANDS}, {"docker", NULL, SUBCOMMANDS}, {"env", NULL, COMMANDS},
-    {"git", NULL, SUBCOMMANDS}, {"gmake", NULL, TARGETS}, {"kill", NULL, NONE},
+    {"git", NULL, SUBCOMMANDS}, {"gmake", NULL, TARGETS}, {"kill", "-l -s", JOBS},
     {"make", NULL, TARGETS}, {"man", NULL, COMMANDS}, {"mkdir", NULL, DIRECTORIES},
     {"nice", NULL, COMMANDS}, {"nohup", NULL, COMMANDS}, {"npm", NULL, SUBCOMMANDS},
     {"printenv", NULL, VARIABLES}, {"rmdir", NULL, DIRECTORIES}, {"sudo", NULL, COMMANDS},
@@ -59,7 +60,7 @@ static const char *const signals[] = {
 bool sh_argument_runs_command(const char *command)
 {
     static const char *const names[] = {
-        "env", "nice", "nohup", "sudo", "time", "xargs", NULL,
+        "command", "env", "exec", "nice", "nohup", "sudo", "time", "xargs", NULL,
     };
 
     for (size_t i = 0; names[i]; i++) {
@@ -147,8 +148,13 @@ static void add_targets(struct sh_candidates *list, const char *prefix)
     size_t capacity = 0;
     bool continued = false;
 
-    for (size_t i = 0; !file && i < sizeof names / sizeof *names; i++)
-        file = fopen(names[i], "re");
+    for (size_t i = 0; !file && i < sizeof names / sizeof *names; i++) {
+        struct stat info;
+
+        /* To open a pipe that nobody writes to would take for ever. */
+        if (stat(names[i], &info) == 0 && S_ISREG(info.st_mode))
+            file = fopen(names[i], "re");
+    }
     if (!file)
         return;
     while (getline(&line, &capacity, file) >= 0) {

@@ -266,6 +266,11 @@ static bool variable_value(struct parser *p, const char *name, size_t length,
         return false;
     }
     var = sh_var_find(p->state, copy);
+    if (!var && strcmp(copy, "LINENO") == 0) {
+        free(copy);
+        *number = (intmax_t)sh_line_number(p->state);
+        return true;
+    }
     free(copy);
     if (!var || !var->has_value || !*var->value) {
         *number = 0;
@@ -286,7 +291,7 @@ static bool set_number(struct parser *p, const char *name, size_t length,
         return false;
     }
     snprintf(text, sizeof text, "%" PRIdMAX, number);
-    if (!sh_var_set(p->assignable, copy, text, false)) {
+    if (!sh_var_writable(p->state, copy) || !sh_var_set(p->assignable, copy, text, false)) {
         free(copy);
         p->error = "cannot set the variable";
         return false;

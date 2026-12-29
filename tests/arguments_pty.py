@@ -55,6 +55,9 @@ INSERTED = [
     ("cd su\t", "cd sub/"),
     ("unset ZEB\tx", "unset ZEBRA x"),
     ("export ZEB\tx", "export ZEBRA x"),
+    ("read -r ZEB\tx", "read -r ZEBRA x"),
+    ("readonly ZEB\tx", "readonly ZEBRA x"),
+    ("command tak\t--al\tx", "command takes --all x"),
     ("export X=al\tx", "export X=alpha x"),
     ("unset -f gree\tx", "unset -f greet x"),
     ("unset ZEBRA ZED\tx", "unset ZEBRA ZED_ONE x"),
@@ -119,6 +122,8 @@ INSERTED = [
     ("git -C su\t", "git -C sub/"),
     ("make cle\tx", "make clean x"),
     ("make build/o\tx", "make build/one.o x"),
+    ("pipe -\talpha", "pipe -dash alpha"),
+    ("pipes -\talpha", "pipes -dash alpha"),
     ("make -f al\tx", "make -f alpha x"),
     ("make alp\tx", "make alpha x"),
     ("kill -s TE\tx", "kill -s TERM x"),
@@ -160,6 +165,10 @@ build/one.o: one.c \\
 .PHONY: all
 $(X): x
 """)
+    # Nobody writes to these. Completion must not wait for that.
+    os.mkfifo(home + "/GNUmakefile")
+    os.mkfifo(pages + "/pipe.1")
+    os.mkfifo(pages + "/pipes.1.gz")
     write(pages + "/takes.1", MDOC)
     write(pages + "/roff.1", MAN)
     with gzip.open(pages + "/packed.1.gz", "wt") as file:

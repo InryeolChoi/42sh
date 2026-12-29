@@ -10,7 +10,7 @@ endif
 endif
 LDLIBS += -lreadline
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror -Wpedantic -O2
-SOURCES = src/main.c src/vars.c src/lexer.c src/parser.c src/expand.c src/arithmetic.c src/exec.c src/pipeline.c src/redir.c src/heredoc.c src/editor.c src/builtins.c src/jobs.c src/test_builtin.c src/input.c src/substitute.c src/procsub.c src/history.c src/alias.c src/hash.c src/completion.c src/candidates.c src/manual.c src/arguments.c src/position.c src/function.c src/compound.c src/process_builtins.c
+SOURCES = src/main.c src/vars.c src/lexer.c src/parser.c src/expand.c src/arithmetic.c src/exec.c src/pipeline.c src/redir.c src/heredoc.c src/editor.c src/builtins.c src/jobs.c src/test_builtin.c src/input.c src/substitute.c src/procsub.c src/history.c src/alias.c src/hash.c src/completion.c src/candidates.c src/manual.c src/arguments.c src/position.c src/function.c src/compound.c src/read.c src/getopts.c src/script.c src/command.c src/signals.c src/trap.c src/kill.c src/process_builtins.c
 OBJECTS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SOURCES))
 
 .PHONY: all clean fclean re test test-fds test-pty sanitize
@@ -68,6 +68,9 @@ test: $(NAME) $(BUILD_DIR)/test-vars $(BUILD_DIR)/test-syntax $(BUILD_DIR)/test-
 	sh tests/alias.sh ./$(NAME)
 	sh tests/hash.sh ./$(NAME)
 	sh tests/scripting.sh ./$(NAME)
+	sh tests/read.sh ./$(NAME)
+	sh tests/eval.sh ./$(NAME)
+	sh tests/trap.sh ./$(NAME)
 	$(BUILD_DIR)/test-jobs
 	./$(BUILD_DIR)/test-history $(BUILD_DIR)/history-fixture
 

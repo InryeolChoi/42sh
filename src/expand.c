@@ -310,8 +310,12 @@ static bool read_parameter(struct expansion *ex, struct parameter *parameter,
         return ok;
     }
     var = sh_var_find(ex->state, parameter->name);
-    if (var && var->has_value)
+    if (var && var->has_value) {
         parameter->value = var->value;
+    } else if (!var && strcmp(parameter->name, "LINENO") == 0) {
+        snprintf(parameter->status, sizeof parameter->status, "%zu", sh_line_number(ex->state));
+        parameter->value = parameter->status;
+    }
     return true;
 }
 
@@ -380,6 +384,8 @@ static bool assign_default(struct expansion *ex, const char *name,
         return fail("%s: cannot assign in this way", name);
     if (!ex->assignable)
         return fail("%s: cannot assign in this context", name);
+    if (!sh_var_writable(ex->state, name))
+        return false;
     value = separate_word(ex, quoting, cells_to_string);
     if (!value)
         return false;

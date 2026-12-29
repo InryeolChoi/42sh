@@ -10,6 +10,7 @@
  */
 #include "expansion.h"
 #include "heredoc.h"
+#include "trap.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -90,6 +91,17 @@ char *sh_capture_expansion(const struct sh_state *read_only, const char **raw,
     if (status)
         *status = *start - '0';
     return strndup(start + 1, (size_t)(close - start) - 1);
+}
+
+/* Traps matter only to children that run a list, so they are not linked. */
+void sh_trap_enter_child(void)
+{
+}
+
+int sh_trap_finish(struct sh_state *state, int status)
+{
+    (void)state;
+    return status;
 }
 
 /* The evaluator of the shell is not linked here; no list is ever run. */

@@ -61,12 +61,18 @@ struct sh_job {
     struct sh_process processes[];
 };
 
-#define SH_JOBS_SIGNALS 5
+#define SH_JOBS_SIGNALS 6
 
 struct sh_completed {
     struct sh_completed *next;
     pid_t pid;
     int status;
+};
+
+/* Signals that also end a wait. Their handlers note them for pending. */
+struct sh_jobs_traps {
+    sigset_t signals;
+    int (*pending)(void); /* One that has come, or 0. */
 };
 
 struct sh_jobs {
@@ -81,6 +87,7 @@ struct sh_jobs {
      * after other jobs, until the owner has set this to 0.
      */
     int interruption;
+    const struct sh_jobs_traps *traps; /* Null if no other signal ends a wait. */
     int terminal;
     pid_t shell_pgid;
     pid_t original_pgid;
@@ -106,6 +113,12 @@ bool sh_jobs_init(struct sh_jobs *jobs, int terminal);
  * signaled or waited for. Also safe in a child, where it only frees.
  */
 void sh_jobs_destroy(struct sh_jobs *jobs);
+
+/* Hand back only the terminal and signals, to run a program in place of the shell. */
+void sh_jobs_release(struct sh_jobs *jobs);
+
+/* Take them again after that failed. */
+void sh_jobs_retake(struct sh_jobs *jobs);
 
 /* Create a job able to hold capacity processes. Null when out of memory. */
 struct sh_job *sh_job_new(struct sh_jobs *jobs, const char *command,
@@ -191,7 +204,7 @@ void sh_jobs_watch_end(const struct sh_jobs_watch *watch);
 
 /*
  * These return zero once there is a status, which may well be 130 if a child
- * ended with it. Otherwise they return the signal, SIGINT or SIGTSTP, that told
+ * ended with it. Otherwise they return the signal, SIGINT, SIGTSTP or a trap, that told
  * the shell to stop waiting; the job is as it was and *status is not set.
  * Under job control a process that stops, or was stopped, ends the wait for it
  * with 128 + its stop signal.

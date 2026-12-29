@@ -68,6 +68,7 @@ struct sh_var {
     char *name;
     char *value;
     bool exported;
+    bool readonly;
     bool has_value;
     struct sh_var *next;
 };
@@ -88,6 +89,7 @@ struct sh_state {
     struct sh_var *vars;
     struct sh_jobs *jobs;
     const char *command_line;
+    size_t line; /* The number of its first line in the input that it is from. */
     size_t command_begin;
     size_t command_end;
     bool exit_warning;
@@ -104,6 +106,7 @@ struct sh_state {
     unsigned loops; /* Around the current command, in its function. */
     unsigned functions;
     unsigned depth;
+    size_t option_offset; /* Of getopts in its argument. Setting OPTIND resets it. */
 };
 
 enum sh_parse_result sh_lex(const char *source, struct sh_tokens *out, size_t *error);
@@ -119,6 +122,15 @@ bool sh_name_valid(const char *name);
 const struct sh_var *sh_var_find(const struct sh_state *state, const char *name);
 bool sh_var_set(struct sh_state *state, const char *name, const char *value, bool exported);
 bool sh_var_export(struct sh_state *state, const char *name);
+/* Make a variable readonly, if need be without a value. */
+bool sh_var_lock(struct sh_state *state, const char *name);
+/*
+ * False, after a diagnostic, for a readonly variable. Setting such a one fails and
+ * unsetting does nothing, both without a word.
+ */
+bool sh_var_writable(const struct sh_state *state, const char *name);
+/* The line of the current command, for LINENO. */
+size_t sh_line_number(const struct sh_state *state);
 /* Copy the strings, which can be some of the current ones, or drop all but them. */
 bool sh_params_set(struct sh_params *params, char *const items[]);
 void sh_params_free(struct sh_params *params);
@@ -132,6 +144,11 @@ int sh_execute(struct sh_state *state, const struct sh_node *node);
 
 bool sh_eval_stream(struct sh_state *state, FILE *input);
 bool sh_eval_text(struct sh_state *state, const char *text);
+/*
+ * Run commands in the middle of another one, such as eval. The status is that of
+ * the last one, or 0 if there is none. False after a syntax error.
+ */
+bool sh_eval_source(struct sh_state *state, const char *text, size_t first_line);
 const char *sh_substitution_end(const char *source);
 const char *sh_procsub_end(const char *source);
 char *sh_capture_expansion(const struct sh_state *state, const char **raw, int *status);

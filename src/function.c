@@ -63,7 +63,8 @@ bool sh_function_unset(const char *name)
     return true;
 }
 
-bool sh_function_define(const char *name, struct sh_node *body, const char *source)
+bool sh_function_define(const char *name, struct sh_node *body, const char *source,
+    size_t line)
 {
     struct sh_function *function = calloc(1, sizeof *function);
     struct sh_function **link;
@@ -82,6 +83,7 @@ bool sh_function_define(const char *name, struct sh_node *body, const char *sour
     }
     body->references++;
     function->body = body;
+    function->line = line;
     function->uses = 1;
     sh_function_unset(name);
     link = find_link(name);
