@@ -70,6 +70,7 @@ test-pty: $(NAME)
 	python3 tests/editor_pty.py ./$(NAME)
 	python3 tests/jobs_pty.py ./$(NAME)
 	python3 tests/idle_jobs_pty.py ./$(NAME)
+	python3 tests/wait_pty.py ./$(NAME)
 	python3 tests/heredoc_pty.py ./$(NAME)
 
 sanitize:

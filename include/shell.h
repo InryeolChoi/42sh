@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <sys/types.h>
 
 enum sh_token_kind {
     SH_WORD, SH_NEWLINE, SH_SEMI, SH_AMP, SH_AND, SH_OR, SH_PIPE,
@@ -41,6 +42,8 @@ struct sh_node {
     enum sh_node_kind kind;
     struct sh_node *left;
     struct sh_node *right;
+    size_t begin;
+    size_t end;
     char **words;
     size_t word_count;
     struct sh_redir *redirs;
@@ -60,10 +63,14 @@ struct sh_state {
     struct sh_var *vars;
     struct sh_jobs *jobs;
     const char *command_line;
+    size_t command_begin;
+    size_t command_end;
+    bool exit_warning;
     bool exec_in_place;
     int last_status;
     bool interactive;
     bool exit_requested;
+    pid_t last_pid;
 };
 
 enum sh_parse_result sh_lex(const char *source, struct sh_tokens *out, size_t *error);
@@ -82,6 +89,7 @@ char **sh_env_build(const struct sh_state *state);
 void sh_env_free(char **envp);
 
 char *sh_expand_word(const struct sh_state *state, const char *raw);
+char *sh_command_text(const struct sh_state *state);
 int sh_execute(struct sh_state *state, const struct sh_node *node);
 
 bool sh_eval_stream(struct sh_state *state, FILE *input);

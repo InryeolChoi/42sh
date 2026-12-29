@@ -18,6 +18,9 @@ static const int job_signals[SH_JOBS_SIGNALS] = {
 /* Attempts to be moved to the foreground; an orphaned group never stops. */
 #define FOREGROUND_TRIES 16
 
+/* The signal that told a waiting shell to stop, or zero. */
+static volatile sig_atomic_t wait_signal;
+
 static void set_signal(int signal, void (*handler)(int))
 {
     struct sigaction action = {.sa_handler = handler};
@@ -126,6 +129,12 @@ static void free_job(struct sh_job *job)
 
 void sh_jobs_destroy(struct sh_jobs *jobs)
 {
+    while (jobs->completed) {
+        struct sh_completed *next = jobs->completed->next;
+
+        free(jobs->completed);
+        jobs->completed = next;
+    }
     while (jobs->first) {
         struct sh_job *next = jobs->first->next;
 
@@ -188,6 +197,11 @@ bool sh_job_add(struct sh_job *job, pid_t pid)
         setpgid(pid, job->pgid);
     job->processes[job->count++].pid = pid;
     return true;
+}
+
+void sh_job_remember_status(struct sh_job *job)
+{
+    job->remember_status = true;
 }
 
 void sh_jobs_child(struct sh_jobs *jobs, const struct sh_job *job,
@@ -278,6 +292,30 @@ static void set_state(struct sh_jobs *jobs, struct sh_job *job,
         job->recency = ++jobs->recency;
 }
 
+#define COMPLETED_LIMIT 1024
+
+static void remember_completed(struct sh_jobs *jobs, pid_t pid, int status)
+{
+    struct sh_completed *completed = malloc(sizeof *completed);
+    struct sh_completed **tail;
+
+    if (!completed)
+        return;
+    completed->next = jobs->completed;
+    completed->pid = pid;
+    completed->status = status;
+    jobs->completed = completed;
+    jobs->completed_count++;
+    if (jobs->completed_count <= COMPLETED_LIMIT)
+        return;
+    tail = &jobs->completed;
+    while ((*tail)->next)
+        tail = &(*tail)->next;
+    free(*tail);
+    *tail = NULL;
+    jobs->completed_count--;
+}
+
 static void record(struct sh_jobs *jobs, struct sh_job *job,
     struct sh_process *process, int status)
 {
@@ -286,8 +324,12 @@ static void record(struct sh_jobs *jobs, struct sh_job *job,
         set_state(jobs, job, process, SH_JOB_RUNNING, 0);
     else if (WIFSTOPPED(status))
         set_state(jobs, job, process, SH_JOB_STOPPED, status);
-    else
+    else {
         set_state(jobs, job, process, SH_JOB_DONE, status);
+        if (job->remember_status && job->count
+            && &job->processes[job->count - 1] == process)
+            remember_completed(jobs, process->pid, status);
+    }
 }
 
 bool sh_jobs_record(struct sh_jobs *jobs, pid_t pid, int status)
@@ -304,6 +346,36 @@ bool sh_jobs_record(struct sh_jobs *jobs, pid_t pid, int status)
         }
     }
     return false;
+}
+
+bool sh_jobs_take_completed(struct sh_jobs *jobs, pid_t pid, int *status)
+{
+    struct sh_completed **link = &jobs->completed;
+
+    while (*link) {
+        struct sh_completed *completed = *link;
+
+        if (completed->pid == pid) {
+            *status = completed->status;
+            return true;
+        }
+        link = &completed->next;
+    }
+    return false;
+}
+
+static struct sh_process *find_process(struct sh_jobs *jobs, pid_t pid,
+    struct sh_job **owner)
+{
+    for (struct sh_job *job = jobs->first; job; job = job->next) {
+        for (size_t i = 0; i < job->count; i++) {
+            if (job->processes[i].pid == pid) {
+                *owner = job;
+                return &job->processes[i];
+            }
+        }
+    }
+    return NULL;
 }
 
 /* Wait for one change of one process. False if there was none to collect. */
@@ -343,6 +415,151 @@ void sh_jobs_reap(struct sh_jobs *jobs)
         return;
     for (struct sh_job *job = jobs->first; job; job = job->next)
         reap_job(jobs, job);
+}
+
+bool sh_jobs_have_stopped(const struct sh_jobs *jobs)
+{
+    for (const struct sh_job *job = jobs->first; job; job = job->next) {
+        if (sh_job_state(job) == SH_JOB_STOPPED)
+            return true;
+    }
+    return false;
+}
+
+bool sh_jobs_have_running(const struct sh_jobs *jobs)
+{
+    for (const struct sh_job *job = jobs->first; job; job = job->next) {
+        if (sh_job_state(job) == SH_JOB_RUNNING)
+            return true;
+    }
+    return false;
+}
+
+static int wait_status(int status)
+{
+    if (WIFSIGNALED(status))
+        return 128 + WTERMSIG(status);
+    return WEXITSTATUS(status);
+}
+
+static void note_signal(int signal)
+{
+    if (signal != SIGCHLD)
+        wait_signal = signal;
+}
+
+void sh_jobs_watch_begin(const struct sh_jobs *jobs, struct sh_jobs_watch *watch)
+{
+    sigset_t held;
+
+    sigaction(SIGINT, NULL, &watch->interrupt);
+    sigaction(SIGTSTP, NULL, &watch->suspend);
+    sigemptyset(&held);
+    sigaddset(&held, SIGCHLD);
+    /* A shell without a handler is meant to end by SIGINT, or to ignore it. */
+    if (watch->interrupt.sa_handler != SIG_DFL
+        && watch->interrupt.sa_handler != SIG_IGN)
+        sigaddset(&held, SIGINT);
+    if (jobs->control)
+        sigaddset(&held, SIGTSTP);
+    sigprocmask(SIG_BLOCK, &held, &watch->mask);
+    wait_signal = 0;
+    sigaction(SIGCHLD, NULL, &watch->child);
+    set_signal(SIGCHLD, note_signal);
+    if (sigismember(&held, SIGINT))
+        set_signal(SIGINT, note_signal);
+    if (sigismember(&held, SIGTSTP))
+        set_signal(SIGTSTP, note_signal);
+}
+
+void sh_jobs_watch_end(const struct sh_jobs_watch *watch)
+{
+    /* Before the mask, so that a late signal meets the shell's own action. */
+    sigaction(SIGCHLD, &watch->child, NULL);
+    sigaction(SIGINT, &watch->interrupt, NULL);
+    sigaction(SIGTSTP, &watch->suspend, NULL);
+    sigprocmask(SIG_SETMASK, &watch->mask, NULL);
+}
+
+/*
+ * Sleep until the process ends or stops, which is then recorded, and return
+ * zero, or until a signal tells the shell to stop waiting, and return that.
+ */
+static int await_process(struct sh_jobs *jobs, struct sh_job *job,
+    struct sh_process *process, const struct sh_jobs_watch *watch)
+{
+    int options = WNOHANG | (jobs->control ? WUNTRACED : 0);
+    sigset_t wake_mask = watch->mask;
+
+    /* Even an inherited SIGCHLD block must allow child events during wait. */
+    sigdelset(&wake_mask, SIGCHLD);
+    while (!wait_process(jobs, job, process, options)) {
+        if (wait_signal)
+            return wait_signal;
+        sigsuspend(&wake_mask);
+    }
+    return 0;
+}
+
+int sh_jobs_wait_pid(struct sh_jobs *jobs, pid_t pid,
+    const struct sh_jobs_watch *watch, int *status)
+{
+    struct sh_job *owner = NULL;
+    struct sh_process *process = find_process(jobs, pid, &owner);
+    int raw;
+
+    if (!process) {
+        if (sh_jobs_take_completed(jobs, pid, &raw)) {
+            *status = wait_status(raw);
+        } else {
+            *status = 127;
+            errno = ECHILD;
+        }
+        return 0;
+    }
+    if (process->state == SH_JOB_RUNNING) {
+        int signal = await_process(jobs, owner, process, watch);
+
+        if (signal)
+            return signal;
+    }
+    if (process->lost)
+        *status = 127;
+    else if (process->state == SH_JOB_STOPPED)
+        *status = 128 + WSTOPSIG(process->status);
+    else
+        *status = wait_status(process->status);
+    return 0;
+}
+
+int sh_jobs_wait_job(struct sh_jobs *jobs, struct sh_job *job,
+    const struct sh_jobs_watch *watch, int *status)
+{
+    for (size_t i = 0; i < job->count; i++) {
+        if (job->processes[i].state == SH_JOB_RUNNING) {
+            int signal = await_process(jobs, job, &job->processes[i], watch);
+
+            if (signal)
+                return signal;
+        }
+    }
+    *status = sh_job_status(job);
+    return 0;
+}
+
+int sh_jobs_wait_all(struct sh_jobs *jobs, const struct sh_jobs_watch *watch)
+{
+    for (struct sh_job *job = jobs->first; job; job = job->next) {
+        int status;
+        int signal;
+
+        if (sh_job_state(job) == SH_JOB_STOPPED)
+            continue;
+        signal = sh_jobs_wait_job(jobs, job, watch, &status);
+        if (signal)
+            return signal;
+    }
+    return 0;
 }
 
 int sh_job_signal(const struct sh_job *job, int signal)

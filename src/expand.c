@@ -185,7 +185,7 @@ static size_t parameter_length(const char *text)
 {
     size_t length = 0;
 
-    if (*text == '?')
+    if (*text == '?' || *text == '!')
         return 1;
     if (*text >= '0' && *text <= '9') {
         while (text[length] >= '0' && text[length] <= '9')
@@ -214,6 +214,14 @@ static bool read_parameter(struct expansion *ex, struct parameter *parameter)
         snprintf(parameter->status, sizeof parameter->status, "%d",
             ex->state->last_status);
         parameter->value = parameter->status;
+        return true;
+    }
+    if (strcmp(parameter->name, "!") == 0) {
+        if (ex->state->last_pid > 0) {
+            snprintf(parameter->status, sizeof parameter->status, "%ld",
+                (long)ex->state->last_pid);
+            parameter->value = parameter->status;
+        }
         return true;
     }
     var = sh_var_find(ex->state, parameter->name);
@@ -672,7 +680,7 @@ static bool scan_dollar(struct expansion *ex, enum quoting quoting,
         return expand_braced(ex, quoting);
     }
     /* Positional parameters do not exist yet. */
-    if (*ex->input != '?' && !name_char(*ex->input, true))
+    if (*ex->input != '?' && *ex->input != '!' && !name_char(*ex->input, true))
         return append(ex, "$", 1, origin);
     if (!read_parameter(ex, &parameter))
         return false;
