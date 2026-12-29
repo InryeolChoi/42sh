@@ -8,7 +8,6 @@
 #include <string.h>
 #include <unistd.h>
 
-/* In the order of the names. The editing modes are kept by the editor. */
 #define EMACS (-1)
 #define VI (-2)
 
@@ -47,7 +46,7 @@ void sh_option_letters(const struct sh_state *state, char letters[SH_OPTION_LETT
     letters[length] = '\0';
 }
 
-static bool is_on(const struct sh_state *state, size_t index)
+static bool is_option_on(const struct sh_state *state, size_t index)
 {
     if (options[index].option < 0)
         return sh_editor_is_vi() == (options[index].option == VI);
@@ -76,11 +75,15 @@ static bool switch_option(struct sh_state *state, int option, bool on)
 static int list_options(const struct sh_state *state, bool as_input)
 {
     for (size_t i = 0; i < COUNT; i++) {
-        bool on = is_on(state, i);
-        int written = as_input
-            ? dprintf(STDOUT_FILENO, "set %co %s\n", on ? '-' : '+', options[i].name)
-            : dprintf(STDOUT_FILENO, "%-15s\t%s\n", options[i].name, on ? "on" : "off");
+        bool on = is_option_on(state, i);
+        int written;
 
+        if (as_input && on)
+            written = dprintf(STDOUT_FILENO, "set -o %s\n", options[i].name);
+        else if (as_input)
+            written = dprintf(STDOUT_FILENO, "set +o %s\n", options[i].name);
+        else
+            written = dprintf(STDOUT_FILENO, "%-15s\t%s\n", options[i].name, on ? "on" : "off");
         if (written < 0) {
             fprintf(stderr, "42sh: set: %s\n", strerror(errno));
             return 1;
@@ -89,21 +92,20 @@ static int list_options(const struct sh_state *state, bool as_input)
     return 0;
 }
 
-static int switch_name(struct sh_state *state, const char *name, bool on)
+static int switch_option_by_name(struct sh_state *state, const char *name, bool on)
 {
-    /* Another name for the same. */
     if (strcmp(name, "readline") == 0)
         name = "emacs";
     for (size_t i = 0; i < COUNT; i++) {
         if (strcmp(options[i].name, name) == 0)
-            return switch_option(state, options[i].option, on) ? 0 : 1;
+            return !switch_option(state, options[i].option, on);
     }
     fprintf(stderr, "42sh: %s: unknown option\n", name);
     return 2;
 }
 
-/* start is null for set, which cannot change how the shell reads commands. */
-static int switch_letter(struct sh_state *state, char letter, bool on, struct sh_start *start)
+static int switch_option_by_letter(struct sh_state *state, char letter, bool on,
+    struct sh_start *start)
 {
     if (start && letter && strchr("cis", letter)) {
         if (letter == 'c')
@@ -116,14 +118,14 @@ static int switch_letter(struct sh_state *state, char letter, bool on, struct sh
     }
     for (size_t i = 0; i < COUNT; i++) {
         if (options[i].letter == letter)
-            return switch_option(state, options[i].option, on) ? 0 : 1;
+            return !switch_option(state, options[i].option, on);
     }
     fprintf(stderr, "42sh: %c%c: unknown option\n", on ? '-' : '+', letter);
     return 2;
 }
 
-int sh_options_take(struct sh_state *state, char *const argv[], size_t *used, bool *operands,
-                    struct sh_start *start)
+int sh_options_parse(struct sh_state *state, char *const argv[], size_t *used, bool *operands,
+                     struct sh_start *start)
 {
     int status = 0;
 
@@ -140,7 +142,6 @@ int sh_options_take(struct sh_state *state, char *const argv[], size_t *used, bo
             *operands = true;
             return 0;
         }
-        /* An old way to leave the two that print. */
         if (strcmp(word, "-") == 0) {
             ++*used;
             state->options &= ~(unsigned)(SH_VERBOSE | SH_XTRACE);
@@ -148,9 +149,9 @@ int sh_options_take(struct sh_state *state, char *const argv[], size_t *used, bo
         }
         for (const char *letter = word + 1; status == 0 && *letter; letter++) {
             if (*letter != 'o')
-                status = switch_letter(state, *letter, on, start);
+                status = switch_option_by_letter(state, *letter, on, start);
             else if (argv[*used + 1])
-                status = switch_name(state, argv[++*used], on);
+                status = switch_option_by_name(state, argv[++*used], on);
             else
                 status = list_options(state, !on);
         }
@@ -158,9 +159,7 @@ int sh_options_take(struct sh_state *state, char *const argv[], size_t *used, bo
     return status;
 }
 
-/* Tracing */
-
-static void print_word(FILE *output, const char *word)
+static void print_trace_word(FILE *output, const char *word)
 {
     static const char plain[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
                                 "0123456789_-+=./,:@%^";
@@ -179,8 +178,7 @@ static void print_word(FILE *output, const char *word)
     fputc('\'', output);
 }
 
-/* In one piece, since other processes can write to the same place. */
-static void trace(struct sh_state *state, const char *name, char *const words[])
+static void print_trace(struct sh_state *state, const char *name, char *const words[])
 {
     char *text = NULL;
     size_t length = 0;
@@ -201,7 +199,7 @@ static void trace(struct sh_state *state, const char *name, char *const words[])
         if (i > 0)
             fputc(' ', output);
         if (!name || *words[i])
-            print_word(output, words[i]);
+            print_trace_word(output, words[i]);
     }
     fputc('\n', output);
     if (fclose(output) == 0)
@@ -211,12 +209,12 @@ static void trace(struct sh_state *state, const char *name, char *const words[])
 
 void sh_trace(struct sh_state *state, char *const words[])
 {
-    trace(state, NULL, words);
+    print_trace(state, NULL, words);
 }
 
 void sh_trace_assignment(struct sh_state *state, const char *name, const char *value)
 {
     char *words[] = {(char *)value, NULL};
 
-    trace(state, name, words);
+    print_trace(state, name, words);
 }

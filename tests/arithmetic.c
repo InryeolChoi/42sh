@@ -16,7 +16,7 @@ static intmax_t eval(const char *source)
     intmax_t result = 0;
     const char *error = NULL;
 
-    assert(sh_arithmetic(&state, &state, source, &result, &error));
+    assert(sh_evaluate_arithmetic(&state, &state, source, &result, &error));
     return result;
 }
 
@@ -25,7 +25,7 @@ static bool fails(const char *source)
     intmax_t result = 0;
     const char *error = NULL;
 
-    return !sh_arithmetic(&state, &state, source, &result, &error);
+    return !sh_evaluate_arithmetic(&state, &state, source, &result, &error);
 }
 
 static void test_values(void)
@@ -148,7 +148,7 @@ static void test_assignment(void)
     /* A division by zero is an error, also in an assignment. */
     assert(fails("a /= 0"));
     /* A read-only state cannot change a variable. */
-    assert(!sh_arithmetic(&state, NULL, "a = 1", &result, &error));
+    assert(!sh_evaluate_arithmetic(&state, NULL, "a = 1", &result, &error));
     assert(error != NULL);
     assert(strcmp(sh_var_find(&state, "a")->value, "3") == 0);
     /* A short circuit keeps the assignment from happening. */
@@ -183,7 +183,7 @@ static void test_depth(void)
         signs[2 * i + 1] = ' ';
     }
     strcpy(signs + count * 2, "1");
-    assert(!sh_arithmetic(&state, &state, signs, &result, &error));
+    assert(!sh_evaluate_arithmetic(&state, &state, signs, &result, &error));
     assert(error != NULL);
 
     nested[used++] = '1';
@@ -192,7 +192,7 @@ static void test_depth(void)
         used += 4;
     }
     strcpy(nested + used, "?2:3");
-    assert(!sh_arithmetic(&state, &state, nested, &result, &error));
+    assert(!sh_evaluate_arithmetic(&state, &state, nested, &result, &error));
     assert(error != NULL);
 
     /* A long chain of assignments must fail in the same way. */
@@ -201,7 +201,7 @@ static void test_depth(void)
         chain[2 * i + 1] = '=';
     }
     strcpy(chain + count * 2, "1");
-    assert(!sh_arithmetic(&state, &state, chain, &result, &error));
+    assert(!sh_evaluate_arithmetic(&state, &state, chain, &result, &error));
     assert(error != NULL);
 
     free(signs);
@@ -249,10 +249,10 @@ static void test_side_effects(void)
     assert(strcmp(sh_var_find(&state, "fresh")->value, "1") == 0);
     /* A read-only state cannot change a variable. */
     set("ro", "1");
-    assert(!sh_arithmetic(&state, NULL, "ro++", &result, &error));
+    assert(!sh_evaluate_arithmetic(&state, NULL, "ro++", &result, &error));
     assert(error != NULL);
     assert(strcmp(sh_var_find(&state, "ro")->value, "1") == 0);
-    assert(sh_arithmetic(&state, NULL, "ro + 1", &result, &error));
+    assert(sh_evaluate_arithmetic(&state, NULL, "ro + 1", &result, &error));
     assert(result == 2);
 }
 

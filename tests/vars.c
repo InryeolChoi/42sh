@@ -11,8 +11,8 @@ int main(void)
 
     assert(sh_state_init(&state, initial));
     assert(!sh_var_find(&state, "bad-name"));
-    assert(!sh_name_valid("1X"));
-    assert(sh_name_valid("_x2"));
+    assert(!sh_is_valid_name("1X"));
+    assert(sh_is_valid_name("_x2"));
     assert(strcmp(sh_var_find(&state, "EQUALS")->value, "a=b") == 0);
     assert(sh_var_set(&state, "PATH", "/usr/bin", false));
     assert(sh_var_find(&state, "PATH")->exported);

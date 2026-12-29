@@ -5,21 +5,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/*
- *   program  : NEWLINE* [and_or (separator and_or)* [separator]] END
- *   separator: (';' | '&' | NEWLINE) NEWLINE*
- *   and_or   : pipeline (('&&' | '||') NEWLINE* pipeline)*
- *   pipeline : ['!'] command ('|' NEWLINE* command)*
- *   command  : (WORD | [fd] redirection WORD)+ | NAME '(' ')' NEWLINE* compound
- *            | compound
- *   compound : (group | if | while | until | for | case) ([fd] redirection WORD)*
- *
- * A program inside a compound must not be empty and ends at the word or operator
- * that closes it.
- *
- * All binary nodes associate to the left. SH_ASYNC holds the whole and_or it
- * puts in the background as left; its right is always null.
- */
 struct parser {
     const struct sh_token *items;
     size_t count;
@@ -28,28 +13,28 @@ struct parser {
     unsigned nesting;
 };
 
-static enum sh_token_kind parse_kind(const struct parser *ps, size_t index)
+static enum sh_token_kind token_kind_at(const struct parser *parser, size_t index)
 {
-    return index < ps->count ? ps->items[index].kind : SH_END;
+    return index < parser->count ? parser->items[index].kind : SH_END;
 }
 
-static enum sh_parse_result parse_fail(struct parser *ps,
+static enum sh_parse_result stop_parsing(struct parser *parser,
     enum sh_parse_result result)
 {
-    if (ps->pos < ps->count)
-        ps->error = ps->items[ps->pos].begin;
+    if (parser->pos < parser->count)
+        parser->error = parser->items[parser->pos].begin;
     else
-        ps->error = ps->count ? ps->items[ps->count - 1].end : 0;
+        parser->error = parser->count ? parser->items[parser->count - 1].end : 0;
     return result;
 }
 
-static void parse_skip_newlines(struct parser *ps)
+static void skip_newlines(struct parser *parser)
 {
-    while (parse_kind(ps, ps->pos) == SH_NEWLINE)
-        ps->pos++;
+    while (token_kind_at(parser, parser->pos) == SH_NEWLINE)
+        parser->pos++;
 }
 
-static bool parse_is_redir(enum sh_token_kind kind)
+static bool is_redirection_operator(enum sh_token_kind kind)
 {
     return kind == SH_IN || kind == SH_OUT || kind == SH_APPEND
         || kind == SH_HEREDOC || kind == SH_HEREDOC_STRIP
@@ -57,19 +42,15 @@ static bool parse_is_redir(enum sh_token_kind kind)
         || kind == SH_CLOBBER || kind == SH_READ_WRITE;
 }
 
-/*
- * Is the token at index a descriptor number for the operator touching it?
- * Digits too large for an int are left as an ordinary word.
- */
-static bool parse_io_number(const struct parser *ps, size_t index, int *fd)
+static bool is_descriptor_number(const struct parser *parser, size_t index, int *fd)
 {
     const struct sh_token *token;
     int value = 0;
 
-    if (parse_kind(ps, index) != SH_WORD
-        || !parse_is_redir(parse_kind(ps, index + 1)))
+    if (token_kind_at(parser, index) != SH_WORD
+        || !is_redirection_operator(token_kind_at(parser, index + 1)))
         return false;
-    token = &ps->items[index];
+    token = &parser->items[index];
     if (token->end != token[1].begin || token->text[0] == '\0')
         return false;
     for (const char *p = token->text; *p; p++) {
@@ -81,7 +62,7 @@ static bool parse_io_number(const struct parser *ps, size_t index, int *fd)
     return true;
 }
 
-static char *parse_copy(const char *text)
+static char *copy_text(const char *text)
 {
     size_t size = strlen(text) + 1;
     char *copy = malloc(size);
@@ -89,8 +70,7 @@ static char *parse_copy(const char *text)
     return copy ? memcpy(copy, text, size) : NULL;
 }
 
-/* Take ownership of both children, releasing them when allocation fails. */
-static struct sh_node *parse_join(enum sh_node_kind kind, struct sh_node *left,
+static struct sh_node *join_nodes(enum sh_node_kind kind, struct sh_node *left,
     struct sh_node *right)
 {
     struct sh_node *node = calloc(1, sizeof *node);
@@ -114,7 +94,7 @@ static struct sh_node *parse_join(enum sh_node_kind kind, struct sh_node *left,
     return node;
 }
 
-static enum sh_parse_result parse_redir(struct parser *ps,
+static enum sh_parse_result parse_redir(struct parser *parser,
     struct sh_redir ***tail)
 {
     struct sh_redir *redir;
@@ -122,87 +102,82 @@ static enum sh_parse_result parse_redir(struct parser *ps,
     int fd = -1;
     int unused;
 
-    if (parse_io_number(ps, ps->pos, &fd))
-        ps->pos++;
-    kind = parse_kind(ps, ps->pos++);
+    if (is_descriptor_number(parser, parser->pos, &fd))
+        parser->pos++;
+    kind = token_kind_at(parser, parser->pos++);
     if (fd < 0)
         fd = kind == SH_OUT || kind == SH_APPEND || kind == SH_DUP_OUT
             || kind == SH_CLOBBER;
-    /*
-     * A newline cannot supply the operand, so end of input is an error too.
-     * In "2>&1>f" the 1 is the operand, but in "2>3>f" the 3 is a descriptor.
-     */
-    if (parse_kind(ps, ps->pos) != SH_WORD
+    if (token_kind_at(parser, parser->pos) != SH_WORD
         || (kind != SH_DUP_IN && kind != SH_DUP_OUT
-            && parse_io_number(ps, ps->pos, &unused)))
-        return parse_fail(ps, SH_PARSE_SYNTAX);
+            && is_descriptor_number(parser, parser->pos, &unused)))
+        return stop_parsing(parser, SH_PARSE_SYNTAX);
     redir = calloc(1, sizeof *redir);
     if (!redir)
-        return parse_fail(ps, SH_PARSE_NOMEM);
+        return stop_parsing(parser, SH_PARSE_NOMEM);
     **tail = redir;
     *tail = &redir->next;
-    redir->kind = kind == SH_HEREDOC_STRIP ? SH_HEREDOC : kind;
+    redir->kind = kind;
     redir->fd = fd;
-    redir->heredoc_strip = kind == SH_HEREDOC_STRIP;
-    redir->word = parse_copy(ps->items[ps->pos].text);
+    if (kind == SH_HEREDOC_STRIP) {
+        redir->kind = SH_HEREDOC;
+        redir->heredoc_strip = true;
+    }
+    redir->word = copy_text(parser->items[parser->pos].text);
     if (!redir->word)
-        return parse_fail(ps, SH_PARSE_NOMEM);
-    ps->pos++;
+        return stop_parsing(parser, SH_PARSE_NOMEM);
+    parser->pos++;
     return SH_PARSE_OK;
 }
 
-/* Fill node, which stays valid to free after any failure. */
-static enum sh_parse_result parse_command_into(struct parser *ps,
+static enum sh_parse_result parse_command_into(struct parser *parser,
     struct sh_node *node)
 {
     struct sh_redir **tail = &node->redirs;
-    size_t end = ps->pos;
+    size_t end = parser->pos;
     int unused;
 
-    node->begin = ps->items[ps->pos].begin;
-    while (parse_kind(ps, end) == SH_WORD || parse_is_redir(parse_kind(ps, end)))
+    node->begin = parser->items[parser->pos].begin;
+    while (token_kind_at(parser, end) == SH_WORD
+        || is_redirection_operator(token_kind_at(parser, end)))
         end++;
-    /* Upper bound on the words, plus a null terminator. */
-    node->words = calloc(end - ps->pos + 1, sizeof *node->words);
+    node->words = calloc(end - parser->pos + 1, sizeof *node->words);
     if (!node->words)
-        return parse_fail(ps, SH_PARSE_NOMEM);
-    while (ps->pos < end) {
-        if (parse_is_redir(parse_kind(ps, ps->pos))
-            || parse_io_number(ps, ps->pos, &unused)) {
-            enum sh_parse_result result = parse_redir(ps, &tail);
+        return stop_parsing(parser, SH_PARSE_NOMEM);
+    while (parser->pos < end) {
+        if (is_redirection_operator(token_kind_at(parser, parser->pos))
+            || is_descriptor_number(parser, parser->pos, &unused)) {
+            enum sh_parse_result result = parse_redir(parser, &tail);
 
             if (result != SH_PARSE_OK)
                 return result;
             continue;
         }
-        node->words[node->word_count] = parse_copy(ps->items[ps->pos].text);
+        node->words[node->word_count] = copy_text(parser->items[parser->pos].text);
         if (!node->words[node->word_count])
-            return parse_fail(ps, SH_PARSE_NOMEM);
+            return stop_parsing(parser, SH_PARSE_NOMEM);
         node->word_count++;
-        ps->pos++;
+        parser->pos++;
     }
-    node->end = ps->items[ps->pos - 1].end;
+    node->end = parser->items[parser->pos - 1].end;
     return SH_PARSE_OK;
 }
 
-/* What may end a list, to be combined. */
 enum closer {
     CLOSE_PAREN = 1, CLOSE_BRACE = 2, CLOSE_THEN = 4, CLOSE_ELSE = 8,
     CLOSE_FI = 16, CLOSE_DO = 32, CLOSE_DONE = 64, CLOSE_ITEM = 128, CLOSE_ESAC = 256
 };
 
-static enum sh_parse_result parse_program(struct parser *ps, struct sh_node **root,
+static enum sh_parse_result parse_program(struct parser *parser, struct sh_node **root,
                                           unsigned closers);
 
-/* Quotes are still in the text, so a quoted word is never a reserved one. */
-static bool word_at(const struct parser *ps, const char *text)
+static bool is_at_word(const struct parser *parser, const char *text)
 {
-    return parse_kind(ps, ps->pos) == SH_WORD
-        && strcmp(ps->items[ps->pos].text, text) == 0;
+    return token_kind_at(parser, parser->pos) == SH_WORD
+        && strcmp(parser->items[parser->pos].text, text) == 0;
 }
 
-/* The closer at the current place, or 0. */
-static unsigned closer_at(const struct parser *ps)
+static unsigned find_closer(const struct parser *parser)
 {
     static const struct {
         const char *text;
@@ -213,24 +188,24 @@ static unsigned closer_at(const struct parser *ps)
         {"done", CLOSE_DONE}, {"esac", CLOSE_ESAC},
     };
 
-    if (parse_kind(ps, ps->pos) == SH_CLOSE)
+    if (token_kind_at(parser, parser->pos) == SH_CLOSE)
         return CLOSE_PAREN;
-    if (parse_kind(ps, ps->pos) == SH_DSEMI || parse_kind(ps, ps->pos) == SH_FALL_THROUGH)
+    if (token_kind_at(parser, parser->pos) == SH_DSEMI
+        || token_kind_at(parser, parser->pos) == SH_FALL_THROUGH)
         return CLOSE_ITEM;
     for (size_t i = 0; i < sizeof words / sizeof *words; i++) {
-        if (word_at(ps, words[i].text))
+        if (is_at_word(parser, words[i].text))
             return words[i].closer;
     }
     return 0;
 }
 
-/* A closing word needs no separator before it only just after another one. */
-static bool closes_after_compound(const struct parser *ps, unsigned closers)
+static bool closes_after_compound(const struct parser *parser, unsigned closers)
 {
     static const char *const ends[] = {"}", "fi", "done", "esac"};
-    const struct sh_token *before = &ps->items[ps->pos - 1];
+    const struct sh_token *before = &parser->items[parser->pos - 1];
 
-    if (parse_kind(ps, ps->pos) != SH_WORD || !(closer_at(ps) & closers))
+    if (token_kind_at(parser, parser->pos) != SH_WORD || !(find_closer(parser) & closers))
         return false;
     if (before->kind == SH_CLOSE)
         return true;
@@ -241,127 +216,129 @@ static bool closes_after_compound(const struct parser *ps, unsigned closers)
     return false;
 }
 
-/* The input ends too early, or has something else than what must come here. */
-static enum sh_parse_result parse_unexpected(struct parser *ps)
+static enum sh_parse_result report_unexpected_token(struct parser *parser)
 {
-    return parse_fail(ps, parse_kind(ps, ps->pos) == SH_END ? SH_PARSE_INCOMPLETE
-                                                            : SH_PARSE_SYNTAX);
+    if (token_kind_at(parser, parser->pos) == SH_END)
+        return stop_parsing(parser, SH_PARSE_INCOMPLETE);
+    return stop_parsing(parser, SH_PARSE_SYNTAX);
 }
 
-static enum sh_parse_result parse_expect(struct parser *ps, const char *word)
+static enum sh_parse_result expect_word(struct parser *parser, const char *word)
 {
-    if (!word_at(ps, word))
-        return parse_unexpected(ps);
-    ps->pos++;
+    if (!is_at_word(parser, word))
+        return report_unexpected_token(parser);
+    parser->pos++;
     return SH_PARSE_OK;
 }
 
-/* Store an empty node where it belongs, so that it is freed with the rest. */
-static enum sh_parse_result parse_node(struct parser *ps, enum sh_node_kind kind,
+static enum sh_parse_result create_node(struct parser *parser, enum sh_node_kind kind,
     struct sh_node **out)
 {
-    *out = parse_join(kind, NULL, NULL);
-    return *out ? SH_PARSE_OK : parse_fail(ps, SH_PARSE_NOMEM);
+    *out = join_nodes(kind, NULL, NULL);
+    if (!*out)
+        return stop_parsing(parser, SH_PARSE_NOMEM);
+    return SH_PARSE_OK;
 }
 
-/* A list that must not be empty, up to one of the closers. */
-static enum sh_parse_result parse_list(struct parser *ps, unsigned closers,
+static enum sh_parse_result parse_list(struct parser *parser, unsigned closers,
     struct sh_node **out)
 {
-    enum sh_parse_result result = parse_program(ps, out, closers);
+    enum sh_parse_result result = parse_program(parser, out, closers);
 
-    if (result == SH_PARSE_OK && (!*out || !(closer_at(ps) & closers)))
-        result = parse_unexpected(ps);
+    if (result == SH_PARSE_OK && (!*out || !(find_closer(parser) & closers)))
+        result = report_unexpected_token(parser);
     return result;
 }
 
-/* Take the words from the current place on, after the first ones in node. */
-static enum sh_parse_result parse_words(struct parser *ps, struct sh_node *node,
+static enum sh_parse_result parse_words(struct parser *parser, struct sh_node *node,
     size_t count)
 {
     char **words = realloc(node->words, (node->word_count + count + 1) * sizeof *words);
 
     if (!words)
-        return parse_fail(ps, SH_PARSE_NOMEM);
+        return stop_parsing(parser, SH_PARSE_NOMEM);
     node->words = words;
     words[node->word_count] = NULL;
     while (count-- > 0) {
-        char *copy = parse_copy(ps->items[ps->pos].text);
+        char *copy = copy_text(parser->items[parser->pos].text);
 
         if (!copy)
-            return parse_fail(ps, SH_PARSE_NOMEM);
+            return stop_parsing(parser, SH_PARSE_NOMEM);
         words[node->word_count++] = copy;
         words[node->word_count] = NULL;
-        ps->pos++;
+        parser->pos++;
     }
     return SH_PARSE_OK;
 }
 
-/* A condition and the list it guards, after the word that begins them. */
-static enum sh_parse_result parse_guarded(struct parser *ps, const char *begin,
+static enum sh_parse_result parse_condition_and_list(struct parser *parser, const char *begin,
     unsigned before, unsigned after, struct sh_node **out)
 {
-    enum sh_parse_result result = parse_node(ps, SH_PARTS, out);
+    enum sh_parse_result result = create_node(parser, SH_PARTS, out);
 
     if (result == SH_PARSE_OK)
-        result = parse_list(ps, before, &(*out)->left);
+        result = parse_list(parser, before, &(*out)->left);
     if (result == SH_PARSE_OK)
-        result = parse_expect(ps, begin);
+        result = expect_word(parser, begin);
     if (result != SH_PARSE_OK)
         return result;
     out = &(*out)->right;
     if (after != CLOSE_DONE) {
-        /* That of an if has room for what comes otherwise. */
-        result = parse_node(ps, SH_PARTS, out);
+        result = create_node(parser, SH_PARTS, out);
         if (result != SH_PARSE_OK)
             return result;
         out = &(*out)->left;
     }
-    return parse_list(ps, after, out);
+    return parse_list(parser, after, out);
 }
 
-static enum sh_parse_result parse_if(struct parser *ps, struct sh_node *node)
+static enum sh_parse_result parse_if(struct parser *parser, struct sh_node *node)
 {
     for (;;) {
         enum sh_parse_result result;
         struct sh_node **otherwise;
 
-        ps->pos++;
-        result = parse_guarded(ps, "then", CLOSE_THEN, CLOSE_ELSE | CLOSE_FI, &node->left);
+        parser->pos++;
+        result = parse_condition_and_list(parser, "then", CLOSE_THEN, CLOSE_ELSE | CLOSE_FI,
+            &node->left);
         if (result != SH_PARSE_OK)
             return result;
         otherwise = &node->left->right->right;
-        if (word_at(ps, "elif")) {
-            result = parse_node(ps, SH_IF, otherwise);
+        if (is_at_word(parser, "elif")) {
+            result = create_node(parser, SH_IF, otherwise);
             if (result != SH_PARSE_OK)
                 return result;
             node = *otherwise;
             continue;
         }
-        if (word_at(ps, "else")) {
-            ps->pos++;
-            result = parse_list(ps, CLOSE_FI, otherwise);
+        if (is_at_word(parser, "else")) {
+            parser->pos++;
+            result = parse_list(parser, CLOSE_FI, otherwise);
         }
-        return result == SH_PARSE_OK ? parse_expect(ps, "fi") : result;
+        if (result != SH_PARSE_OK)
+        return result;
+    return expect_word(parser, "fi");
     }
 }
 
-static enum sh_parse_result parse_loop(struct parser *ps, struct sh_node *node)
+static enum sh_parse_result parse_loop(struct parser *parser, struct sh_node *node)
 {
     enum sh_parse_result result;
 
-    ps->pos++;
-    result = parse_guarded(ps, "do", CLOSE_DO, CLOSE_DONE, &node->left);
-    return result == SH_PARSE_OK ? parse_expect(ps, "done") : result;
+    parser->pos++;
+    result = parse_condition_and_list(parser, "do", CLOSE_DO, CLOSE_DONE, &node->left);
+    if (result != SH_PARSE_OK)
+        return result;
+    return expect_word(parser, "done");
 }
 
-static bool valid_name_at(const struct parser *ps)
+static bool is_at_valid_name(const struct parser *parser)
 {
     const char *text;
 
-    if (parse_kind(ps, ps->pos) != SH_WORD)
+    if (token_kind_at(parser, parser->pos) != SH_WORD)
         return false;
-    text = ps->items[ps->pos].text;
+    text = parser->items[parser->pos].text;
     if (*text >= '0' && *text <= '9')
         return false;
     for (; *text; text++) {
@@ -372,103 +349,106 @@ static bool valid_name_at(const struct parser *ps)
     return true;
 }
 
-static enum sh_parse_result parse_for(struct parser *ps, struct sh_node *node)
+static enum sh_parse_result parse_for(struct parser *parser, struct sh_node *node)
 {
     enum sh_parse_result result;
     size_t count = 0;
 
-    ps->pos++;
-    if (!valid_name_at(ps))
-        return parse_unexpected(ps);
-    result = parse_words(ps, node, 1);
+    parser->pos++;
+    if (!is_at_valid_name(parser))
+        return report_unexpected_token(parser);
+    result = parse_words(parser, node, 1);
     if (result != SH_PARSE_OK)
         return result;
-    if (parse_kind(ps, ps->pos) == SH_SEMI)
-        ps->pos++;
+    if (token_kind_at(parser, parser->pos) == SH_SEMI)
+        parser->pos++;
     else
-        parse_skip_newlines(ps);
-    if (word_at(ps, "in") && ps->items[ps->pos - 1].kind != SH_SEMI) {
-        ps->pos++;
-        while (parse_kind(ps, ps->pos + count) == SH_WORD)
+        skip_newlines(parser);
+    if (is_at_word(parser, "in") && parser->items[parser->pos - 1].kind != SH_SEMI) {
+        parser->pos++;
+        while (token_kind_at(parser, parser->pos + count) == SH_WORD)
             count++;
-        result = parse_words(ps, node, count);
+        result = parse_words(parser, node, count);
         if (result != SH_PARSE_OK)
             return result;
-        if (parse_kind(ps, ps->pos) != SH_SEMI && parse_kind(ps, ps->pos) != SH_NEWLINE)
-            return parse_unexpected(ps);
-        ps->pos++;
+        if (token_kind_at(parser, parser->pos) != SH_SEMI
+            && token_kind_at(parser, parser->pos) != SH_NEWLINE)
+            return report_unexpected_token(parser);
+        parser->pos++;
     } else {
         static struct sh_token every = {.kind = SH_WORD, .text = "\"$@\""};
         struct parser one = {.items = &every, .count = 1};
 
         result = parse_words(&one, node, 1);
         if (result != SH_PARSE_OK)
-            return parse_fail(ps, result);
+            return stop_parsing(parser, result);
     }
-    parse_skip_newlines(ps);
-    result = parse_expect(ps, "do");
+    skip_newlines(parser);
+    result = expect_word(parser, "do");
     if (result == SH_PARSE_OK)
-        result = parse_list(ps, CLOSE_DONE, &node->left);
-    return result == SH_PARSE_OK ? parse_expect(ps, "done") : result;
+        result = parse_list(parser, CLOSE_DONE, &node->left);
+    if (result != SH_PARSE_OK)
+        return result;
+    return expect_word(parser, "done");
 }
 
-/* The patterns of an item and its list, up to the ";;" or the end of the case. */
-static enum sh_parse_result parse_item(struct parser *ps, struct sh_node *item)
+static enum sh_parse_result parse_case_item(struct parser *parser, struct sh_node *item)
 {
     enum sh_parse_result result;
 
-    if (parse_kind(ps, ps->pos) == SH_OPEN)
-        ps->pos++;
+    if (token_kind_at(parser, parser->pos) == SH_OPEN)
+        parser->pos++;
     for (;;) {
-        if (parse_kind(ps, ps->pos) != SH_WORD)
-            return parse_unexpected(ps);
-        result = parse_words(ps, item, 1);
+        if (token_kind_at(parser, parser->pos) != SH_WORD)
+            return report_unexpected_token(parser);
+        result = parse_words(parser, item, 1);
         if (result != SH_PARSE_OK)
             return result;
-        if (parse_kind(ps, ps->pos) != SH_PIPE)
+        if (token_kind_at(parser, parser->pos) != SH_PIPE)
             break;
-        ps->pos++;
+        parser->pos++;
     }
-    if (parse_kind(ps, ps->pos) != SH_CLOSE)
-        return parse_unexpected(ps);
-    ps->pos++;
-    result = parse_program(ps, &item->left, CLOSE_ITEM | CLOSE_ESAC);
+    if (token_kind_at(parser, parser->pos) != SH_CLOSE)
+        return report_unexpected_token(parser);
+    parser->pos++;
+    result = parse_program(parser, &item->left, CLOSE_ITEM | CLOSE_ESAC);
     if (result != SH_PARSE_OK)
         return result;
-    if (!(closer_at(ps) & (CLOSE_ITEM | CLOSE_ESAC)))
-        return parse_unexpected(ps);
-    item->falls_through = parse_kind(ps, ps->pos) == SH_FALL_THROUGH;
-    if (item->falls_through || parse_kind(ps, ps->pos) == SH_DSEMI)
-        ps->pos++;
-    parse_skip_newlines(ps);
+    if (!(find_closer(parser) & (CLOSE_ITEM | CLOSE_ESAC)))
+        return report_unexpected_token(parser);
+    item->falls_through = token_kind_at(parser, parser->pos) == SH_FALL_THROUGH;
+    if (item->falls_through || token_kind_at(parser, parser->pos) == SH_DSEMI)
+        parser->pos++;
+    skip_newlines(parser);
     return SH_PARSE_OK;
 }
 
-static enum sh_parse_result parse_case(struct parser *ps, struct sh_node *node)
+static enum sh_parse_result parse_case(struct parser *parser, struct sh_node *node)
 {
     struct sh_node **item = &node->left;
     enum sh_parse_result result;
 
-    ps->pos++;
-    if (parse_kind(ps, ps->pos) != SH_WORD)
-        return parse_unexpected(ps);
-    result = parse_words(ps, node, 1);
-    parse_skip_newlines(ps);
+    parser->pos++;
+    if (token_kind_at(parser, parser->pos) != SH_WORD)
+        return report_unexpected_token(parser);
+    result = parse_words(parser, node, 1);
+    skip_newlines(parser);
     if (result == SH_PARSE_OK)
-        result = parse_expect(ps, "in");
-    parse_skip_newlines(ps);
-    while (result == SH_PARSE_OK && !word_at(ps, "esac")) {
-        result = parse_node(ps, SH_ITEM, item);
+        result = expect_word(parser, "in");
+    skip_newlines(parser);
+    while (result == SH_PARSE_OK && !is_at_word(parser, "esac")) {
+        result = create_node(parser, SH_ITEM, item);
         if (result == SH_PARSE_OK)
-            result = parse_item(ps, *item);
+            result = parse_case_item(parser, *item);
         if (result == SH_PARSE_OK)
             item = &(*item)->right;
     }
-    return result == SH_PARSE_OK ? parse_expect(ps, "esac") : result;
+    if (result != SH_PARSE_OK)
+        return result;
+    return expect_word(parser, "esac");
 }
 
-/* The kind of compound that begins here, or SH_COMMAND. */
-static enum sh_node_kind compound_at(const struct parser *ps)
+static enum sh_node_kind find_compound_kind(const struct parser *parser)
 {
     static const struct {
         const char *text;
@@ -478,100 +458,102 @@ static enum sh_node_kind compound_at(const struct parser *ps)
         {"for", SH_FOR}, {"case", SH_CASE},
     };
 
-    if (parse_kind(ps, ps->pos) == SH_OPEN)
+    if (token_kind_at(parser, parser->pos) == SH_OPEN)
         return SH_SUBSHELL;
     for (size_t i = 0; i < sizeof words / sizeof *words; i++) {
-        if (word_at(ps, words[i].text))
+        if (is_at_word(parser, words[i].text))
             return words[i].kind;
     }
     return SH_COMMAND;
 }
 
-/* Fill node, which stays valid to free after any failure. */
-static enum sh_parse_result parse_compound_into(struct parser *ps,
+static enum sh_parse_result parse_compound_into(struct parser *parser,
     struct sh_node *node)
 {
-    bool subshell = node->kind == SH_SUBSHELL;
+    unsigned closer = CLOSE_BRACE;
     enum sh_parse_result result;
 
     switch (node->kind) {
     case SH_IF:
-        return parse_if(ps, node);
+        return parse_if(parser, node);
     case SH_WHILE:
     case SH_UNTIL:
-        return parse_loop(ps, node);
+        return parse_loop(parser, node);
     case SH_FOR:
-        return parse_for(ps, node);
+        return parse_for(parser, node);
     case SH_CASE:
-        return parse_case(ps, node);
+        return parse_case(parser, node);
     default:
-        ps->pos++;
-        result = parse_list(ps, subshell ? CLOSE_PAREN : CLOSE_BRACE, &node->left);
-        ps->pos += result == SH_PARSE_OK;
+        if (node->kind == SH_SUBSHELL)
+            closer = CLOSE_PAREN;
+        parser->pos++;
+        result = parse_list(parser, closer, &node->left);
+        parser->pos += result == SH_PARSE_OK;
         return result;
     }
 }
 
-static enum sh_parse_result parse_compound(struct parser *ps, struct sh_node **out,
+static enum sh_parse_result parse_compound(struct parser *parser, struct sh_node **out,
     enum sh_node_kind kind)
 {
     struct sh_redir **tail;
     struct sh_node *node;
     enum sh_parse_result result;
-    size_t opening = ps->items[ps->pos].begin;
+    size_t opening = parser->items[parser->pos].begin;
     int unused;
 
-    if (ps->nesting >= 128)
-        return parse_fail(ps, SH_PARSE_SYNTAX);
-    result = parse_node(ps, kind, &node);
+    if (parser->nesting >= 128)
+        return stop_parsing(parser, SH_PARSE_SYNTAX);
+    result = create_node(parser, kind, &node);
     if (result != SH_PARSE_OK)
         return result;
-    ps->nesting++;
-    result = parse_compound_into(ps, node);
-    ps->nesting--;
+    parser->nesting++;
+    result = parse_compound_into(parser, node);
+    parser->nesting--;
     tail = &node->redirs;
-    while (result == SH_PARSE_OK && (parse_is_redir(parse_kind(ps, ps->pos))
-        || parse_io_number(ps, ps->pos, &unused)))
-        result = parse_redir(ps, &tail);
+    while (result == SH_PARSE_OK && (is_redirection_operator(token_kind_at(parser, parser->pos))
+        || is_descriptor_number(parser, parser->pos, &unused)))
+        result = parse_redir(parser, &tail);
     if (result != SH_PARSE_OK) {
         sh_node_free(node);
         return result;
     }
     node->begin = opening;
-    node->end = ps->items[ps->pos - 1].end;
+    node->end = parser->items[parser->pos - 1].end;
     *out = node;
     return SH_PARSE_OK;
 }
 
-/* name() compound, with the name and the "(" already seen. */
-static enum sh_parse_result parse_function(struct parser *ps, struct sh_node **out)
+static enum sh_parse_result parse_function(struct parser *parser, struct sh_node **out)
 {
     struct sh_node *node;
     enum sh_parse_result result;
-    size_t opening = ps->items[ps->pos].begin;
+    size_t opening = parser->items[parser->pos].begin;
 
-    if (!valid_name_at(ps)) {
-        ps->pos++;
-        return parse_fail(ps, SH_PARSE_SYNTAX);
+    if (!is_at_valid_name(parser)) {
+        parser->pos++;
+        return stop_parsing(parser, SH_PARSE_SYNTAX);
     }
-    result = parse_node(ps, SH_FUNCTION, &node);
+    result = create_node(parser, SH_FUNCTION, &node);
     if (result != SH_PARSE_OK)
         return result;
-    result = parse_words(ps, node, 1);
+    result = parse_words(parser, node, 1);
     if (result == SH_PARSE_OK) {
-        ps->pos++;
-        if (parse_kind(ps, ps->pos) != SH_CLOSE)
-            result = parse_unexpected(ps);
+        parser->pos++;
+        if (token_kind_at(parser, parser->pos) != SH_CLOSE)
+            result = report_unexpected_token(parser);
         else
-            ps->pos++;
+            parser->pos++;
     }
     if (result == SH_PARSE_OK) {
         enum sh_node_kind kind;
 
-        parse_skip_newlines(ps);
-        kind = compound_at(ps);
-        result = kind == SH_COMMAND ? parse_unexpected(ps)
-                                    : parse_compound(ps, &node->left, kind);
+        skip_newlines(parser);
+        kind = find_compound_kind(parser);
+        if (kind == SH_COMMAND)
+            result = report_unexpected_token(parser);
+        else
+            result = parse_compound(parser, &node->left, kind);
     }
     if (result != SH_PARSE_OK) {
         sh_node_free(node);
@@ -583,26 +565,27 @@ static enum sh_parse_result parse_function(struct parser *ps, struct sh_node **o
     return SH_PARSE_OK;
 }
 
-static enum sh_parse_result parse_command(struct parser *ps,
+static enum sh_parse_result parse_command(struct parser *parser,
     struct sh_node **out)
 {
-    enum sh_token_kind kind = parse_kind(ps, ps->pos);
-    enum sh_node_kind compound = compound_at(ps);
+    enum sh_token_kind kind = token_kind_at(parser, parser->pos);
+    enum sh_node_kind compound = find_compound_kind(parser);
     enum sh_parse_result result;
     struct sh_node *node;
 
     if (kind == SH_END)
-        return parse_fail(ps, SH_PARSE_INCOMPLETE);
+        return stop_parsing(parser, SH_PARSE_INCOMPLETE);
     if (compound != SH_COMMAND)
-        return parse_compound(ps, out, compound);
-    if (closer_at(ps) || word_at(ps, "!") || (kind != SH_WORD && !parse_is_redir(kind)))
-        return parse_fail(ps, SH_PARSE_SYNTAX);
-    if (kind == SH_WORD && parse_kind(ps, ps->pos + 1) == SH_OPEN)
-        return parse_function(ps, out);
-    node = parse_join(SH_COMMAND, NULL, NULL);
+        return parse_compound(parser, out, compound);
+    if (find_closer(parser) || is_at_word(parser, "!")
+        || (kind != SH_WORD && !is_redirection_operator(kind)))
+        return stop_parsing(parser, SH_PARSE_SYNTAX);
+    if (kind == SH_WORD && token_kind_at(parser, parser->pos + 1) == SH_OPEN)
+        return parse_function(parser, out);
+    node = join_nodes(SH_COMMAND, NULL, NULL);
     if (!node)
-        return parse_fail(ps, SH_PARSE_NOMEM);
-    result = parse_command_into(ps, node);
+        return stop_parsing(parser, SH_PARSE_NOMEM);
+    result = parse_command_into(parser, node);
     if (result != SH_PARSE_OK) {
         sh_node_free(node);
         return result;
@@ -611,36 +594,37 @@ static enum sh_parse_result parse_command(struct parser *ps,
     return SH_PARSE_OK;
 }
 
-/* Join *left with right, or release both and clear *left. */
-static enum sh_parse_result parse_extend(struct parser *ps,
+static enum sh_parse_result extend_tree(struct parser *parser,
     enum sh_node_kind kind, struct sh_node **left, struct sh_node *right)
 {
-    *left = parse_join(kind, *left, right);
-    return *left ? SH_PARSE_OK : parse_fail(ps, SH_PARSE_NOMEM);
+    *left = join_nodes(kind, *left, right);
+    if (!*left)
+        return stop_parsing(parser, SH_PARSE_NOMEM);
+    return SH_PARSE_OK;
 }
 
-static enum sh_parse_result parse_pipeline(struct parser *ps,
+static enum sh_parse_result parse_pipeline(struct parser *parser,
     struct sh_node **out)
 {
     struct sh_node *left = NULL;
-    bool negated = word_at(ps, "!");
-    size_t begin = ps->pos < ps->count ? ps->items[ps->pos].begin : 0;
+    bool negated = is_at_word(parser, "!");
+    size_t begin = parser->pos < parser->count ? parser->items[parser->pos].begin : 0;
     enum sh_parse_result result;
 
-    ps->pos += negated;
-    result = parse_command(ps, &left);
+    parser->pos += negated;
+    result = parse_command(parser, &left);
 
-    while (result == SH_PARSE_OK && parse_kind(ps, ps->pos) == SH_PIPE) {
+    while (result == SH_PARSE_OK && token_kind_at(parser, parser->pos) == SH_PIPE) {
         struct sh_node *right = NULL;
 
-        ps->pos++;
-        parse_skip_newlines(ps);
-        result = parse_command(ps, &right);
+        parser->pos++;
+        skip_newlines(parser);
+        result = parse_command(parser, &right);
         if (result == SH_PARSE_OK)
-            result = parse_extend(ps, SH_PIPELINE, &left, right);
+            result = extend_tree(parser, SH_PIPELINE, &left, right);
     }
     if (result == SH_PARSE_OK && negated) {
-        result = parse_extend(ps, SH_NOT, &left, NULL);
+        result = extend_tree(parser, SH_NOT, &left, NULL);
         if (result == SH_PARSE_OK)
             left->begin = begin;
     }
@@ -652,24 +636,25 @@ static enum sh_parse_result parse_pipeline(struct parser *ps,
     return SH_PARSE_OK;
 }
 
-static enum sh_parse_result parse_and_or(struct parser *ps,
+static enum sh_parse_result parse_and_or(struct parser *parser,
     struct sh_node **out)
 {
     struct sh_node *left = NULL;
-    enum sh_parse_result result = parse_pipeline(ps, &left);
+    enum sh_parse_result result = parse_pipeline(parser, &left);
 
     while (result == SH_PARSE_OK) {
-        enum sh_token_kind kind = parse_kind(ps, ps->pos);
+        enum sh_token_kind kind = token_kind_at(parser, parser->pos);
         struct sh_node *right = NULL;
 
         if (kind != SH_AND && kind != SH_OR)
             break;
-        ps->pos++;
-        parse_skip_newlines(ps);
-        result = parse_pipeline(ps, &right);
-        if (result == SH_PARSE_OK)
-            result = parse_extend(ps, kind == SH_AND ? SH_IF_AND : SH_IF_OR,
-                &left, right);
+        parser->pos++;
+        skip_newlines(parser);
+        result = parse_pipeline(parser, &right);
+        if (result == SH_PARSE_OK && kind == SH_AND)
+            result = extend_tree(parser, SH_IF_AND, &left, right);
+        else if (result == SH_PARSE_OK)
+            result = extend_tree(parser, SH_IF_OR, &left, right);
     }
     if (result != SH_PARSE_OK) {
         sh_node_free(left);
@@ -679,36 +664,35 @@ static enum sh_parse_result parse_and_or(struct parser *ps,
     return SH_PARSE_OK;
 }
 
-static enum sh_parse_result parse_program(struct parser *ps, struct sh_node **root,
+static enum sh_parse_result parse_program(struct parser *parser, struct sh_node **root,
                                           unsigned closers)
 {
-    parse_skip_newlines(ps);
-    while (parse_kind(ps, ps->pos) != SH_END && !(closer_at(ps) & closers)) {
+    skip_newlines(parser);
+    while (token_kind_at(parser, parser->pos) != SH_END && !(find_closer(parser) & closers)) {
         struct sh_node *item = NULL;
-        enum sh_parse_result result = parse_and_or(ps, &item);
+        enum sh_parse_result result = parse_and_or(parser, &item);
         enum sh_token_kind separator;
         bool closed;
 
         if (result != SH_PARSE_OK)
             return result;
-        /* parse_and_or stops only at a separator or the end. */
-        separator = parse_kind(ps, ps->pos);
-        closed = (separator != SH_WORD && (closer_at(ps) & closers))
-            || closes_after_compound(ps, closers);
+        separator = token_kind_at(parser, parser->pos);
+        closed = (separator != SH_WORD && (find_closer(parser) & closers))
+            || closes_after_compound(parser, closers);
         if (separator != SH_AMP && separator != SH_SEMI && separator != SH_NEWLINE
             && separator != SH_END && !closed) {
             sh_node_free(item);
-            return parse_fail(ps, SH_PARSE_SYNTAX);
+            return stop_parsing(parser, SH_PARSE_SYNTAX);
         }
         if (separator == SH_AMP) {
-            size_t separator_end = ps->items[ps->pos].end;
+            size_t separator_end = parser->items[parser->pos].end;
 
-            result = parse_extend(ps, SH_ASYNC, &item, NULL);
+            result = extend_tree(parser, SH_ASYNC, &item, NULL);
             if (result == SH_PARSE_OK)
                 item->end = separator_end;
         }
         if (result == SH_PARSE_OK && *root)
-            result = parse_extend(ps, SH_SEQUENCE, root, item);
+            result = extend_tree(parser, SH_SEQUENCE, root, item);
         else if (result == SH_PARSE_OK)
             *root = item;
         if (result != SH_PARSE_OK)
@@ -716,8 +700,8 @@ static enum sh_parse_result parse_program(struct parser *ps, struct sh_node **ro
         if (closed)
             break;
         if (separator != SH_END)
-            ps->pos++;
-        parse_skip_newlines(ps);
+            parser->pos++;
+        skip_newlines(parser);
     }
     return SH_PARSE_OK;
 }
@@ -725,21 +709,21 @@ static enum sh_parse_result parse_program(struct parser *ps, struct sh_node **ro
 enum sh_parse_result sh_parse(const struct sh_tokens *tokens,
     struct sh_node **out, size_t *error)
 {
-    struct parser ps = {.items = tokens->items, .count = tokens->count};
+    struct parser parser = {.items = tokens->items, .count = tokens->count};
     struct sh_node *root = NULL;
-    enum sh_parse_result result = parse_program(&ps, &root, 0);
+    enum sh_parse_result result = parse_program(&parser, &root, 0);
 
     if (result != SH_PARSE_OK) {
         sh_node_free(root);
         root = NULL;
         if (error)
-            *error = ps.error;
+            *error = parser.error;
     }
     *out = root;
     return result;
 }
 
-static void parse_free_command(struct sh_node *node)
+static void free_command(struct sh_node *node)
 {
     struct sh_redir *redir = node->redirs;
 
@@ -756,10 +740,6 @@ static void parse_free_command(struct sh_node *node)
     }
 }
 
-/*
- * Rotate left children up instead of recursing: long lists make deep trees. Only
- * functions within functions recurse, and the parser limits those.
- */
 void sh_node_free(struct sh_node *node)
 {
     if (node && node->references > 0) {
@@ -780,7 +760,7 @@ void sh_node_free(struct sh_node *node)
             next->right = node;
         } else {
             next = node->right;
-            parse_free_command(node);
+            free_command(node);
             free(node);
         }
         node = next;

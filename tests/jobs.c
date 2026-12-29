@@ -74,7 +74,7 @@ static struct sh_job *start(const char *command, bool foreground, size_t count,
         pid_t pid = fork();
 
         if (pid == 0) {
-            sh_jobs_child(&jobs, job, foreground);
+            sh_jobs_set_up_child(&jobs, job, foreground);
             _exit(run[i]());
         }
         if (pid < 0 || !sh_job_add(job, pid))
@@ -201,13 +201,13 @@ static void test_foreign_children(void)
     CHECK(run_foreground(run_three) == 3);
     sh_jobs_reap(&jobs);
     CHECK(waitpid(pid, &status, 0) == pid && WEXITSTATUS(status) == 7);
-    CHECK(!sh_jobs_record(&jobs, pid, status));
+    CHECK(!sh_jobs_record_status(&jobs, pid, status));
 
     /* A status collected by the caller can be handed over. */
     job = start_one("handed", false, run_three);
     CHECK(waitpid(job->pgid, &status, 0) == job->pgid);
-    CHECK(sh_jobs_record(&jobs, job->pgid, status) && sh_job_status(job) == 3);
-    CHECK(!sh_jobs_record(&jobs, job->pgid, status));
+    CHECK(sh_jobs_record_status(&jobs, job->pgid, status) && sh_job_status(job) == 3);
+    CHECK(!sh_jobs_record_status(&jobs, job->pgid, status));
 
     /* A stolen one must not hang the wait. */
     job = start_one("stolen", true, run_true);
@@ -505,7 +505,7 @@ static void test_nested_shell(void)
         struct sh_job group = {.pgid = 0};
         pid_t pgid;
 
-        sh_jobs_child(&jobs, &group, false);
+        sh_jobs_set_up_child(&jobs, &group, false);
         sh_jobs_destroy(&jobs);
         pgid = getpgrp();
         CHECK(sh_jobs_init(&jobs, STDIN_FILENO) && owns_terminal());

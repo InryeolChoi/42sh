@@ -2,12 +2,12 @@
 
 #include <string.h>
 
-static bool is(const char *word, size_t length, const char *name)
+static bool is_same_word(const char *word, size_t length, const char *name)
 {
     return strlen(name) == length && memcmp(word, name, length) == 0;
 }
 
-static bool reserved(const char *word, size_t length)
+static bool is_reserved(const char *word, size_t length)
 {
     static const char *const names[] = {
         "!", "{", "}", "if", "then", "elif", "else", "fi", "while", "until", "for",
@@ -15,18 +15,18 @@ static bool reserved(const char *word, size_t length)
     };
 
     for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
-        if (is(word, length, names[i]))
+        if (is_same_word(word, length, names[i]))
             return true;
     }
     return false;
 }
 
-bool sh_reserved_word(const char *word)
+bool sh_is_reserved_word(const char *word)
 {
-    return reserved(word, strlen(word)) || strcmp(word, "in") == 0;
+    return is_reserved(word, strlen(word)) || strcmp(word, "in") == 0;
 }
 
-static bool assignment(const char *word, size_t length)
+static bool is_assignment(const char *word, size_t length)
 {
     for (size_t i = 0; i < length; i++) {
         char c = word[i];
@@ -40,7 +40,7 @@ static bool assignment(const char *word, size_t length)
     return false;
 }
 
-enum sh_role sh_position_role(const struct sh_position *position,
+enum sh_role sh_position_word_role(const struct sh_position *position,
     const char *word, size_t length)
 {
     bool found = false;
@@ -49,17 +49,17 @@ enum sh_role sh_position_role(const struct sh_position *position,
         return SH_ROLE_OTHER;
     switch (position->part) {
     case SH_PART_NONE:
-        if (position->first && reserved(word, length))
+        if (position->first && is_reserved(word, length))
             return SH_ROLE_RESERVED;
         return position->command ? SH_ROLE_NAME : SH_ROLE_OTHER;
     case SH_PART_CASE_IN:
-        found = is(word, length, "in");
+        found = is_same_word(word, length, "in");
         break;
     case SH_PART_PATTERN:
-        found = position->first && is(word, length, "esac");
+        found = position->first && is_same_word(word, length, "esac");
         break;
     case SH_PART_FOR_IN:
-        found = is(word, length, "in") || is(word, length, "do");
+        found = is_same_word(word, length, "in") || is_same_word(word, length, "do");
         break;
     case SH_PART_SUBJECT:
     case SH_PART_VARIABLE:
@@ -89,23 +89,23 @@ static void end_case(struct sh_position *position)
     begin_command(position);
 }
 
-static void take_reserved(struct sh_position *position, const char *word,
+static void pass_reserved_word(struct sh_position *position, const char *word,
     size_t length)
 {
     begin_command(position);
-    if (is(word, length, "esac"))
+    if (is_same_word(word, length, "esac"))
         end_case(position);
-    else if (is(word, length, "case"))
+    else if (is_same_word(word, length, "case"))
         position->part = SH_PART_SUBJECT;
-    else if (is(word, length, "for"))
+    else if (is_same_word(word, length, "for"))
         position->part = SH_PART_VARIABLE;
     position->cases += position->part == SH_PART_SUBJECT;
 }
 
-void sh_position_word(struct sh_position *position, const char *word,
+void sh_position_pass_word(struct sh_position *position, const char *word,
     size_t length, bool number)
 {
-    enum sh_role role = sh_position_role(position, word, length);
+    enum sh_role role = sh_position_word_role(position, word, length);
 
     if (number)
         return;
@@ -116,10 +116,10 @@ void sh_position_word(struct sh_position *position, const char *word,
     switch (position->part) {
     case SH_PART_NONE:
         if (role == SH_ROLE_RESERVED) {
-            take_reserved(position, word, length);
+            pass_reserved_word(position, word, length);
             return;
         }
-        if (!assignment(word, length))
+        if (!is_assignment(word, length))
             position->command = false;
         break;
     case SH_PART_SUBJECT:
@@ -139,7 +139,7 @@ void sh_position_word(struct sh_position *position, const char *word,
         break;
     case SH_PART_FOR_IN:
         begin_command(position);
-        if (is(word, length, "do"))
+        if (is_same_word(word, length, "do"))
             return;
         position->command = false;
         break;
@@ -147,7 +147,7 @@ void sh_position_word(struct sh_position *position, const char *word,
     position->first = false;
 }
 
-void sh_position_operator(struct sh_position *position, enum sh_token_kind kind)
+void sh_position_pass_operator(struct sh_position *position, enum sh_token_kind kind)
 {
     switch (kind) {
     case SH_IN:

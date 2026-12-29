@@ -36,15 +36,9 @@ bool sh_editor_take_interrupt(void)
     return true;
 }
 
-/* The command to run in place of the line, or null. */
 static char *replacement;
 
-/*
- * Leave the line to an editor, or the command of the history with the number that
- * was typed before the key. fc does the rest, so the line goes to the history. An
- * alias must not change what is run.
- */
-static int edit_line(int count, int key)
+static int edit_line_in_external_editor(int count, int key)
 {
     static const char fc[] = "\\fc -e \"${VISUAL:-${EDITOR:-vi}}\"";
     char number[sizeof fc + 24];
@@ -58,7 +52,9 @@ static int edit_line(int count, int key)
         sh_history_add(rl_line_buffer);
         replacement = strdup(fc);
     }
-    return replacement ? rl_newline(1, key) : rl_ding();
+    if (!replacement)
+        return rl_ding();
+    return rl_newline(1, key);
 }
 
 void sh_editor_init(void)
@@ -66,9 +62,10 @@ void sh_editor_init(void)
     rl_readline_name = "42sh";
     rl_outstream = stderr;
     rl_initialize();
-    rl_add_defun("edit-and-execute-command", edit_line, -1);
-    rl_bind_key_if_unbound_in_map('v', edit_line, vi_movement_keymap);
-    rl_bind_keyseq_if_unbound_in_map("\\C-x\\C-e", edit_line, emacs_standard_keymap);
+    rl_add_defun("edit-and-execute-command", edit_line_in_external_editor, -1);
+    rl_bind_key_if_unbound_in_map('v', edit_line_in_external_editor, vi_movement_keymap);
+    rl_bind_keyseq_if_unbound_in_map("\\C-x\\C-e", edit_line_in_external_editor,
+        emacs_standard_keymap);
 }
 
 bool sh_editor_is_vi(void)
@@ -82,7 +79,7 @@ void sh_editor_set_vi(bool vi)
         rl_variable_bind("editing-mode", vi ? "vi" : "emacs");
 }
 
-static void receive(char *line)
+static void receive_finished_line(char *line)
 {
     if (replacement) {
         free(line);
@@ -91,15 +88,10 @@ static void receive(char *line)
     }
     ready_line = line;
     ready = true;
-    /* An interrupt ends the line early; there is more to clean up then. */
     if (!interrupted)
         rl_callback_handler_remove();
 }
 
-/*
- * Text that is pasted, or recalled from the history, can have several lines. Then
- * the others wait here: next_line is where the next one begins in pasted, or null.
- */
 static char *pasted;
 static char *next_line;
 
@@ -110,7 +102,7 @@ void sh_editor_discard(void)
     next_line = NULL;
 }
 
-static ssize_t copy_line(char **line, size_t *capacity, const char *text)
+static ssize_t copy_line_to_buffer(char **line, size_t *capacity, const char *text)
 {
     size_t length = strlen(text);
     char *memory;
@@ -132,8 +124,7 @@ static ssize_t copy_line(char **line, size_t *capacity, const char *text)
     return (ssize_t)length;
 }
 
-/* Take the next line of the pasted text, which must have one. */
-static ssize_t take_pasted(char **line, size_t *capacity)
+static ssize_t take_pasted_line(char **line, size_t *capacity)
 {
     char *text = next_line;
     char *end = strchr(text, '\n');
@@ -142,32 +133,26 @@ static ssize_t take_pasted(char **line, size_t *capacity)
     next_line = end ? end + 1 : NULL;
     if (end)
         *end = '\0';
-    result = copy_line(line, capacity, text);
+    result = copy_line_to_buffer(line, capacity, text);
     if (!next_line || result < 0)
         sh_editor_discard();
     return result;
 }
 
-static void note_child(int signum)
+static void note_child_change(int signum)
 {
     (void)signum;
     child_changed = 1;
 }
 
-/* What to restore after watching for children. */
 struct child_watch {
     struct sigaction action;
     sigset_t mask;
 };
 
-/*
- * Only while waiting for input is SIGCHLD handled. It and SIGINT are then only
- * delivered within pselect, so that neither is missed just before the shell goes
- * to sleep.
- */
 static void watch_children(struct child_watch *saved)
 {
-    struct sigaction action = {.sa_handler = note_child, .sa_flags = SA_RESTART};
+    struct sigaction action = {.sa_handler = note_child_change, .sa_flags = SA_RESTART};
     sigset_t blocked;
 
     sigemptyset(&blocked);
@@ -176,7 +161,6 @@ static void watch_children(struct child_watch *saved)
     sigprocmask(SIG_BLOCK, &blocked, &saved->mask);
     sigemptyset(&action.sa_mask);
     sigaction(SIGCHLD, &action, &saved->action);
-    /* A child may have ended before this. */
     child_changed = 1;
 }
 
@@ -186,11 +170,7 @@ static void unwatch_children(const struct child_watch *saved)
     sigprocmask(SIG_SETMASK, &saved->mask, NULL);
 }
 
-/*
- * Children other than jobs belong to the handler that the watch replaced. Run it
- * here, where SIGCHLD is blocked, just as if the signal had come to it.
- */
-static void notify_owner(const struct child_watch *saved)
+static void call_previous_child_handler(const struct child_watch *saved)
 {
     if (!(saved->action.sa_flags & SA_SIGINFO)
         && saved->action.sa_handler != SIG_DFL
@@ -198,7 +178,6 @@ static void notify_owner(const struct child_watch *saved)
         saved->action.sa_handler(SIGCHLD);
 }
 
-/* Sleep until there is input or a signal. Returns as pselect does. */
 static int wait_for_input(const struct child_watch *saved)
 {
     sigset_t mask = saved->mask;
@@ -211,11 +190,9 @@ static int wait_for_input(const struct child_watch *saved)
     return pselect(STDIN_FILENO + 1, &input, NULL, NULL, NULL, &mask);
 }
 
-/* The watch during sh_editor_getline, for the function Readline calls. */
 static const struct child_watch *watch;
 
-/* Let a pending interrupt in. True if there was one, now or before. */
-static bool admit_interrupt(void)
+static bool check_pending_interrupt(void)
 {
     sigset_t set;
 
@@ -228,23 +205,17 @@ static bool admit_interrupt(void)
     return interrupted;
 }
 
-/*
- * Read a key. The terminal discards its input at an interrupt, so there may be
- * none left although pselect saw some. SIGINT is blocked, so a read that waited
- * then would take the next line and lose it to the interrupt.
- */
 static int read_key(FILE *stream)
 {
     bool empty = false;
 
     (void)stream;
-    while (!admit_interrupt()) {
+    while (!check_pending_interrupt()) {
         unsigned char key;
         ssize_t length = read(STDIN_FILENO, &key, 1);
 
         if (length == 1)
-            return admit_interrupt() ? EOF : key;
-        /* Ready but empty twice in a row: the terminal is gone. */
+            return check_pending_interrupt() ? EOF : key;
         if ((length < 0 && errno != EINTR && errno != EAGAIN)
             || (length == 0 && empty)) {
             terminal_is_gone = true;
@@ -255,7 +226,6 @@ static int read_key(FILE *stream)
     return EOF;
 }
 
-/* Readline's settings, but a read returns at once if there is no input. */
 static void prepare_terminal(int meta)
 {
     struct termios settings;
@@ -268,11 +238,7 @@ static void prepare_terminal(int meta)
     }
 }
 
-/*
- * Tell Readline which bytes take no place: a sequence of the terminal, such as for a
- * colour. Without that it would be wrong about where the cursor is.
- */
-static char *mark_sequences(const char *prompt)
+static char *mark_invisible_sequences(const char *prompt)
 {
     char *marked = malloc(strlen(prompt) * 3 + 1);
     char *end = marked;
@@ -300,8 +266,7 @@ static char *mark_sequences(const char *prompt)
     return marked;
 }
 
-/* With -i the input can be something else than a terminal. */
-static ssize_t read_plain(char **line, size_t *capacity, const char *prompt)
+static ssize_t read_line_without_editor(char **line, size_t *capacity, const char *prompt)
 {
     ssize_t length;
 
@@ -314,6 +279,34 @@ static ssize_t read_plain(char **line, size_t *capacity, const char *prompt)
     return length;
 }
 
+static void show_finished_jobs(struct sh_jobs *jobs)
+{
+    if (!jobs)
+        return;
+    sh_jobs_reap(jobs);
+    if (jobs->notify_now && sh_jobs_have_changes(jobs)) {
+        rl_clear_visible_line();
+        sh_jobs_notify(jobs, stderr);
+        rl_on_new_line();
+        rl_redisplay();
+    }
+}
+
+static void read_keys_until_line_is_ready(const struct child_watch *saved, struct sh_jobs *jobs)
+{
+    while (!interrupted && !ready && !terminal_is_gone) {
+        if (child_changed) {
+            child_changed = 0;
+            call_previous_child_handler(saved);
+            show_finished_jobs(jobs);
+        }
+        if (wait_for_input(saved) > 0)
+            rl_callback_read_char();
+        else if (errno != EINTR)
+            break;
+    }
+}
+
 ssize_t sh_editor_getline(char **line, size_t *capacity,
                           enum sh_editor_purpose purpose, const char *prompt,
                           struct sh_jobs *jobs)
@@ -324,47 +317,28 @@ ssize_t sh_editor_getline(char **line, size_t *capacity,
     ssize_t result = -1;
 
     if (next_line && !interrupted)
-        return take_pasted(line, capacity);
+        return take_pasted_line(line, capacity);
     sh_editor_discard();
     if (!isatty(STDIN_FILENO))
-        return read_plain(line, capacity, prompt);
+        return read_line_without_editor(line, capacity, prompt);
 
     ready = false;
     terminal_is_gone = false;
     ready_line = NULL;
     continuing = purpose != SH_EDITOR_COMMAND;
-    /* Tabs are part of the text, and "<<-" removes them. */
     if (purpose == SH_EDITOR_TEXT)
         rl_inhibit_completion = 1;
     rl_catch_signals = 0;
     rl_outstream = stderr;
     rl_getc_function = read_key;
     rl_prep_term_function = prepare_terminal;
-    marked = mark_sequences(prompt);
-    rl_callback_handler_install(marked ? marked : prompt, receive);
+    marked = mark_invisible_sequences(prompt);
+    rl_callback_handler_install(marked ? marked : prompt, receive_finished_line);
     free(marked);
     watch_children(&saved);
     watch = &saved;
-    while (!interrupted && !ready && !terminal_is_gone) {
-        if (child_changed) {
-            child_changed = 0;
-            notify_owner(&saved);
-            if (jobs)
-                sh_jobs_reap(jobs);
-            if (jobs && jobs->notify_now && sh_jobs_have_news(jobs)) {
-                rl_clear_visible_line();
-                sh_jobs_notify(jobs, stderr);
-                rl_on_new_line();
-                rl_redisplay();
-            }
-        }
-        if (wait_for_input(&saved) > 0)
-            rl_callback_read_char();
-        else if (errno != EINTR)
-            break;
-    }
+    read_keys_until_line_is_ready(&saved, jobs);
     if (!ready || interrupted) {
-        /* The interrupt may have come in a search or a sequence of keys. */
         rl_free_line_state();
         rl_callback_sigcleanup();
         rl_callback_handler_remove();
@@ -377,7 +351,7 @@ ssize_t sh_editor_getline(char **line, size_t *capacity,
     } else if (ready_line) {
         pasted = ready_line;
         next_line = pasted;
-        result = take_pasted(line, capacity);
+        result = take_pasted_line(line, capacity);
     }
     return result;
 }

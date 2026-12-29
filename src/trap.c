@@ -11,20 +11,18 @@
 #include <string.h>
 #include <unistd.h>
 
-/* Entry 0 is for the end of the shell. */
 struct trap {
-    char *action;            /* Null if there is none, empty to ignore the signal. */
-    bool inherited;          /* Only to be listed: it belongs to the parent. */
-    bool running;            /* The action, which is not to interrupt itself. */
-    bool known;              /* before is valid. */
-    struct sigaction before; /* What the shell itself does at the signal. */
+    char *action;
+    bool inherited;
+    bool running;
+    bool known;
+    struct sigaction before;
 };
 
 static struct trap traps[SH_SIGNAL_LIMIT];
 static volatile sig_atomic_t arrived[SH_SIGNAL_LIMIT];
 static volatile sig_atomic_t any_arrived;
 
-/* The process that the handler is for, and whether a user is at its terminal. */
 static pid_t owner;
 static bool interactive;
 
@@ -35,7 +33,6 @@ static sigset_t mask_before_fatal_signals;
 static void note_signal(int signal)
 {
     if (getpid() != owner) {
-        /* A new child has not come to its own signals yet: it must not be lost. */
         struct sigaction standard = {.sa_handler = SIG_DFL};
 
         sigaction(signal, &standard, NULL);
@@ -50,7 +47,6 @@ static void note_signal(int signal)
 
 static void set_handler(int signal, void (*handler)(int))
 {
-    /* Reading and waiting go on; what is to stop for a signal looks for it. */
     struct sigaction action = {.sa_handler = handler, .sa_flags = SA_RESTART};
 
     sigemptyset(&action.sa_mask);
@@ -62,7 +58,6 @@ bool sh_trap_is_set(int signal)
     return traps[signal].action && *traps[signal].action && !traps[signal].inherited;
 }
 
-/* A signal that ends a wait. That of a child is what it waits for. */
 static int pending_signal(void)
 {
     for (int i = 1; any_arrived && i < SH_SIGNAL_LIMIT; i++) {
@@ -72,7 +67,7 @@ static int pending_signal(void)
     return 0;
 }
 
-const struct sh_jobs_traps *sh_trap_watched(void)
+const struct sh_jobs_traps *sh_trap_signals_ending_wait(void)
 {
     static struct sh_jobs_traps watched = {.pending = pending_signal};
 
@@ -84,7 +79,7 @@ const struct sh_jobs_traps *sh_trap_watched(void)
     return &watched;
 }
 
-static void clear(struct trap *trap)
+static void clear_trap(struct trap *trap)
 {
     free(trap->action);
     trap->action = NULL;
@@ -101,7 +96,7 @@ void sh_trap_set_shell(struct sh_state *state)
     }
 }
 
-void sh_trap_enter_child(struct sh_state *state)
+void sh_trap_reset_in_child(struct sh_state *state)
 {
     shell_state = state;
     sh_fatal_signals_release();
@@ -112,7 +107,6 @@ void sh_trap_enter_child(struct sh_state *state)
 
         arrived[i] = 0;
         trap->running = false;
-        /* The shell itself did something else at the signal than the child does. */
         trap->known = false;
         if (!trap->action || trap->inherited)
             continue;
@@ -123,7 +117,6 @@ void sh_trap_enter_child(struct sh_state *state)
         } else if (i > 0) {
             struct sigaction action;
 
-            /* A background job already ignores some of them. */
             sigaction(i, NULL, &action);
             if (action.sa_handler == note_signal)
                 set_handler(i, SIG_DFL);
@@ -132,7 +125,7 @@ void sh_trap_enter_child(struct sh_state *state)
     }
 }
 
-void sh_trap_keep_ignored(void)
+void sh_trap_ignore_again(void)
 {
     for (int i = 1; i < SH_SIGNAL_LIMIT; i++) {
         if (traps[i].action && !*traps[i].action)
@@ -143,7 +136,7 @@ void sh_trap_keep_ignored(void)
 void sh_trap_destroy(void)
 {
     for (int i = 0; i < SH_SIGNAL_LIMIT; i++)
-        clear(&traps[i]);
+        clear_trap(&traps[i]);
 }
 
 static void end_shell_by_signal(int signal)
@@ -152,8 +145,8 @@ static void end_shell_by_signal(int signal)
 
     sh_fatal_signals_release();
     sigprocmask(SIG_SETMASK, &mask_before_fatal_signals, NULL);
-    sh_redir_restore_all();
-    sh_trap_finish(shell_state, shell_state->last_status);
+    sh_redir_undo_all();
+    sh_trap_run_exit(shell_state, shell_state->last_status);
     fflush(NULL);
     sigemptyset(&standard.sa_mask);
     sigaction(signal, &standard, NULL);
@@ -171,14 +164,12 @@ static void update_fatal_signals(const struct sh_state *state)
     sh_fatal_signals_catch(end_shell_by_signal);
 }
 
-/* Running actions */
-
 static void run_action(struct sh_state *state, int signal)
 {
     int status = state->last_status;
     enum sh_jump jump = state->jump;
     unsigned count = state->jump_count;
-    char *action = strdup(traps[signal].action); /* It can set another one. */
+    char *action = strdup(traps[signal].action);
 
     if (!action) {
         fputs("42sh: trap: out of memory\n", stderr);
@@ -187,7 +178,6 @@ static void run_action(struct sh_state *state, int signal)
     state->jump = SH_JUMP_NONE;
     sh_eval_source(state, action, sh_line_number(state), true);
     free(action);
-    /* It can leave what it came into the middle of, too. */
     if (state->jump != SH_JUMP_NONE || state->exit_requested)
         return;
     state->last_status = status;
@@ -195,7 +185,7 @@ static void run_action(struct sh_state *state, int signal)
     state->jump_count = count;
 }
 
-void sh_trap_run(struct sh_state *state)
+void sh_trap_run_pending(struct sh_state *state)
 {
     bool later = false;
 
@@ -221,12 +211,12 @@ void sh_trap_run(struct sh_state *state)
         any_arrived = 1;
 }
 
-int sh_trap_finish(struct sh_state *state, int status)
+int sh_trap_run_exit(struct sh_state *state, int status)
 {
     char *action;
 
     state->last_status = status;
-    sh_trap_run(state);
+    sh_trap_run_pending(state);
     if (!traps[0].action || traps[0].inherited)
         return state->last_status;
     sh_fatal_signals_release();
@@ -244,53 +234,61 @@ int sh_trap_finish(struct sh_state *state, int status)
     return state->last_status;
 }
 
-/* The builtin */
-
-/* 0 for the end of the shell, or -1 after a diagnostic. */
-static int condition(const char *text)
+static int parse_condition(const char *text)
 {
-    int signal = strcmp(text, "0") == 0 || strcmp(text, "EXIT") == 0 ? 0 : sh_signal_number(text);
+    int signal;
 
+    if (strcmp(text, "0") == 0 || strcmp(text, "EXIT") == 0)
+        return 0;
+    signal = sh_signal_number(text);
     if (signal < 0)
         fprintf(stderr, "42sh: trap: %s: no such signal\n", text);
     return signal;
 }
 
-static bool print(int signal)
+static const char *condition_name(int signal)
+{
+    if (signal == 0)
+        return "EXIT";
+    return sh_signal_name(signal);
+}
+
+static bool print_trap(int signal)
 {
     const struct trap *trap = &traps[signal];
 
     if (!trap->action)
         return true;
     return dprintf(STDOUT_FILENO, "trap -- ") >= 0 && sh_print_quoted(trap->action)
-        && dprintf(STDOUT_FILENO, " %s\n", signal ? sh_signal_name(signal) : "EXIT") >= 0;
+        && dprintf(STDOUT_FILENO, " %s\n", condition_name(signal)) >= 0;
 }
 
 static bool print_even_if_default(int signal)
 {
-    const char *name = signal ? sh_signal_name(signal) : "EXIT";
+    const char *name = condition_name(signal);
     const char *action = ignored_at_start[signal] ? "''" : "-";
 
     if (traps[signal].action || !name)
-        return print(signal);
+        return print_trap(signal);
     return dprintf(STDOUT_FILENO, "trap -- %s %s\n", action, name) >= 0;
 }
 
-/* Set or, with a null action, reset one. False if out of memory. */
 static bool set_trap(const struct sh_state *state, int signal, const char *action)
 {
     struct trap *trap = &traps[signal];
-    char *copy = action ? strdup(action) : NULL;
+    char *copy = NULL;
 
-    if (action && !copy)
-        return false;
+    if (action) {
+        copy = strdup(action);
+        if (!copy)
+            return false;
+    }
     if (signal > 0 && !trap->known) {
         sigaction(signal, NULL, &trap->before);
         if (sh_fatal_signal_is_caught(signal))
             trap->before = (struct sigaction){.sa_handler = SIG_DFL};
         trap->known = true;
     }
-    /* What was ignored before the shell began is not up to a script. */
     if (signal > 0 && trap->before.sa_handler == SIG_IGN && !state->interactive) {
         free(copy);
         return true;
@@ -299,38 +297,45 @@ static bool set_trap(const struct sh_state *state, int signal, const char *actio
     interactive = state->interactive;
     if (signal > 0 && !action)
         sigaction(signal, &trap->before, NULL);
+    else if (signal > 0 && *action)
+        set_handler(signal, note_signal);
     else if (signal > 0)
-        set_handler(signal, *action ? note_signal : SIG_IGN);
-    clear(trap);
+        set_handler(signal, SIG_IGN);
+    clear_trap(trap);
     trap->action = copy;
     return true;
 }
 
-static int print_all(bool even_if_default)
+static int print_all_traps(bool even_if_default)
 {
     for (int i = 0; i < SH_SIGNAL_LIMIT; i++) {
-        if (!(even_if_default ? print_even_if_default(i) : print(i)))
+        bool ok;
+
+        if (even_if_default)
+            ok = print_even_if_default(i);
+        else
+            ok = print_trap(i);
+        if (!ok)
             return 1;
     }
     return 0;
 }
 
-/* From the first change on, a subshell has traps of its own. */
 static void drop_inherited(void)
 {
     for (int i = 0; i < SH_SIGNAL_LIMIT; i++) {
         if (traps[i].inherited)
-            clear(&traps[i]);
+            clear_trap(&traps[i]);
     }
 }
 
-static int change(const struct sh_state *state, char *const conditions[], const char *action)
+static int change_traps(const struct sh_state *state, char *const conditions[], const char *action)
 {
     int status = 0;
 
     drop_inherited();
     for (size_t i = 0; conditions[i]; i++) {
-        int signal = condition(conditions[i]);
+        int signal = parse_condition(conditions[i]);
 
         if (signal < 0) {
             status = 1;
@@ -343,31 +348,34 @@ static int change(const struct sh_state *state, char *const conditions[], const 
     return status;
 }
 
-int sh_trap_builtin(struct sh_state *state, char *const argv[])
+int sh_trap_builtin(const struct sh_state *state, char *const argv[])
 {
     bool listing = argv[1] && strcmp(argv[1], "-p") == 0;
     int status = 0;
 
-    argv += listing ? 2 : 1;
+    argv++;
+    if (listing)
+        argv++;
     if (argv[0] && strcmp(argv[0], "--") == 0)
         argv++;
     if (!argv[0])
-        return print_all(listing);
+        return print_all_traps(listing);
     if (listing) {
         for (; argv[0]; argv++) {
-            int signal = condition(argv[0]);
+            int signal = parse_condition(argv[0]);
 
             if (signal < 0 || !print_even_if_default(signal))
                 status = 1;
         }
         return status;
     }
-    /* With a number first there is no action. */
     if (argv[0][strspn(argv[0], "0123456789")] == '\0' && *argv[0])
-        return change(state, argv, NULL);
+        return change_traps(state, argv, NULL);
     if (!argv[1]) {
         fputs("usage: trap [-p] [[action] condition ...]\n", stderr);
         return 2 | SH_SPECIAL_ERROR;
     }
-    return change(state, argv + 1, strcmp(argv[0], "-") == 0 ? NULL : argv[0]);
+    if (strcmp(argv[0], "-") == 0)
+        return change_traps(state, argv + 1, NULL);
+    return change_traps(state, argv + 1, argv[0]);
 }

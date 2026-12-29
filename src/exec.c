@@ -21,7 +21,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-static char *candidate(const char *directory, size_t len, const char *command)
+static char *join_directory_and_command(const char *directory, size_t len, const char *command)
 {
     size_t command_len = strlen(command);
     char *path;
@@ -39,7 +39,7 @@ static char *candidate(const char *directory, size_t len, const char *command)
     return path;
 }
 
-static int execute_path(const char *path, char **argv, char **envp)
+static int execute_program(const char *path, char **argv, char **envp)
 {
     char sample[256];
     ssize_t length;
@@ -80,32 +80,31 @@ static int execute_path(const char *path, char **argv, char **envp)
     return failure;
 }
 
-static int try_path(const struct sh_state *state, char **argv, char **envp)
+static int search_path_and_execute(const struct sh_state *state, char **argv, char **envp)
 {
-    const struct sh_var *variable = sh_var_find(state, "PATH");
-    const char *start = variable && variable->has_value ? variable->value : "/usr/bin:/bin";
+    const char *directory = sh_var_value(state, "PATH", "/usr/bin:/bin");
     int failure = ENOENT;
 
     if (!*argv[0])
         return ENOENT;
     if (strchr(argv[0], '/'))
-        return execute_path(argv[0], argv, envp);
+        return execute_program(argv[0], argv, envp);
     for (;;) {
-        const char *colon = strchr(start, ':');
-        char *path = candidate(start, colon ? (size_t)(colon - start) : strlen(start), argv[0]);
+        size_t length = strcspn(directory, ":");
+        char *path = join_directory_and_command(directory, length, argv[0]);
         int error;
 
         if (!path)
             return ENOMEM;
-        error = execute_path(path, argv, envp);
+        error = execute_program(path, argv, envp);
         free(path);
         if (error == EACCES)
             failure = error;
         else if (error != ENOENT && error != ENOTDIR)
             return error;
-        if (!colon)
+        if (directory[length] == '\0')
             return failure;
-        start = colon + 1;
+        directory += length + 1;
     }
 }
 
@@ -118,14 +117,16 @@ static int execute_external(const struct sh_state *state, struct sh_state *redir
     if (sh_redir_apply(redir_state, redirs) != 0)
         return 1;
     if (known)
-        error = execute_path(known, argv, env);
+        error = execute_program(known, argv, env);
     if (!standard && (error == ENOENT || error == ENOTDIR || error == EACCES))
-        error = try_path(state, argv, env);
+        error = search_path_and_execute(state, argv, env);
     dprintf(STDERR_FILENO, "42sh: %s: %s\n", argv[0], strerror(error));
-    return error == ENOENT || error == ENOTDIR ? 127 : 126;
+    if (error == ENOENT || error == ENOTDIR)
+        return 127;
+    return 126;
 }
 
-static bool same_path(const struct sh_state *a, const struct sh_state *b)
+static bool have_same_path(const struct sh_state *a, const struct sh_state *b)
 {
     const struct sh_var *first = sh_var_find(a, "PATH");
     const struct sh_var *second = sh_var_find(b, "PATH");
@@ -135,20 +136,12 @@ static bool same_path(const struct sh_state *a, const struct sh_state *b)
     return strcmp(first->value, second->value) == 0;
 }
 
-/*
- * Redirections of external commands are expanded in the child, as in Bash: what
- * they assign is lost, and a failed one ends only the command.
- */
-/* standard: search it where the standard utilities are, not in PATH. */
-static int run_external(const struct sh_state *state, struct sh_state *redir_state,
-                        char **argv, const struct sh_redir *redirs, bool standard)
+static int run_external_command(const struct sh_state *state, struct sh_state *redir_state,
+                                char **argv, const struct sh_redir *redirs, bool standard)
 {
     char **env = sh_env_build(state);
-    /* Found before the fork, or it could not be remembered. The table is for the
-       PATH of the shell, not for one that was set for this command. */
-    char *utility = standard ? sh_standard_path_find(argv[0]) : NULL;
-    const char *known = standard ? utility
-        : same_path(state, redir_state) ? sh_hash_use(redir_state, argv[0]) : NULL;
+    char *utility = NULL;
+    const char *known = NULL;
     struct sh_jobs local;
     struct sh_jobs *jobs = state->jobs;
     struct sh_job *job;
@@ -156,9 +149,13 @@ static int run_external(const struct sh_state *state, struct sh_state *redir_sta
     pid_t pid;
     int status = 1;
 
-    if (!env) {
-        free(utility);
+    if (!env)
         return 1;
+    if (standard) {
+        utility = sh_standard_path_find(argv[0]);
+        known = utility;
+    } else if (have_same_path(state, redir_state)) {
+        known = sh_hash_find_path(redir_state, argv[0]);
     }
     if (state->exec_in_place) {
         status = execute_external(state, redir_state, argv, env, redirs, known, standard);
@@ -176,7 +173,7 @@ static int run_external(const struct sh_state *state, struct sh_state *redir_sta
     if (job) {
         pid = sh_jobs_fork(jobs, job, true);
         if (pid == 0) {
-            sh_trap_enter_child(redir_state);
+            sh_trap_reset_in_child(redir_state);
             _exit(execute_external(state, redir_state, argv, env, redirs, known, standard));
         }
         if (pid < 0) {
@@ -202,7 +199,7 @@ static char *assignment_name(const char *word)
     if (!equals)
         return NULL;
     name = strndup(word, (size_t)(equals - word));
-    if (name && !sh_name_valid(name)) {
+    if (name && !sh_is_valid_name(name)) {
         free(name);
         return NULL;
     }
@@ -228,27 +225,30 @@ static bool copy_state(struct sh_state *copy, const struct sh_state *state)
         .pid = state->pid,
         .name = state->name,
         .params = {.items = state->params.items, .count = state->params.count},
-        .loops = state->loops,
-        .functions = state->functions,
-        .depth = state->depth
+        .loop_depth = state->loop_depth,
+        .function_depth = state->function_depth,
+        .nesting_depth = state->nesting_depth
     };
     for (var = state->vars; var; var = var->next) {
-        bool ok = var->has_value ? sh_var_set(copy, var->name, var->value, var->exported)
-                                 : sh_var_export(copy, var->name);
+        bool ok;
 
+        if (var->has_value)
+            ok = sh_var_set(copy, var->name, var->value, var->exported);
+        else
+            ok = sh_var_export(copy, var->name);
         if (!ok) {
             sh_state_destroy(copy);
             return false;
         }
         if (var->readonly)
-            sh_var_lock(copy, var->name);
+            sh_var_set_readonly(copy, var->name);
     }
     copy->options = state->options;
-    copy->option_offset = state->option_offset;
+    copy->getopts_offset = state->getopts_offset;
     return true;
 }
 
-static bool assigns(const struct sh_node *node, size_t count, const char *name)
+static bool has_assignment_to(const struct sh_node *node, size_t count, const char *name)
 {
     size_t length = strlen(name);
 
@@ -259,18 +259,13 @@ static bool assigns(const struct sh_node *node, size_t count, const char *name)
     return false;
 }
 
-/*
- * Prefix assignments last only for the command, but what ${name:=word} assigned
- * while expanding them belongs to the shell. The first count assignments have
- * already been made in child, so their names are no evidence of a default.
- */
-static bool keep_defaults(struct sh_state *shell, const struct sh_state *child,
-                          const struct sh_node *node, size_t count)
+static bool copy_default_assignments(struct sh_state *shell, const struct sh_state *child,
+                                     const struct sh_node *node, size_t count)
 {
     for (const struct sh_var *var = child->vars; var; var = var->next) {
         const struct sh_var *old = sh_var_find(shell, var->name);
 
-        if (!var->has_value || assigns(node, count, var->name)
+        if (!var->has_value || has_assignment_to(node, count, var->name)
             || (old && old->has_value && strcmp(old->value, var->value) == 0))
             continue;
         if (!sh_var_set(shell, var->name, var->value, false))
@@ -279,11 +274,6 @@ static bool keep_defaults(struct sh_state *shell, const struct sh_state *child,
     return true;
 }
 
-/*
- * If state is a copy made for one command, shell is the original. substatus, if
- * not null, receives the status of the last command substitution. words, if not null,
- * are the command, to be traced behind the assignments.
- */
 static bool apply_assignments(struct sh_state *state, struct sh_state *shell,
                               const struct sh_node *node, size_t count, bool exported,
                               char *const words[], int *substatus)
@@ -294,12 +284,11 @@ static bool apply_assignments(struct sh_state *state, struct sh_state *shell,
         char *value = sh_expand_assignment(state, raw, substatus);
         bool ok = name && value;
 
-        /* Only a word with another equals sign can hold ${name:=word}. */
         if (ok && shell && strchr(raw, '='))
-            ok = keep_defaults(shell, state, node, i);
+            ok = copy_default_assignments(shell, state, node, i);
         if (ok)
             sh_trace_assignment(state, name, value);
-        ok = ok && sh_var_writable(state, name) && sh_var_set(state, name, value, exported);
+        ok = ok && sh_var_is_writable(state, name) && sh_var_set(state, name, value, exported);
         free(name);
         free(value);
         if (!ok)
@@ -310,10 +299,19 @@ static bool apply_assignments(struct sh_state *state, struct sh_state *shell,
     return true;
 }
 
-/* The status after sh_redir_begin failed for a command run by the shell. */
-static int redirection_failed(struct sh_state *state, int result)
+static int flush_and_redirect(struct sh_state *state, const struct sh_redir *redirs,
+                              struct sh_redir_saved **saved)
 {
-    return result == SH_REDIR_EXPANSION ? sh_compound_abandon(state) : 1;
+    if (fflush(NULL) == EOF)
+        return 1;
+    return sh_redir_apply_temporarily(state, redirs, saved);
+}
+
+static int status_after_failed_redirection(struct sh_state *state, int result)
+{
+    if (result == SH_REDIR_EXPANSION)
+        return sh_stop_after_error(state);
+    return 1;
 }
 
 static bool expand_words(struct sh_state *state, const struct sh_node *node,
@@ -328,10 +326,15 @@ static bool expand_words(struct sh_state *state, const struct sh_node *node,
         || strcmp(node->words[command], "readonly") == 0);
 
     for (size_t i = first; i < node->word_count; i++) {
-        char *name = declaration ? assignment_name(node->words[i]) : NULL;
-        bool ok = name ? sh_expand_declaration(state, node->words[i], fields)
-                       : sh_expand_fields(state, node->words[i], fields, substatus);
+        char *name = NULL;
+        bool ok;
 
+        if (declaration)
+            name = assignment_name(node->words[i]);
+        if (name)
+            ok = sh_expand_declaration(state, node->words[i], fields);
+        else
+            ok = sh_expand_fields(state, node->words[i], fields, substatus);
         free(name);
         if (!ok)
             return false;
@@ -339,7 +342,7 @@ static bool expand_words(struct sh_state *state, const struct sh_node *node,
     return true;
 }
 
-static bool special_builtin(const char *name)
+static bool is_special_builtin(const char *name)
 {
     static const char *const names[] = {
         ":", ".", "break", "continue", "eval", "exec", "exit", "export", "readonly", "return",
@@ -353,48 +356,43 @@ static bool special_builtin(const char *name)
     return false;
 }
 
-/*
- * Run a program in place of the shell, or without one keep the redirections. The
- * shell goes on after an error only if it is interactive.
- */
 static int exec_builtin(struct sh_state *state, char **argv, struct sh_redir_saved *saved)
 {
-    char **command = argv + (argv[1] && strcmp(argv[1], "--") == 0 ? 2 : 1);
+    char **command = argv + sh_first_operand(argv);
     char **env;
     int status = 1;
 
     if (!*command) {
-        sh_redir_keep(saved);
+        sh_redir_make_permanent(saved);
         return 0;
     }
     env = sh_env_build(state);
     if (env) {
         if (state->interactive)
-            sh_history_persist();
+            sh_history_save();
         if (state->jobs)
-            sh_jobs_release(state->jobs);
-        sh_trap_keep_ignored();
+            sh_jobs_give_back_terminal(state->jobs);
+        sh_trap_ignore_again();
         status = execute_external(state, state, command, env, NULL, NULL, false);
         if (state->jobs)
-            sh_jobs_retake(state->jobs);
+            sh_jobs_take_back_terminal(state->jobs);
         sh_env_free(env);
     }
-    sh_redir_end(saved);
+    sh_redir_undo(saved);
     state->exit_requested = !state->interactive;
     return status;
 }
 
-/* special: an error can end the shell. */
-static int builtin(struct sh_state *state, struct sh_state *redir_state,
-                   char **argv, const struct sh_redir *redirs, bool special)
+static int run_builtin(struct sh_state *state, struct sh_state *redir_state,
+                       char **argv, const struct sh_redir *redirs, bool special)
 {
     struct sh_redir_saved *saved = NULL;
-    int status = fflush(NULL) == EOF ? 1 : sh_redir_begin(redir_state, redirs, &saved);
+    int status = flush_and_redirect(redir_state, redirs, &saved);
 
     if (status != 0) {
         if (!state->interactive && special)
             state->exit_requested = true;
-        return redirection_failed(redir_state, status);
+        return status_after_failed_redirection(redir_state, status);
     }
     if (strcmp(argv[0], "exec") == 0)
         return exec_builtin(state, argv, saved);
@@ -404,7 +402,7 @@ static int builtin(struct sh_state *state, struct sh_state *redir_state,
     status &= SH_SPECIAL_ERROR - 1;
     if (fflush(stdout) == EOF && status == 0)
         status = 1;
-    if (sh_redir_end(saved) != 0 && status == 0)
+    if (sh_redir_undo(saved) != 0 && status == 0)
         status = 1;
     clearerr(stdout);
     clearerr(stderr);
@@ -419,11 +417,11 @@ static bool restore_variable(struct sh_state *state, const struct sh_state *befo
     bool ok = true;
 
     sh_var_unset(state, name);
-    /* It is exported only if it was before. */
     state->options &= ~(unsigned)SH_ALLEXPORT;
-    if (old)
-        ok = old->has_value ? sh_var_set(state, name, old->value, old->exported)
-                            : sh_var_export(state, name);
+    if (old && old->has_value)
+        ok = sh_var_set(state, name, old->value, old->exported);
+    else if (old)
+        ok = sh_var_export(state, name);
     state->options = options;
     return ok;
 }
@@ -434,7 +432,7 @@ static int call_function(struct sh_state *state, struct sh_function *function,
     struct sh_state outer = *state;
     int status;
 
-    if (!sh_compound_enter(state))
+    if (!sh_nesting_enter(state))
         return 1;
     state->params = (struct sh_params){.items = argv + 1};
     while (state->params.items[state->params.count])
@@ -442,8 +440,8 @@ static int call_function(struct sh_state *state, struct sh_function *function,
     state->command_line = function->source;
     state->line = function->line;
     state->exec_in_place = false;
-    state->loops = 0;
-    state->functions++;
+    state->loop_depth = 0;
+    state->function_depth++;
     status = sh_execute(state, function->body);
     if (state->jump == SH_JUMP_RETURN)
         state->jump = SH_JUMP_NONE;
@@ -454,9 +452,9 @@ static int call_function(struct sh_state *state, struct sh_function *function,
     state->command_begin = outer.command_begin;
     state->command_end = outer.command_end;
     state->exec_in_place = outer.exec_in_place;
-    state->loops = outer.loops;
-    state->functions = outer.functions;
-    sh_compound_leave(state);
+    state->loop_depth = outer.loop_depth;
+    state->function_depth = outer.function_depth;
+    sh_nesting_leave(state);
     return status;
 }
 
@@ -464,39 +462,40 @@ static int run_function(struct sh_state *state, char **argv, const struct sh_red
 {
     struct sh_function *function = sh_function_acquire(argv[0]);
     struct sh_redir_saved *saved = NULL;
-    int status = fflush(NULL) == EOF ? 1 : sh_redir_begin(state, redirs, &saved);
+    int status = flush_and_redirect(state, redirs, &saved);
 
     if (status != 0) {
         sh_function_release(function);
-        return redirection_failed(state, status);
+        return status_after_failed_redirection(state, status);
     }
     if (state->exec_in_place) {
         state->interactive = false;
-        sh_redir_keep(saved);
+        sh_redir_make_permanent(saved);
         saved = NULL;
     }
     status = call_function(state, function, argv);
     sh_function_release(function);
     if (fflush(NULL) == EOF && status == 0)
         status = 1;
-    return sh_redir_end(saved) != 0 && status == 0 ? 1 : status;
+    if (sh_redir_undo(saved) != 0 && status == 0)
+        status = 1;
+    return status;
 }
 
-/* What is left of a command once the words "command" before it are taken off. */
 struct call {
     char **argv;
-    char **words;  /* All of them. */
-    bool plain;    /* No function, and a special builtin is like any other. */
-    bool standard; /* Search it where the standard utilities are. */
+    char **words;
+    bool plain;
+    bool standard;
 };
 
-static struct call find_call(char **argv)
+static struct call find_what_to_call(char **argv)
 {
     struct call call = {.argv = argv, .words = argv};
 
     while (strcmp(call.argv[0], "command") == 0
         && (call.plain || !sh_function_find("command"))) {
-        size_t skipped = sh_command_prefix(call.argv, &call.standard);
+        size_t skipped = sh_command_name_index(call.argv, &call.standard);
 
         if (skipped == 0)
             break;
@@ -506,17 +505,12 @@ static struct call find_call(char **argv)
     return call;
 }
 
-/* Does the builtin run commands in this shell or set variables of it? */
-static bool needs_shell(const char *name)
+static bool needs_this_shell(const char *name)
 {
-    return special_builtin(name) || strcmp(name, "fc") == 0 || strcmp(name, "read") == 0
+    return is_special_builtin(name) || strcmp(name, "fc") == 0 || strcmp(name, "read") == 0
         || strcmp(name, "getopts") == 0;
 }
 
-/*
- * A command that needs this shell cannot get a copy of the state with the
- * assignments. They are made here and taken back afterwards.
- */
 static int run_here_with_assignments(struct sh_state *state, const struct sh_node *node,
                                      const struct call *call, size_t first)
 {
@@ -526,11 +520,11 @@ static int run_here_with_assignments(struct sh_state *state, const struct sh_nod
     if (!copy_state(&before, state))
         return 1;
     if (!apply_assignments(state, NULL, node, first, true, call->words, NULL))
-        status = sh_compound_abandon(state);
+        status = sh_stop_after_error(state);
     else if (!call->plain && sh_function_find(call->argv[0]))
         status = run_function(state, call->argv, node->redirs);
     else
-        status = builtin(state, state, call->argv, node->redirs, false);
+        status = run_builtin(state, state, call->argv, node->redirs, false);
     for (size_t i = 0; i < first; i++) {
         char *name = assignment_name(node->words[i]);
 
@@ -551,9 +545,9 @@ static int run_with_copy(struct sh_state *state, const struct sh_node *node,
     if (!copy_state(&child, state))
         return 1;
     if (!apply_assignments(&child, state, node, first, true, call->words, NULL)) {
-        status = sh_compound_abandon(state);
+        status = sh_stop_after_error(state);
     } else if (sh_is_builtin(call->argv[0])) {
-        status = builtin(&child, state, call->argv, node->redirs, false);
+        status = run_builtin(&child, state, call->argv, node->redirs, false);
         if (strcmp(call->argv[0], "cd") == 0 && status == 0) {
             const struct sh_var *cwd = sh_var_find(&child, "PWD");
             const struct sh_var *previous = sh_var_find(&child, "OLDPWD");
@@ -563,7 +557,7 @@ static int run_with_copy(struct sh_state *state, const struct sh_node *node,
                 status = 1;
         }
     } else {
-        status = run_external(&child, state, call->argv, node->redirs, call->standard);
+        status = run_external_command(&child, state, call->argv, node->redirs, call->standard);
     }
     sh_state_destroy(&child);
     return status;
@@ -572,42 +566,44 @@ static int run_with_copy(struct sh_state *state, const struct sh_node *node,
 static int run_with_assignments(struct sh_state *state, const struct sh_node *node,
                                 char **argv, size_t first)
 {
-    struct call call = find_call(argv);
+    struct call call = find_what_to_call(argv);
     const char *name = call.argv[0];
-    /* Only the special builtins come before functions. */
-    bool special = !call.plain && special_builtin(name);
+    bool special = !call.plain && is_special_builtin(name);
     bool function = !call.plain && !special && sh_function_find(name);
 
     if (special) {
         if (!apply_assignments(state, NULL, node, first, true, call.words, NULL))
-            return sh_compound_abandon(state);
-        return builtin(state, state, call.argv, node->redirs, true);
+            return sh_stop_after_error(state);
+        return run_builtin(state, state, call.argv, node->redirs, true);
     }
+    if (first > 0 && (function || needs_this_shell(name)))
+        return run_here_with_assignments(state, node, &call, first);
     if (first > 0)
-        return function || needs_shell(name) ? run_here_with_assignments(state, node, &call, first)
-                                             : run_with_copy(state, node, &call, first);
+        return run_with_copy(state, node, &call, first);
     sh_trace(state, call.words);
     if (function)
         return run_function(state, call.argv, node->redirs);
     if (sh_is_builtin(name))
-        return builtin(state, state, call.argv, node->redirs, false);
-    return run_external(state, state, call.argv, node->redirs, call.standard);
+        return run_builtin(state, state, call.argv, node->redirs, false);
+    return run_external_command(state, state, call.argv, node->redirs, call.standard);
 }
 
 static int run_without_command(struct sh_state *state, const struct sh_node *node,
                                size_t count, int status)
 {
     struct sh_redir_saved *saved = NULL;
-    int result = sh_redir_begin(state, node->redirs, &saved);
+    int result = sh_redir_apply_temporarily(state, node->redirs, &saved);
 
     if (result != 0)
-        return redirection_failed(state, result);
+        return status_after_failed_redirection(state, result);
     if (!apply_assignments(state, NULL, node, count, false, NULL, &status))
-        status = sh_compound_abandon(state);
-    return sh_redir_end(saved) != 0 ? 1 : status;
+        status = sh_stop_after_error(state);
+    if (sh_redir_undo(saved) != 0)
+        return 1;
+    return status;
 }
 
-static int command(struct sh_state *state, const struct sh_node *node)
+static int execute_simple_command(struct sh_state *state, const struct sh_node *node)
 {
     size_t first = 0;
     struct sh_fields fields = {0};
@@ -616,7 +612,6 @@ static int command(struct sh_state *state, const struct sh_node *node)
     int status;
     bool expanded;
 
-    /* The scope of the process substitutions of this command. */
     sh_procsub_scope_begin(&scope, node->redirs);
     while (first < node->word_count) {
         char *name = assignment_name(node->words[first]);
@@ -626,11 +621,10 @@ static int command(struct sh_state *state, const struct sh_node *node)
         first++;
     }
     expanded = expand_words(state, node, first, &fields, &substatus);
-    /* Whatever is not another exit makes the next one warn again. */
     if (!expanded || fields.count == 0 || strcmp(fields.items[0], "exit") != 0)
         state->exit_warning = false;
     if (!expanded)
-        status = sh_compound_abandon(state);
+        status = sh_stop_after_error(state);
     else if (fields.count == 0)
         status = run_without_command(state, node, first, substatus);
     else
@@ -640,12 +634,12 @@ static int command(struct sh_state *state, const struct sh_node *node)
     return status;
 }
 
-static bool control_node(const struct sh_node *node)
+static bool is_control_node(const struct sh_node *node)
 {
     return node->kind == SH_SEQUENCE || node->kind == SH_IF_AND || node->kind == SH_IF_OR;
 }
 
-static bool take_right(const struct sh_node *node, int status)
+static bool should_run_right_side(const struct sh_node *node, int status)
 {
     return node->kind == SH_SEQUENCE || (node->kind == SH_IF_AND && status == 0)
         || (node->kind == SH_IF_OR && status != 0);
@@ -659,21 +653,20 @@ static int execute_compound(struct sh_state *state, const struct sh_node *node)
     int status;
 
     state->runs_in_own_process = false;
-    /* The scope of the process substitutions of this command. */
     sh_procsub_scope_begin(&scope, node->redirs);
-    status = fflush(NULL) == EOF ? 1 : sh_redir_begin(state, node->redirs, &saved);
+    status = flush_and_redirect(state, node->redirs, &saved);
     if (status != 0) {
-        status = redirection_failed(state, status);
-        sh_compound_failed(state);
+        status = status_after_failed_redirection(state, status);
+        sh_apply_errexit(state);
     } else {
         if (runs_in_own_process) {
-            sh_redir_keep(saved);
+            sh_redir_make_permanent(saved);
             saved = NULL;
         }
-        status = sh_compound_run(state, node);
+        status = sh_run_compound(state, node);
         if (fflush(NULL) == EOF)
             status = 1;
-        if (sh_redir_end(saved) != 0)
+        if (sh_redir_undo(saved) != 0)
             status = 1;
     }
     sh_procsub_scope_end(&scope);
@@ -705,14 +698,14 @@ static int execute_subshell(struct sh_state *state, const struct sh_node *node)
         if (pid == 0) {
             struct sh_jobs local;
 
-            sh_trap_enter_child(state);
-            sh_redir_enter_child();
+            sh_trap_reset_in_child(state);
+            sh_redir_close_saved_in_child();
             sh_jobs_destroy(jobs);
             sh_jobs_init(&local, -1);
             state->jobs = &local;
             state->interactive = false;
             state->runs_in_own_process = true;
-            _exit(sh_trap_finish(state, execute_compound(state, node)));
+            _exit(sh_trap_run_exit(state, execute_compound(state, node)));
         }
         if (pid < 0) {
             perror("42sh: fork");
@@ -727,28 +720,29 @@ static int execute_subshell(struct sh_state *state, const struct sh_node *node)
     return status;
 }
 
-static int execute_leaf(struct sh_state *state, const struct sh_node *node)
+static int execute_single_node(struct sh_state *state, const struct sh_node *node)
 {
     if (node->kind == SH_COMMAND) {
         state->command_begin = node->begin;
         state->command_end = node->end;
-        return command(state, node);
+        return execute_simple_command(state, node);
     }
     if (node->kind == SH_GROUP)
         return execute_compound(state, node);
     state->exit_warning = false;
     if (node->kind == SH_NOT) {
-        state->tested++;
+        state->errexit_suspended++;
         sh_execute(state, node->left);
-        state->tested--;
-        return state->jump == SH_JUMP_NONE && !state->exit_requested
-            ? state->last_status == 0 : state->last_status;
+        state->errexit_suspended--;
+        if (state->jump != SH_JUMP_NONE || state->exit_requested)
+            return state->last_status;
+        return state->last_status == 0;
     }
     if (node->kind == SH_IF || node->kind == SH_WHILE || node->kind == SH_UNTIL
         || node->kind == SH_FOR || node->kind == SH_CASE)
         return execute_compound(state, node);
     if (node->kind == SH_FUNCTION)
-        return sh_compound_define(state, node);
+        return sh_define_function(state, node);
     if (node->kind == SH_SUBSHELL) {
         state->command_begin = node->begin;
         state->command_end = node->end;
@@ -768,22 +762,21 @@ static int execute_leaf(struct sh_state *state, const struct sh_node *node)
     return 2;
 }
 
-/* Is it a command that a failure of ends the shell with errexit? */
-static bool is_checked(const struct sh_node *node)
+static bool is_checked_by_errexit(const struct sh_node *node)
 {
     return node->kind == SH_COMMAND || node->kind == SH_PIPELINE || node->kind == SH_SUBSHELL;
 }
 
 int sh_execute(struct sh_state *state, const struct sh_node *node)
 {
-    size_t conditions = 0; /* The lists in parents whose left side runs. */
+    size_t conditions = 0;
     const struct sh_node **parents = NULL;
     size_t used = 0;
     size_t capacity = 0;
 
     while (node && !state->exit_requested && state->jump == SH_JUMP_NONE
         && (state->started_interactive || !sh_option_on(state, SH_NOEXEC))) {
-        if (control_node(node)) {
+        if (is_control_node(node)) {
             if (used == capacity) {
                 size_t next = capacity ? capacity * 2 : 16;
                 const struct sh_node **grown = NULL;
@@ -803,18 +796,18 @@ int sh_execute(struct sh_state *state, const struct sh_node *node)
             node = node->left;
             continue;
         }
-        state->tested += conditions > 0;
-        state->last_status = execute_leaf(state, node);
-        state->tested -= conditions > 0;
-        if (state->last_status != 0 && conditions == 0 && is_checked(node))
-            sh_compound_failed(state);
-        sh_compound_check(state);
+        state->errexit_suspended += conditions > 0;
+        state->last_status = execute_single_node(state, node);
+        state->errexit_suspended -= conditions > 0;
+        if (state->last_status != 0 && conditions == 0 && is_checked_by_errexit(node))
+            sh_apply_errexit(state);
+        sh_handle_interruption(state);
         node = NULL;
         while (used && !node) {
             const struct sh_node *parent = parents[--used];
 
             conditions -= parent->kind != SH_SEQUENCE;
-            if (take_right(parent, state->last_status))
+            if (should_run_right_side(parent, state->last_status))
                 node = parent->right;
         }
     }
