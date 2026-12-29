@@ -257,6 +257,11 @@ static enum sh_parse_result lex_operator(struct lexer *lx)
             return lex_emit(lx, operators[i].kind, begin);
         if (operators[i].second == lx->source[lx->pos]) {
             lx->pos++;
+            if (operators[i].kind == SH_HEREDOC
+                && lx->source[lx->pos] == '-') {
+                lx->pos++;
+                return lex_emit(lx, SH_HEREDOC_STRIP, begin);
+            }
             return lex_emit(lx, operators[i].kind, begin);
         }
     }

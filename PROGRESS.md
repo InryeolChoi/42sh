@@ -15,6 +15,7 @@ This ledger tracks independently verified coverage by requirement row. Passing a
 - PRs #3, #18, #19 and #20 cover foundation, variable state, parser and basic runtime. Linux and macOS regular CI and Linux ASan/UBSan passed on their verified revisions.
 - Pipeline and redirection branch, Issue #6, has local strict, ASan/UBSan, 11 redirection cases, and 128 pipelines under an FD limit of 32. Its independent QA and remote CI are tracked with its PR.
 - Builtins, Issue #7, has a branch checkpoint and initial end-to-end tests. POSIX option coverage remains open.
+- Issue #29 implements tab-stripping here-documents (`<<-`) with parser, Bash-differential, and interactive PTY coverage. Strict, sanitizer, descriptor, and PTY checks are recorded in the issue handoff.
 
 ## Rework and agents
 

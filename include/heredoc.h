@@ -6,6 +6,7 @@
 struct sh_pending_heredoc {
     char *body;
     bool expand;
+    bool strip;
     struct sh_pending_heredoc *next;
 };
 
