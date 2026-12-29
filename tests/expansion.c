@@ -102,6 +102,12 @@ void sh_option_letters(const struct sh_state *state, char letters[SH_OPTION_LETT
 }
 
 /* Traps matter only to children that run a list, so they are not linked. */
+bool sh_trap_is_set(int signal)
+{
+    (void)signal;
+    return false;
+}
+
 void sh_trap_enter_child(void)
 {
 }
