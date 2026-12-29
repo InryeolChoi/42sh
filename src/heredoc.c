@@ -71,6 +71,18 @@ static bool continued(const char *line, size_t length)
     return slashes % 2 != 0;
 }
 
+static void strip_tabs(char *line, size_t *length)
+{
+    size_t offset = 0;
+
+    while (offset < *length && line[offset] == '\t')
+        offset++;
+    if (offset) {
+        memmove(line, line + offset, *length - offset);
+        *length -= offset;
+    }
+}
+
 static enum sh_parse_result read_body(struct sh_pending_heredoc *doc, const char *word,
                                       FILE *source, bool interactive)
 {
@@ -106,6 +118,8 @@ static enum sh_parse_result read_body(struct sh_pending_heredoc *doc, const char
         }
         if (join)
             continue;
+        if (doc->strip)
+            strip_tabs(logical.text, &logical.used);
         length = logical.used;
         if (length && logical.text[length - 1] == '\n')
             length--;
@@ -138,13 +152,16 @@ enum sh_parse_result sh_collect_heredocs(struct sh_heredocs *docs,
         struct sh_pending_heredoc *doc;
         enum sh_parse_result result;
 
-        if (tokens->items[i].kind != SH_HEREDOC || tokens->items[i + 1].kind != SH_WORD)
+        if ((tokens->items[i].kind != SH_HEREDOC
+                && tokens->items[i].kind != SH_HEREDOC_STRIP)
+            || tokens->items[i + 1].kind != SH_WORD)
             continue;
         if (ordinal++ < docs->count)
             continue;
         doc = calloc(1, sizeof(*doc));
         if (!doc)
             return SH_PARSE_NOMEM;
+        doc->strip = tokens->items[i].kind == SH_HEREDOC_STRIP;
         result = read_body(doc, tokens->items[i + 1].text, source, interactive);
         if (result != SH_PARSE_OK) {
             free(doc);
@@ -199,6 +216,7 @@ enum sh_parse_result sh_attach_heredocs(struct sh_node *node, const struct sh_he
             }
             redir->heredoc = doc->body;
             redir->heredoc_expand = doc->expand;
+            redir->heredoc_strip = doc->strip;
             doc->body = NULL;
             doc = doc->next;
         }

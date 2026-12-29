@@ -73,7 +73,8 @@ static void check(bool ok, const char *what, const char *source)
 }
 
 static const char *const token_names[] = {
-    "", "NL", ";", "&", "&&", "||", "|", "<", ">", ">>", "<<", "<&", ">&", "END", "(", ")"
+    "", "NL", ";", "&", "&&", "||", "|", "<", ">", ">>", "<<", "<<-", "<&", ">&",
+    "END", "(", ")"
 };
 
 static char dump[4096];
@@ -112,7 +113,8 @@ static void put_node(const struct sh_node *node)
     if (node->words[node->word_count] != NULL)
         put(" UNTERMINATED");
     for (const struct sh_redir *r = node->redirs; r; r = r->next)
-        put(" %d%s[%s]%s", r->fd, token_names[r->kind], r->word,
+        put(" %d%s[%s]%s", r->fd,
+            r->heredoc_strip ? "<<-" : token_names[r->kind], r->word,
             r->heredoc ? "!" : "");
     put("}");
 }
@@ -211,6 +213,7 @@ static void test_lexer(void)
         ";@9-10 e@10-11 &@11-12 f@12-13 NL@13-14 END@14-14");
     lexes("<a>b>>c<<d<&3>&4", "<@0-1 a@1-2 >@2-3 b@3-4 >>@4-6 c@6-7 <<@7-9 "
         "d@9-10 <&@10-12 3@12-13 >&@13-15 4@15-16 END@16-16");
+    lexes("<<-E <<- -E", "<<-@0-3 E@3-4 <<-@5-8 -E@9-11 END@11-11");
     lexes("a #b 'c\nd", "a@0-1 NL@7-8 d@8-9 END@9-9");
     lexes("a#b ;#c", "a#b@0-3 ;@4-5 END@7-7");
     lexes("#a\\\nb", "NL@3-4 b@4-5 END@5-5");
@@ -276,6 +279,7 @@ static void test_parser(void)
     parses("a 2>&1>b", "{[a] 2>&[1] 1>[b]}");
     parses("a<&3<&4>&5", "{[a] 0<&[3] 0<&[4] 1>&[5]}");
     parses("a<<'E F' 3<<\\E", "{[a] 0<<['E F'] 3<<[\\E]}");
+    parses("a<<-E 3<<-'F'", "{[a] 0<<-[E] 3<<-['F']}");
     parses("a 2>b", "{[a] 2>[b]}");
     parses("a 2 >b", "{[a] [2] 1>[b]}");
     parses("a2>b", "{[a2] 1>[b]}");
