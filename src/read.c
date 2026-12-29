@@ -2,6 +2,7 @@
 #include "candidates.h"
 #include "editor.h"
 #include "jobs.h"
+#include "prompt.h"
 #include "trap.h"
 
 #include <errno.h>
@@ -63,7 +64,7 @@ static void add_byte(struct input *input, char byte, bool quoted)
 }
 
 /* Read up to the delimiter. Returns 0 there, or why it was not reached. */
-static int read_line(struct input *input, int delimiter, bool raw, bool prompt,
+static int read_line(struct input *input, int delimiter, bool raw, const char *prompt,
     const sigset_t *while_waiting)
 {
     bool quoted = false;
@@ -78,8 +79,7 @@ static int read_line(struct input *input, int delimiter, bool raw, bool prompt,
         if (quoted) {
             quoted = false;
             if (byte == '\n') {
-                if (prompt)
-                    fputs("> ", stderr);
+                fputs(prompt, stderr);
                 continue;
             }
             if (byte != '\0')
@@ -207,14 +207,18 @@ static int read_for_user(struct sh_state *state, struct input *input,
 {
     sigset_t interrupt;
     sigset_t before;
+    char *prompt;
     int result;
 
     if (!state->interactive)
-        return read_line(input, options->delimiter, options->raw, false, NULL);
+        return read_line(input, options->delimiter, options->raw, "", NULL);
+    prompt = isatty(STDIN_FILENO) ? sh_prompt(state, "PS2") : NULL;
     sigemptyset(&interrupt);
     sigaddset(&interrupt, SIGINT);
     sigprocmask(SIG_BLOCK, &interrupt, &before);
-    result = read_line(input, options->delimiter, options->raw, isatty(STDIN_FILENO), &before);
+    result = read_line(input, options->delimiter, options->raw, prompt ? prompt : "",
+        &before);
+    free(prompt);
     sigprocmask(SIG_SETMASK, &before, NULL);
     return result;
 }

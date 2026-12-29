@@ -277,12 +277,11 @@ static int diagnostic(const char *command, const char *subject, const char *mess
     return 1;
 }
 
-/* In a form that the shell can read again. */
+/* As an operand of alias that the shell can read again. */
 static int print(const struct alias *alias)
 {
-    const char *options = *alias->name == '-' ? "-- " : "";
     const char *value = alias->value;
-    bool ok = dprintf(STDOUT_FILENO, "alias %s%s='", options, alias->name) >= 0;
+    bool ok = dprintf(STDOUT_FILENO, "%s='", alias->name) >= 0;
 
     while (ok && *value) {
         int length = (int)strcspn(value, "'");

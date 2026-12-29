@@ -19,6 +19,9 @@ int sh_compound_define(struct sh_state *state, const struct sh_node *node);
  */
 int sh_compound_abandon(struct sh_state *state);
 
+/* A command failed: with errexit that ends the shell, unless it was tested. */
+void sh_compound_failed(struct sh_state *state);
+
 /* Notice what interrupts the commands of an interactive shell, after each. */
 void sh_compound_check(struct sh_state *state);
 

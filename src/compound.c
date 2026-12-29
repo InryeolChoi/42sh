@@ -3,6 +3,7 @@
 #include "expansion.h"
 #include "function.h"
 #include "jobs.h"
+#include "options.h"
 #include "trap.h"
 
 #include <errno.h>
@@ -22,6 +23,12 @@ int sh_compound_abandon(struct sh_state *state)
     else
         state->exit_requested = true;
     return 1;
+}
+
+void sh_compound_failed(struct sh_state *state)
+{
+    if (state->jump == SH_JUMP_NONE && state->tested == 0 && sh_option_on(state, SH_ERREXIT))
+        state->exit_requested = true;
 }
 
 bool sh_compound_enter(struct sh_state *state)
@@ -52,8 +59,12 @@ void sh_compound_check(struct sh_state *state)
             state->jobs->interruption = 0;
     }
     sh_trap_run(state);
-    if (!state->interactive)
+    if (!state->interactive) {
+        /* The keyboard reached only the job in a process group of its own. */
+        if (signal == SIGINT && !sh_trap_is_set(SIGINT))
+            state->exit_requested = true;
         return;
+    }
     if (sh_editor_take_interrupt() && !sh_trap_is_set(SIGINT)) {
         signal = SIGINT;
         state->last_status = 128 + SIGINT;
@@ -103,7 +114,9 @@ static int run_while(struct sh_state *state, const struct sh_node *node)
     for (;;) {
         bool jumped;
 
+        state->tested++;
         sh_execute(state, parts->left);
+        state->tested--;
         jumped = state->jump != SH_JUMP_NONE;
         if (loop_ends(state))
             return state->jump == SH_JUMP_NONE && !state->exit_requested ? 0
@@ -176,10 +189,16 @@ static bool choose_item(struct sh_state *state, const struct sh_node *node,
 static int run_case(struct sh_state *state, const struct sh_node *node)
 {
     const struct sh_node *item;
+    int status = 0;
 
     if (!choose_item(state, node, &item))
         return sh_compound_abandon(state);
-    return item && item->left ? sh_execute(state, item->left) : 0;
+    for (; item; item = item->right) {
+        status = item->left ? sh_execute(state, item->left) : 0;
+        if (!item->falls_through || state->jump != SH_JUMP_NONE || state->exit_requested)
+            break;
+    }
+    return status;
 }
 
 static int run_if(struct sh_state *state, const struct sh_node *node)
@@ -187,8 +206,11 @@ static int run_if(struct sh_state *state, const struct sh_node *node)
     for (;;) {
         const struct sh_node *parts = node->left;
         const struct sh_node *otherwise = parts->right->right;
-        int status = sh_execute(state, parts->left);
+        int status;
 
+        state->tested++;
+        status = sh_execute(state, parts->left);
+        state->tested--;
         if (state->jump != SH_JUMP_NONE || state->exit_requested)
             return status;
         if (status == 0)

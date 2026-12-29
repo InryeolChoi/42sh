@@ -10,6 +10,7 @@
  */
 #include "expansion.h"
 #include "heredoc.h"
+#include "options.h"
 #include "trap.h"
 
 #include <errno.h>
@@ -93,7 +94,20 @@ char *sh_capture_expansion(const struct sh_state *read_only, const char **raw,
     return strndup(start + 1, (size_t)(close - start) - 1);
 }
 
+/* Options are not linked here: none is on. */
+void sh_option_letters(const struct sh_state *state, char letters[SH_OPTION_LETTERS])
+{
+    letters[0] = state->interactive ? 'i' : '\0';
+    letters[1] = '\0';
+}
+
 /* Traps matter only to children that run a list, so they are not linked. */
+bool sh_trap_is_set(int signal)
+{
+    (void)signal;
+    return false;
+}
+
 void sh_trap_enter_child(void)
 {
 }
@@ -519,7 +533,9 @@ static void test_vector(void)
     deep[used] = '\0';
     check(!sh_expand_fields(&state, deep, &result, NULL), "nesting", "${u:-...");
     sh_fields_destroy(&result);
+    /* A long pattern is matched, and stays if there is no such file. */
     memset(deep, '*', used);
+    deep[used - 1] = '\001';
     check(sh_expand_fields(&state, deep, &result, NULL) && result.count == 1
         && strlen(result.items[0]) == used, "long pattern", "***...");
     sh_fields_destroy(&result);

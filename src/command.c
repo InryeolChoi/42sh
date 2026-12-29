@@ -81,10 +81,6 @@ int sh_type_builtin(const struct sh_state *state, char *const argv[])
     size_t first = argv[1] && strcmp(argv[1], "--") == 0 ? 2 : 1;
     int status = 0;
 
-    if (!argv[first]) {
-        fputs("42sh: type: missing operand\n", stderr);
-        return 1;
-    }
     for (size_t i = first; argv[i]; i++) {
         int error = describe(state, argv[i], false, false);
 
