@@ -3,33 +3,166 @@
 #include <assert.h>
 #include <string.h>
 
-static void expect(struct sh_state *state, const char *source, intmax_t expected)
-{
-    intmax_t result;
+static struct sh_state state;
 
-    assert(sh_arithmetic(state, source, &result));
-    assert(result == expected);
+static void set(const char *name, const char *value)
+{
+    assert(sh_var_set(&state, name, value, false));
+}
+
+static intmax_t eval(const char *source)
+{
+    intmax_t result = 0;
+    const char *error = NULL;
+
+    assert(sh_arithmetic(&state, &state, source, &result, &error));
+    return result;
+}
+
+static bool fails(const char *source)
+{
+    intmax_t result = 0;
+    const char *error = NULL;
+
+    return !sh_arithmetic(&state, &state, source, &result, &error);
+}
+
+static void test_values(void)
+{
+    assert(eval("1") == 1);
+    assert(eval("0") == 0);
+    assert(eval(" 42 ") == 42);
+    assert(eval("") == 0);
+    assert(eval("1+2") == 3);
+    assert(eval("12 + 14 / 3 * 2 - 7 % 4") == 17);
+    assert(eval("(2 + 3) * -2") == -10);
+    assert(eval("2 * 3 + 4") == 10);
+    assert(eval("2--1") == 3);
+    assert(eval("2 - -1") == 3);
+    assert(eval("10 - 3 - 2") == 5);
+    assert(eval("100 / 10 / 2") == 5);
+    assert(eval("7 % 3") == 1);
+    assert(eval("-5 % 3") == -2);
+    assert(eval("-5 / 2") == -2);
+    assert(eval("5 / 2") == 2);
+    assert(eval("-0") == 0);
+    assert(eval("+5") == 5);
+    assert(eval("1 - -1") == 2);
+    assert(eval("1 - - 1") == 2);
+    assert(eval("1+-1") == 0);
+    assert(eval("1 + +1") == 2);
+    assert(eval(" 010 ") == 8);
+    assert(eval("0x10") == 16);
+    assert(eval("0x1f") == 31);
+    assert(eval("010 + 0x10") == 24);
+}
+
+static void test_comparisons(void)
+{
+    assert(eval("2 < 3") == 1);
+    assert(eval("3 < 2") == 0);
+    assert(eval("2 <= 2") == 1);
+    assert(eval("3 <= 2") == 0);
+    assert(eval("2 > 1") == 1);
+    assert(eval("1 > 2") == 0);
+    assert(eval("2 >= 2") == 1);
+    assert(eval("1 >= 2") == 0);
+    assert(eval("2 == 2") == 1);
+    assert(eval("2 == 3") == 0);
+    assert(eval("2 != 3") == 1);
+    assert(eval("2 != 2") == 0);
+    assert(eval("1 == 1 > 0") == 1);
+    assert(eval("5 > 3 == 1") == 1);
+    assert(eval("1 && 1") == 1);
+    assert(eval("1 && 0") == 0);
+    assert(eval("0 || 1") == 1);
+    assert(eval("0 || 0") == 0);
+    assert(eval("3 && 4") == 1);
+    assert(eval("1 || 1/0") == 1);
+    assert(eval("0 && 1/0") == 0);
+}
+
+static void test_conditional(void)
+{
+    assert(eval("1 ? 2 : 3") == 2);
+    assert(eval("0 ? 2 : 3") == 3);
+    assert(eval("1 ? 2 : 3 ? 4 : 5") == 2);
+    assert(eval("0 ? 2 : 3 ? 4 : 5") == 4);
+    assert(eval("0 ? 1/0 : 2") == 2);
+    assert(eval("1 ? 2 : 1/0") == 2);
+}
+
+static void test_variables(void)
+{
+    assert(eval("v") == 0);
+    set("v", "5");
+    assert(eval("v") == 5);
+    assert(eval("v + 1") == 6);
+    assert(eval("v * 2") == 10);
+    assert(eval("v++") == 5);
+    assert(strcmp(sh_var_find(&state, "v")->value, "6") == 0);
+    assert(eval("v--") == 6);
+    assert(strcmp(sh_var_find(&state, "v")->value, "5") == 0);
+    assert(eval("++v") == 6);
+    assert(strcmp(sh_var_find(&state, "v")->value, "6") == 0);
+    assert(eval("--v") == 5);
+    assert(strcmp(sh_var_find(&state, "v")->value, "5") == 0);
+    assert(eval("v++ + v++") == 11);
+    assert(strcmp(sh_var_find(&state, "v")->value, "7") == 0);
+    set("empty", "");
+    assert(eval("empty") == 0);
+    assert(eval("empty + 1") == 1);
+    set("hex", "0x10");
+    assert(eval("hex") == 16);
+    set("oct", "010");
+    assert(eval("oct") == 8);
+}
+
+static void test_side_effects(void)
+{
+    intmax_t result = 0;
+    const char *error = NULL;
+
+    set("a", "1");
+    assert(eval("a++ + a++") == 3);
+    assert(strcmp(sh_var_find(&state, "a")->value, "3") == 0);
+    /* A variable that is not set is created by an increment. */
+    sh_var_unset(&state, "fresh");
+    assert(eval("fresh++") == 0);
+    assert(strcmp(sh_var_find(&state, "fresh")->value, "1") == 0);
+    /* A read-only state cannot change a variable. */
+    set("ro", "1");
+    assert(!sh_arithmetic(&state, NULL, "ro++", &result, &error));
+    assert(error != NULL);
+    assert(strcmp(sh_var_find(&state, "ro")->value, "1") == 0);
+    assert(sh_arithmetic(&state, NULL, "ro + 1", &result, &error));
+    assert(result == 2);
+}
+
+static void test_errors(void)
+{
+    assert(fails("1 / 0"));
+    assert(fails("1 % 0"));
+    assert(fails("2 +"));
+    assert(fails("3++"));
+    assert(fails("(1"));
+    assert(fails("1)"));
+    assert(fails("&& 1"));
+    assert(fails("1 1"));
+    assert(fails("9223372036854775807 + 1"));
+    assert(fails("-9223372036854775807 - 2"));
+    assert(fails("99999999999999999999"));
 }
 
 int main(void)
 {
-    struct sh_state state;
-    intmax_t value;
-
     assert(sh_state_init(&state, NULL));
-    expect(&state, "12 + 14 / 3 * 2 - 7 % 4", 17);
-    expect(&state, "2 < 3 && 3 <= 3 && 4 >= 1 && 4 > 0", 1);
-    expect(&state, "2 == 2 && 2 != 3", 1);
-    expect(&state, "0 && 1 / 0", 0);
-    expect(&state, "9 || ++a", 1);
-    assert(!sh_var_find(&state, "a"));
-    expect(&state, "++a + a++", 2);
-    expect(&state, "--a + a--", 2);
-    assert(strcmp(sh_var_find(&state, "a")->value, "0") == 0);
-    expect(&state, "(2 + 3) * -2", -10);
-    assert(!sh_arithmetic(&state, "1 / 0", &value));
-    assert(!sh_arithmetic(&state, "2 +", &value));
-    assert(!sh_arithmetic(&state, "3++", &value));
+    test_values();
+    test_comparisons();
+    test_conditional();
+    test_variables();
+    test_side_effects();
+    test_errors();
     sh_state_destroy(&state);
     return 0;
 }

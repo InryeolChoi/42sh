@@ -1,8 +1,10 @@
 #include "expansion.h"
+#include "arithmetic.h"
 #include "heredoc.h"
 
 #include <fnmatch.h>
 #include <glob.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <pwd.h>
 #include <stdarg.h>
@@ -38,7 +40,7 @@ struct cells {
     size_t capacity;
 };
 
-enum quoting { UNQUOTED, DOUBLE_QUOTED, HEREDOC_BODY };
+enum quoting { UNQUOTED, DOUBLE_QUOTED, HEREDOC_BODY, ARITHMETIC };
 
 /* Bounds the C stack used by ${a:-${b:-...}}. */
 #define MAX_DEPTH 500
@@ -55,6 +57,10 @@ struct expansion {
 };
 
 static bool scan_text(struct expansion *ex, enum quoting quoting, bool braced);
+
+static char *expand_to_string(const struct sh_state *state,
+    struct sh_state *assignable, const char *raw, enum quoting quoting,
+    bool assignment, int *status, unsigned depth);
 
 static bool fail(const char *format, ...)
 {
@@ -489,6 +495,55 @@ static bool skip_substitution(struct expansion *ex)
     return true;
 }
 
+/* An arithmetic expansion is "$((" and not "$( (", which is a subshell. */
+static bool at_arithmetic(const char *text)
+{
+    return text[0] == '$' && text[1] == '(' && text[2] == '(';
+}
+
+/*
+ * The text inside "$((" and the closing "))" is expanded as if it were in
+ * double quotes, and then evaluated. The result is a decimal number.
+ */
+static bool scan_arithmetic(struct expansion *ex, enum quoting quoting)
+{
+    const char *end = sh_substitution_end(ex->input);
+    char *raw = NULL;
+    char *expression = NULL;
+    char text[32];
+    intmax_t value = 0;
+    const char *error = NULL;
+    bool ok;
+
+    if (!end)
+        return fail("unterminated arithmetic expansion");
+    if (end - ex->input < 5)
+        return fail("unterminated arithmetic expansion");
+    if (ex->depth + 1 >= MAX_DEPTH)
+        return fail("expansion nested too deeply");
+    if (ex->skipping) {
+        ex->input = end;
+        return true;
+    }
+    /* The text between "$((" and "))". */
+    raw = strndup(ex->input + 3, (size_t)(end - ex->input) - 5);
+    if (!raw)
+        return out_of_memory();
+    expression = expand_to_string(ex->state, ex->assignable, raw, ARITHMETIC,
+        false, ex->status, ex->depth + 1);
+    free(raw);
+    if (!expression)
+        return false;
+    ok = sh_arithmetic(ex->state, ex->assignable, expression, &value, &error);
+    free(expression);
+    if (!ok)
+        return fail("arithmetic: %s", error ? error : "syntax error");
+    snprintf(text, sizeof text, "%" PRIdMAX, value);
+    ex->input = end;
+    return append(ex, text, strlen(text),
+        quoting == UNQUOTED ? RESULT : QUOTED);
+}
+
 static bool scan_substitution(struct expansion *ex, enum quoting quoting)
 {
     char *output;
@@ -591,6 +646,8 @@ static bool scan_text(struct expansion *ex, enum quoting quoting, bool braced)
             break;
         if (c == '\\') {
             ok = scan_backslash(ex, quoting, braced, origin);
+        } else if (at_arithmetic(ex->input)) {
+            ok = scan_arithmetic(ex, quoting);
         } else if (at_substitution(ex->input)) {
             ok = scan_substitution(ex, quoting);
         } else if (c == '$') {
@@ -613,10 +670,11 @@ static bool scan_text(struct expansion *ex, enum quoting quoting, bool braced)
 
 static char *expand_to_string(const struct sh_state *state,
     struct sh_state *assignable, const char *raw, enum quoting quoting,
-    bool assignment, int *status)
+    bool assignment, int *status, unsigned depth)
 {
     struct expansion ex = {.state = state, .assignable = assignable,
-        .input = raw, .assignment = assignment, .status = status};
+        .input = raw, .assignment = assignment, .status = status,
+        .depth = depth};
     char *text = NULL;
 
     if (scan_text(&ex, quoting, false))
@@ -627,23 +685,24 @@ static char *expand_to_string(const struct sh_state *state,
 
 char *sh_expand_word(const struct sh_state *state, const char *raw)
 {
-    return expand_to_string(state, NULL, raw, UNQUOTED, false, NULL);
+    return expand_to_string(state, NULL, raw, UNQUOTED, false, NULL, 0);
 }
 
 char *sh_expand_heredoc(struct sh_state *state, const char *source)
 {
-    return expand_to_string(state, state, source, HEREDOC_BODY, false, NULL);
+    return expand_to_string(state, state, source, HEREDOC_BODY, false, NULL,
+        0);
 }
 
 char *sh_expand_string(struct sh_state *state, const char *raw)
 {
-    return expand_to_string(state, state, raw, UNQUOTED, false, NULL);
+    return expand_to_string(state, state, raw, UNQUOTED, false, NULL, 0);
 }
 
 char *sh_expand_assignment(struct sh_state *state, const char *raw,
     int *status)
 {
-    return expand_to_string(state, state, raw, UNQUOTED, true, status);
+    return expand_to_string(state, state, raw, UNQUOTED, true, status, 0);
 }
 
 /* Fields */
