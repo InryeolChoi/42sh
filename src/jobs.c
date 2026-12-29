@@ -322,26 +322,42 @@ void sh_jobs_child(struct sh_jobs *jobs, const struct sh_job *job,
     jobs->child = true;
 }
 
-pid_t sh_jobs_fork(struct sh_jobs *jobs, const struct sh_job *job, bool foreground)
+pid_t sh_fork(bool pass, sigset_t *before)
 {
-    sigset_t interrupt;
-    sigset_t before;
+    sigset_t signals;
     pid_t pid;
     int error;
 
-    sigemptyset(&interrupt);
-    sigaddset(&interrupt, SIGINT);
-    sigprocmask(SIG_BLOCK, &interrupt, &before);
+    sigemptyset(&signals);
+    sigaddset(&signals, SIGINT);
+    sigprocmask(SIG_BLOCK, &signals, before);
     pid = fork();
+    if (pid == 0)
+        return 0;
     error = errno;
+    if (pid > 0 && pass && sigpending(&signals) == 0 && sigismember(&signals, SIGINT))
+        kill(pid, SIGINT);
+    sigprocmask(SIG_SETMASK, before, NULL);
+    errno = error;
+    return pid;
+}
+
+pid_t sh_jobs_fork(struct sh_jobs *jobs, const struct sh_job *job, bool foreground)
+{
+    struct sigaction action;
+    sigset_t before;
+    pid_t pid;
+
+    /* In a script with a trap the signal may be meant for the shell alone. */
+    sigaction(SIGINT, NULL, &action);
+    pid = sh_fork(foreground && (jobs->own_signals || action.sa_handler == SIG_DFL), &before);
     if (pid == 0) {
         /* This also drops one that has come. */
         if (!foreground)
             set_signal(SIGINT, SIG_IGN);
         sh_jobs_child(jobs, job, foreground);
+        sigprocmask(SIG_SETMASK, &before, NULL);
     }
-    sigprocmask(SIG_SETMASK, &before, NULL);
-    errno = error;
     return pid;
 }
 

@@ -134,30 +134,30 @@ check 'cd a b; echo $?' '2'
 check 'cd -x; echo $?' '2'
 check 'cd /none; echo $?' '1'
 check 'type cd | cat' 'cd is a shell builtin'
-check 'sleep 0.3 & jobs | wc -l' '       1'
-check 'sleep 0.3 & jobs | grep -c sleep' '1'
-check 'sleep 0.3 & x=$(jobs); echo "$x" | grep -c sleep' '1'
+check 'sleep 5 & jobs | wc -l | tr -d " "' '1'
+check 'sleep 5 & jobs | grep -c sleep' '1'
+check 'sleep 5 & x=$(jobs); echo "$x" | grep -c sleep' '1'
 check 'sleep 9 & kill $(jobs -p); wait $!; echo $?' '143'
-check 'sleep 0.3 & (jobs) | grep -c sleep' '0
+check 'sleep 5 & (jobs) | grep -c sleep' '0
 status 1'
-check 'sleep 0.3 & (jobs | grep -c sleep)' '0
+check 'sleep 5 & (jobs | grep -c sleep)' '0
 status 1'
-check 'sleep 0.3 & (sleep 0.2 & jobs | grep -c sleep)' '1'
-check 'jobs | wc -l' '       0'
-check 'sleep 0.2 & test $(jobs -p) = $! && echo same' 'same'
+check 'sleep 5 & (sleep 0.2 & jobs | grep -c sleep)' '1'
+check 'jobs | wc -l | tr -d " "' '0'
+check 'sleep 5 & test $(jobs -p) = $! && echo same' 'same'
 check 'sleep 9 & echo $(jobs %1) | grep -c sleep; kill $!' '1'
-check 'sleep 0.2 & echo $(wait $!; echo $?)' '127'
-check 'sleep 0.4 & { jobs; } | grep -c sleep' '0
+check 'sleep 5 & echo $(wait $!; echo $?)' '127'
+check 'sleep 5 & { jobs; } | grep -c sleep' '0
 status 1'
-check 'sleep 0.4 & { sleep 0.3 & jobs; } | grep -c sleep' '1'
-check 'sleep 0.4 & (x=$(jobs); echo "$x") | grep -c sleep' '0
+check 'sleep 5 & { sleep 0.3 & jobs; } | grep -c sleep' '1'
+check 'sleep 5 & (x=$(jobs); echo "$x") | grep -c sleep' '0
 status 1'
-check 'sleep 0.4 & cat <(jobs) | grep -c sleep' '1'
-check 'sleep 0.4 & jobs %1 | grep -c sleep' '1'
+check 'sleep 5 & cat <(jobs) | grep -c sleep' '1'
+check 'sleep 5 & jobs %1 | grep -c sleep' '1'
 check 'sleep 9 & jobs -p | xargs kill; wait $!; echo $?' '143'
-check 'sleep 0.3 & sleep 0.3 & jobs -p | wc -l' '       2'
-check 'sleep 0.3 & echo $(jobs -l) | grep -c $!' '1'
-check 'sleep 0.3 & if true; then jobs; fi | grep -c sleep' '0
+check 'sleep 5 & sleep 5 & jobs -p | wc -l | tr -d " "' '2'
+check 'sleep 5 & echo $(jobs -l) | grep -c $!' '1'
+check 'sleep 5 & if true; then jobs; fi | grep -c sleep' '0
 status 1'
 check 'cat <<$'\''a\tb'\''
 $x

@@ -109,7 +109,7 @@ static void reset_signals(void)
  * keeps a pipe open and the reader sees the end of the file.
  */
 static void run_list(const struct sh_state *state, const char *list,
-    int ends[2], bool output)
+    int ends[2], bool output, const sigset_t *before)
 {
     struct sh_state copy = *state;
     struct sh_jobs jobs;
@@ -130,6 +130,7 @@ static void run_list(const struct sh_state *state, const char *list,
     close(ends[0]);
     close(ends[1]);
     reset_signals();
+    sigprocmask(SIG_SETMASK, before, NULL);
     if (state->interactive)
         signal(SIGTERM, SIG_DFL);
     sh_trap_enter_child();
@@ -659,15 +660,16 @@ char *sh_procsub_create(const struct sh_state *state, const char *list,
     pid_t child;
     int keep;
     char *path;
+    sigset_t before;
 
     /* The child must not inherit output that is still in a buffer. */
     if (fflush(NULL) == EOF)
         return NULL;
     if (!make_pipe(ends))
         return NULL;
-    child = fork();
+    child = sh_fork(state->interactive || !sh_trap_is_set(SIGINT), &before);
     if (child == 0) {
-        run_list(state, list, ends, output);
+        run_list(state, list, ends, output, &before);
         _exit(127);
     }
     if (child < 0) {

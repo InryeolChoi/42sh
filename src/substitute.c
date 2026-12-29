@@ -39,7 +39,8 @@ static bool capture_append(struct captured *output, const char *text, size_t len
     return true;
 }
 
-static void evaluate_child(struct sh_state state, const char *source, const int pipefd[2])
+static void evaluate_child(struct sh_state state, const char *source, const int pipefd[2],
+    const sigset_t *before)
 {
     struct sigaction standard = {.sa_handler = SIG_DFL};
     struct sh_jobs jobs;
@@ -54,6 +55,7 @@ static void evaluate_child(struct sh_state state, const char *source, const int 
     sigemptyset(&standard.sa_mask);
     sigaction(SIGINT, &standard, NULL);
     sigaction(SIGQUIT, &standard, NULL);
+    sigprocmask(SIG_SETMASK, before, NULL);
     if (state.interactive)
         sigaction(SIGTERM, &standard, NULL);
     sh_trap_enter_child();
@@ -96,6 +98,7 @@ static char *read_capture(int fd)
 char *sh_capture_subshell(const struct sh_state *state, const char *source, int *result)
 {
     int pipefd[2];
+    sigset_t before;
     pid_t child;
     int status;
     char *output;
@@ -104,9 +107,9 @@ char *sh_capture_subshell(const struct sh_state *state, const char *source, int 
         return NULL;
     if (state->jobs && state->jobs->first)
         sh_jobs_reap(state->jobs);
-    child = fork();
+    child = sh_fork(state->interactive || !sh_trap_is_set(SIGINT), &before);
     if (child == 0)
-        evaluate_child(*state, source, pipefd);
+        evaluate_child(*state, source, pipefd, &before);
     close(pipefd[1]);
     if (child < 0) {
         close(pipefd[0]);

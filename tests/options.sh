@@ -158,8 +158,10 @@ check_trace 'set -x; x=1 y=2 true' '+ x=1
 + true'
 check_trace 'set -x; f() { true a; }; f b' '+ f b
 + true a'
-check_trace 'set -x; echo a | cat' '+ echo a
-+ cat'
+# Either side can be first.
+check '{ set -x; echo a | cat; } 2>&1 | LC_ALL=C sort' '+ cat
++ echo a
+a'
 check_trace 'PS4="> "; set -x; echo a' '> echo a'
 check_trace 'x=2; PS4="\$x "; set -x; true' '2 true'
 check_trace 'set -x; set +x; echo a' '+ set +x'

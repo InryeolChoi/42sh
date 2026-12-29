@@ -154,9 +154,11 @@ static char *cells_to_string(const struct cell *cells, size_t count)
 static char *make_pattern(const struct cell *cells, size_t count)
 {
     char *text = count < SIZE_MAX / 2 ? malloc(count * 2 + 1) : NULL;
+    char *escaped_pattern = text ? malloc(count * 2 + 1) : NULL;
     size_t length = 0;
 
-    if (!text) {
+    if (!escaped_pattern) {
+        free(text);
         out_of_memory();
         return NULL;
     }
@@ -170,7 +172,9 @@ static char *make_pattern(const struct cell *cells, size_t count)
         text[length++] = cells[i].byte;
     }
     text[length] = '\0';
-    return text;
+    sh_escape_unclosed_brackets(text, escaped_pattern);
+    free(text);
+    return escaped_pattern;
 }
 
 /* Parameters */
