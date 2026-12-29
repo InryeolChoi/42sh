@@ -55,25 +55,25 @@ def background_readers_stop():
 
 def normal_exit_keeps_settings():
     run(b"stty tostop -ixon")
-    settings = run(b"stty -a")
-    assert b" tostop" in settings and b"-tostop" not in settings, settings
+    settings = run(b"stty -a").split()
+    assert b"tostop" in settings and b"-tostop" not in settings, settings
     assert b"-ixon" in settings, settings
     run(b"/bin/echo late &")
     wait_for_state(b"Stopped")
     run(b"kill -9 %%; wait")
     run(b"sh -c 'stty -tostop ixon; exit 3'")
-    settings = run(b"stty -a")
-    assert b"-tostop" in settings and b"-ixon" not in settings, settings
+    settings = run(b"stty -a").split()
+    assert b"-tostop" in settings and b"ixon" in settings, settings
 
 
 def signal_and_stop_restore_settings():
     run(b"sh -c 'stty -ixon; kill -9 $$'")
-    settings = run(b"stty -a")
-    assert b"-ixon" not in settings, settings
+    settings = run(b"stty -a").split()
+    assert b"ixon" in settings, settings
     run(b"sh -c 'stty -ixon; kill -STOP $$; stty -a >&2'")
-    settings = run(b"stty -a")
-    assert b"-ixon" not in settings, settings
-    resumed = run(b"fg")
+    settings = run(b"stty -a").split()
+    assert b"ixon" in settings, settings
+    resumed = run(b"fg").split()
     assert b"-ixon" in resumed, resumed
 
 
