@@ -119,3 +119,21 @@ test "$(cd "$work" && env -i PWD=relative "$shell" -c 'printf "%s" "$PWD"')" = "
 test "$(cd "$work" && env -i PWD=/ "$shell" -c 'printf "%s" "$PWD"')" = "$expected"
 # A PWD that names the current directory is kept.
 test "$(cd "$work" && env -i PWD="$work" "$shell" -c 'printf "%s" "$PWD"')" = "$work"
+
+# The editing modes, which also a shell without a terminal knows.
+test "$("$shell" -c 'set -o; set -o vi; set -o; set -o readline; set -o')" = "$(printf \
+    'emacs\ton\nvi\toff\nemacs\toff\nvi\ton\nemacs\ton\nvi\toff')"
+test "$("$shell" -c 'set -o vi; set +o')" = 'set +o emacs
+set -o vi'
+for mode in vi emacs; do
+    commands=$("$shell" -c "set -o $mode; set +o")
+    for before in vi emacs; do
+        test "$("$shell" -c "set -o $before
+$commands
+set +o")" = "$commands"
+    done
+done
+test "$("$shell" -c 'set -o nothing 2>/dev/null; echo "${?}"; set -x 2>/dev/null; echo "${?}"')" = '2
+2'
+test "$("$shell" -c '(set -o vi); x=$(set -o vi); set +o vi; set +o')" = 'set -o emacs
+set +o vi'

@@ -43,6 +43,15 @@ const char *sh_alias_find(const char *name)
     return alias ? alias->value : NULL;
 }
 
+const char *sh_alias_name(size_t index)
+{
+    const struct alias *alias = aliases;
+
+    while (alias && index-- > 0)
+        alias = alias->next;
+    return alias ? alias->name : NULL;
+}
+
 static void remove_at(struct alias **link)
 {
     struct alias *alias = *link;
@@ -365,6 +374,7 @@ int sh_alias_builtin(char *const argv[])
 
 int sh_unalias_builtin(char *const argv[])
 {
+    bool invalid = false;
     int status = 0;
 
     argv++;
@@ -374,9 +384,9 @@ int sh_unalias_builtin(char *const argv[])
     }
     if (*argv && strcmp(*argv, "--") == 0)
         argv++;
-    else if (*argv && **argv == '-' && (*argv)[1])
-        argv = (char *const[]){NULL};
-    if (!*argv) {
+    else
+        invalid = *argv && **argv == '-' && (*argv)[1];
+    if (invalid || !*argv) {
         fputs("usage: unalias -a | name ...\n", stderr);
         return 2;
     }
