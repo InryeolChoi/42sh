@@ -98,3 +98,24 @@ status=0
 "$shell" -c "exit 7 >'$work/no-such/out'; echo BAD" >"$work/exit" 2>"$work/error" || status=$?
 test "$status" = 1
 test ! -s "$work/exit"
+# The colon builtin succeeds whatever its arguments, and it accepts redirections.
+test "$("$shell" -c ':; echo $?')" = 0
+test "$("$shell" -c 'false; : a b c; echo $?')" = 0
+test "$("$shell" -c 'false; : $((1/1)) x; echo $?')" = 0
+test "$("$shell" -c 'type :')" = ': is a shell builtin'
+"$shell" -c ": >'$work/colon-file'"
+test -f "$work/colon-file"
+# The tests below change directory, so they need the shell's absolute path.
+case $shell in
+    /*) ;;
+    *) shell=$PWD/$shell ;;
+esac
+# With no PWD in the environment, the shell finds the current directory.
+expected=$(cd "$work" && pwd -P)
+test "$(cd "$work" && env -i "$shell" -c 'printf "%s" "$PWD"')" = "$expected"
+# A PWD that does not name the current directory is replaced.
+test "$(cd "$work" && env -i PWD=/nonexistent "$shell" -c 'printf "%s" "$PWD"')" = "$expected"
+test "$(cd "$work" && env -i PWD=relative "$shell" -c 'printf "%s" "$PWD"')" = "$expected"
+test "$(cd "$work" && env -i PWD=/ "$shell" -c 'printf "%s" "$PWD"')" = "$expected"
+# A PWD that names the current directory is kept.
+test "$(cd "$work" && env -i PWD="$work" "$shell" -c 'printf "%s" "$PWD"')" = "$work"

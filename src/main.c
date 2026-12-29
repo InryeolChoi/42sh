@@ -1,4 +1,5 @@
 #include "shell.h"
+#include "builtins.h"
 #include "alias.h"
 #include "editor.h"
 #include "hash.h"
@@ -25,6 +26,11 @@ int main(int argc, char **argv, char **envp)
     }
     if (!sh_state_init(&state, envp)) {
         fputs("42sh: cannot initialize variables\n", stderr);
+        return 1;
+    }
+    if (!sh_init_pwd(&state)) {
+        fputs("42sh: cannot initialize PWD\n", stderr);
+        sh_state_destroy(&state);
         return 1;
     }
     state.interactive = argc == 1 && isatty(STDIN_FILENO);

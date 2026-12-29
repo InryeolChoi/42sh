@@ -117,6 +117,18 @@ static char *logical_current(const struct sh_state *state)
     return current_directory();
 }
 
+bool sh_init_pwd(struct sh_state *state)
+{
+    char *path = logical_current(state);
+    bool ok;
+
+    if (!path)
+        return false;
+    ok = sh_var_set(state, "PWD", path, true);
+    free(path);
+    return ok;
+}
+
 static char *join_path(const char *prefix, size_t length, const char *suffix)
 {
     size_t suffix_length = strlen(suffix);
@@ -570,7 +582,7 @@ static int run_history(struct sh_state *state, const char *source)
 
 bool sh_is_builtin(const char *name)
 {
-    static const char *const commands[] = {"cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test", "wait", "fc", "alias", "unalias", "hash"};
+    static const char *const commands[] = {":", "cd", "echo", "exit", "export", "set", "type", "unset", "jobs", "fg", "bg", "test", "wait", "fc", "alias", "unalias", "hash"};
 
     for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
         if (strcmp(name, commands[i]) == 0)
@@ -581,6 +593,8 @@ bool sh_is_builtin(const char *name)
 
 int sh_run_builtin(struct sh_state *state, char *const argv[])
 {
+    if (strcmp(argv[0], ":") == 0)
+        return 0;
     if (strcmp(argv[0], "cd") == 0)
         return cd_builtin(state, argv);
     if (strcmp(argv[0], "echo") == 0)
