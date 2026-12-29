@@ -321,21 +321,54 @@ pid_t sh_fork_holding_sigint(bool pass, sigset_t *before)
     return pid;
 }
 
-pid_t sh_jobs_fork(struct sh_jobs *jobs, const struct sh_job *job, bool foreground)
+static void stop_ignoring(const struct sh_jobs *jobs, struct sigaction own[SH_JOBS_SIGNALS])
 {
+    for (size_t i = 0; i < SH_JOBS_SIGNALS; i++) {
+        bool restored_in_child = jobs->control || job_signals[i] == SIGINT
+            || job_signals[i] == SIGQUIT || job_signals[i] == SIGTERM;
+
+        sigaction(job_signals[i], NULL, &own[i]);
+        if (own[i].sa_handler == SIG_IGN && restored_in_child)
+            set_signal(job_signals[i], SIG_DFL);
+    }
+}
+
+static void ignore_again(const struct sigaction own[SH_JOBS_SIGNALS])
+{
+    for (size_t i = 0; i < SH_JOBS_SIGNALS; i++) {
+        if (own[i].sa_handler == SIG_IGN)
+            sigaction(job_signals[i], &own[i], NULL);
+    }
+}
+
+pid_t sh_jobs_fork(struct sh_jobs *jobs, const struct sh_job *job, bool foreground,
+    sigset_t *before)
+{
+    struct sigaction own[SH_JOBS_SIGNALS];
     struct sigaction action;
-    sigset_t before;
+    sigset_t held;
+    sigset_t during_fork;
     pid_t pid;
+    int error;
 
     sigaction(SIGINT, NULL, &action);
+    sigemptyset(&held);
+    for (size_t i = 0; i < SH_JOBS_SIGNALS; i++)
+        sigaddset(&held, job_signals[i]);
+    sigprocmask(SIG_BLOCK, &held, before);
+    if (jobs->own_signals)
+        stop_ignoring(jobs, own);
     pid = sh_fork_holding_sigint(foreground && (jobs->own_signals || action.sa_handler == SIG_DFL
-        || sh_fatal_signal_is_caught(SIGINT)), &before);
+        || sh_fatal_signal_is_caught(SIGINT)), &during_fork);
     if (pid == 0) {
-        if (!foreground)
-            set_signal(SIGINT, SIG_IGN);
         sh_jobs_set_up_child(jobs, job, foreground);
-        sigprocmask(SIG_SETMASK, &before, NULL);
+        return 0;
     }
+    error = errno;
+    if (jobs->own_signals)
+        ignore_again(own);
+    sigprocmask(SIG_SETMASK, before, NULL);
+    errno = error;
     return pid;
 }
 

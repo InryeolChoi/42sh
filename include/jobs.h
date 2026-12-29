@@ -94,7 +94,8 @@ void sh_jobs_set_up_child(struct sh_jobs *jobs, const struct sh_job *job,
 
 pid_t sh_fork_holding_sigint(bool pass, sigset_t *before);
 
-pid_t sh_jobs_fork(struct sh_jobs *jobs, const struct sh_job *job, bool foreground);
+pid_t sh_jobs_fork(struct sh_jobs *jobs, const struct sh_job *job, bool foreground,
+    sigset_t *before);
 
 void sh_job_discard(struct sh_jobs *jobs, struct sh_job *job);
 

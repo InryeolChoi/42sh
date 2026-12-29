@@ -1,3 +1,5 @@
+#define _DARWIN_C_SOURCE
+
 #include "signals.h"
 
 #include <signal.h>
