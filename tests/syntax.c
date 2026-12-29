@@ -329,6 +329,8 @@ static void test_allocation_failures(void)
         "\"${a:-\"$(b `c` '$(' \"${d}\")\"}\"x>\"y z\" abcdefghijklmnopqrstuvwxyz",
         "a b >c | d e >f ;;",
         "$( ( ( ( ( ( ( ( ( ( ( ( ( ( ( ( ( ( a ",
+        "a $(b <<c <<-\"d e\" <(f <<g)\n)\nc\n\td e\n) <(h <<i\n)\ni)",
+        "a <(b <<c\n)\n",
     };
 
     for (size_t i = 0; i < sizeof sources / sizeof *sources; i++) {

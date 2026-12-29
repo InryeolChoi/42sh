@@ -95,6 +95,7 @@ int sh_execute(struct sh_state *state, const struct sh_node *node);
 bool sh_eval_stream(struct sh_state *state, FILE *input);
 bool sh_eval_text(struct sh_state *state, const char *text);
 const char *sh_substitution_end(const char *source);
+const char *sh_procsub_end(const char *source);
 char *sh_capture_expansion(const struct sh_state *state, const char **raw, int *status);
 char *sh_capture_subshell(const struct sh_state *state, const char *source, int *status);
 

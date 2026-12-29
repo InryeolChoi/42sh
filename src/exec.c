@@ -3,6 +3,7 @@
 #include "expansion.h"
 #include "pipeline.h"
 #include "jobs.h"
+#include "procsub.h"
 #include "redir.h"
 
 #include <errno.h>
@@ -378,10 +379,13 @@ static int command(struct sh_state *state, const struct sh_node *node)
 {
     size_t first = 0;
     struct sh_fields fields = {0};
+    struct sh_procsub_scope scope;
     int substatus = 0;
     int status;
     bool expanded;
 
+    /* The scope of the process substitutions of this command. */
+    sh_procsub_scope_begin(&scope, node->redirs);
     while (first < node->word_count) {
         char *name = assignment_name(node->words[first]);
         if (!name)
@@ -400,6 +404,7 @@ static int command(struct sh_state *state, const struct sh_node *node)
     else
         status = run_with_assignments(state, node, fields.items, first);
     sh_fields_destroy(&fields);
+    sh_procsub_scope_end(&scope);
     return status;
 }
 
@@ -417,15 +422,22 @@ static bool take_right(const struct sh_node *node, int status)
 static int execute_group(struct sh_state *state, const struct sh_node *node)
 {
     struct sh_redir_saved *saved = NULL;
-    int status = fflush(NULL) == EOF ? 1 : sh_redir_begin(state, node->redirs, &saved);
+    struct sh_procsub_scope scope;
+    int status;
 
-    if (status != 0)
-        return redirection_failed(state, status);
-    status = sh_execute(state, node->left);
-    if (fflush(NULL) == EOF)
-        status = 1;
-    if (sh_redir_end(saved) != 0)
-        status = 1;
+    /* The scope of the process substitutions of this group. */
+    sh_procsub_scope_begin(&scope, node->redirs);
+    status = fflush(NULL) == EOF ? 1 : sh_redir_begin(state, node->redirs, &saved);
+    if (status != 0) {
+        status = redirection_failed(state, status);
+    } else {
+        status = sh_execute(state, node->left);
+        if (fflush(NULL) == EOF)
+            status = 1;
+        if (sh_redir_end(saved) != 0)
+            status = 1;
+    }
+    sh_procsub_scope_end(&scope);
     return status;
 }
 

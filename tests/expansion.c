@@ -92,6 +92,14 @@ char *sh_capture_expansion(const struct sh_state *read_only, const char **raw,
     return strndup(start + 1, (size_t)(close - start) - 1);
 }
 
+/* The evaluator of the shell is not linked here; no list is ever run. */
+bool sh_eval_text(struct sh_state *state, const char *text)
+{
+    (void)state;
+    (void)text;
+    return false;
+}
+
 #undef malloc
 #undef realloc
 #undef strdup

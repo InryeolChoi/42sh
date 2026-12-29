@@ -197,6 +197,16 @@ static bool closes_group(const struct parser *ps, enum sh_node_kind group)
         || (group == SH_GROUP && brace_at(ps, '}'));
 }
 
+/* A "}" needs no separator before it only just after another ")" or "}". */
+static bool closes_after_group(const struct parser *ps, enum sh_node_kind group)
+{
+    const struct sh_token *before = &ps->items[ps->pos - 1];
+
+    return group == SH_GROUP && brace_at(ps, '}')
+        && (before->kind == SH_CLOSE
+            || (before->kind == SH_WORD && strcmp(before->text, "}") == 0));
+}
+
 static enum sh_parse_result parse_group(struct parser *ps, struct sh_node **out,
                                         enum sh_node_kind group)
 {
@@ -345,7 +355,8 @@ static enum sh_parse_result parse_program(struct parser *ps, struct sh_node **ro
         /* parse_and_or stops only at a separator or the end. */
         separator = parse_kind(ps, ps->pos);
         if (separator != SH_AMP && separator != SH_SEMI && separator != SH_NEWLINE
-            && separator != SH_END && !(group == SH_SUBSHELL && separator == SH_CLOSE)) {
+            && separator != SH_END && !(group == SH_SUBSHELL && separator == SH_CLOSE)
+            && !closes_after_group(ps, group)) {
             sh_node_free(item);
             return parse_fail(ps, SH_PARSE_SYNTAX);
         }
@@ -362,7 +373,7 @@ static enum sh_parse_result parse_program(struct parser *ps, struct sh_node **ro
             *root = item;
         if (result != SH_PARSE_OK)
             return result;
-        if (separator == SH_CLOSE)
+        if (separator == SH_CLOSE || closes_after_group(ps, group))
             break;
         if (separator != SH_END)
             ps->pos++;

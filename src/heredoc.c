@@ -4,14 +4,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-static char *delimiter(const char *raw)
+size_t sh_heredoc_delimiter(const char *raw, char *out)
 {
-    char *text = malloc(strlen(raw) + 1);
     size_t len = 0;
     char quote = '\0';
 
-    if (!text)
-        return NULL;
     while (*raw) {
         if (quote && *raw == quote) {
             quote = '\0';
@@ -22,11 +19,11 @@ static char *delimiter(const char *raw)
             if (*raw == '\\' && raw[1] && (quote == '\0'
                 || (quote == '"' && strchr("$`\"\\\n", raw[1]))))
                 raw++;
-            text[len++] = *raw++;
+            out[len++] = *raw++;
         }
     }
-    text[len] = '\0';
-    return text;
+    out[len] = '\0';
+    return len;
 }
 
 struct heredoc_buffer {
@@ -86,7 +83,7 @@ static void strip_tabs(char *line, size_t *length)
 static enum sh_parse_result read_body(struct sh_pending_heredoc *doc, const char *word,
                                       FILE *source, bool interactive)
 {
-    char *end = delimiter(word);
+    char *end = malloc(strlen(word) + 1);
     size_t end_length;
     char *line = NULL;
     size_t capacity = 0;
@@ -96,6 +93,7 @@ static enum sh_parse_result read_body(struct sh_pending_heredoc *doc, const char
 
     if (!end)
         return SH_PARSE_NOMEM;
+    sh_heredoc_delimiter(word, end);
     doc->expand = strpbrk(word, "'\"\\") == NULL;
     end_length = strlen(end);
     while (1) {
