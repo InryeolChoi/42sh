@@ -37,12 +37,12 @@
 | 2.7 리다이렉션 | 리다이렉션 연산자, 그 순서, here-document. | `echo out > file; cat file`, `echo appended >> file; cat file`, 확장이 있는 `cat <<EOF`, 없는 `cat <<'EOF'`, 탭을 쓴 `cat <<-EOF`, `exec 3>file; echo via3 >&3; exec 3>&-; cat file`, `{ echo grouped; } > file; cat file`, `echo both 2>&1 \| cat`을 각각 bash --posix와 비교; `tests/redirections.sh`, `tests/redir.c`, `tests/heredoc_pty.py`. | 준수 | |
 | 2.8 종료 상태와 오류 | 명령의 종료 상태와, 명령이 실패할 때 셸의 동작. | `false; echo $?`, `true; echo $?`, `(exit 3); echo $?`, `set -u; echo $UNSET_VARIABLE`, `unset x; echo ${x:?message}`를 각각 bash --posix와 비교; 42sh와 bash --posix를 비교하는 `tests/runtime.sh`. | 준수 | 오류의 종료 상태는 42sh가 1, bash --posix가 127입니다. POSIX는 0이 아닌 값만 요구합니다. |
 | 2.9 셸 명령 | 단순 명령, 파이프라인, 목록, 복합 명령, 함수 정의. | `echo a \| cat \| wc -c`, `{ echo b; } \| { cat; }`, `false && echo no \|\| echo yes`, `true && echo yes`, `echo a; echo b`, `f() { echo in f "$@"; }; f one two`, `f() { return 2; }; f; echo $?`, `f() { echo body; }; f \| cat`을 각각 bash --posix와 비교; `tests/groups.sh`, `tests/pipeline.sh`, `tests/scripting.sh`. | 준수 | |
-| 2.10 셸 문법 | 셸은 2장의 문법을 파싱합니다. | `make test`의 파서 단위 시험 `tests/syntax.c`; `eval 'if'; echo status=$?`는 두 셸 모두 상태 2입니다. | 준수 | 자식에서 문법 오류가 있는 `eval`의 차이는 알려진 차이에 있습니다. |
+| 2.10 셸 문법 | 셸은 2장의 문법을 파싱합니다. | `make test`의 파서 단위 시험 `tests/syntax.c`; `eval 'if'; echo status=$?`는 두 셸 모두 상태 2입니다. | 준수 |  |
 | 2.11 작업 제어 | 현재 셸의 작업 목록을 유지하고 변화를 알립니다. | `make test-pty`의 `tests/jobs_pty.py`, `tests/idle_jobs_pty.py`, `tests/wait_pty.py`, `tests/terminal_pty.py`; `sleep 0.1 & echo $!`, `jobs -l`, `jobs -p`를 bash --posix와 비교. | 준수 | |
 | 2.12 시그널과 오류 처리 | 트랩, 셸을 끝내는 시그널, 무시하는 시그널. | `make test`와 `make test-pty`의 `tests/trap.sh`, `tests/ending_signal_pty.py`, `tests/hangup_pty.py`; `trap 'echo trapped' USR1`, `trap -p USR1 \| grep -c trapped`, `trap '' INT`, `trap - INT`, `kill -l \| grep -c HUP`, `kill -0 $$`를 bash --posix와 비교; 빠른 반복문의 첫 Ctrl-C를 가상 터미널에서 140번 측정. | 준수 | 이슈 #86은 빠른 반복문에서 첫 Ctrl-C가 자주 사라진다고 보고했습니다. bash --posix도 같은 한계가 있어 닫았고, 이 점검의 140번에서는 두 셸 모두 한 번도 잃지 않았습니다. |
 | 2.13 셸 실행 환경 | 셸의 환경, 내보낸 변수, 서브셸의 환경. | `export V=exported; sh -c 'echo $V'`, `V=1 env \| grep '^V='`, `export -p \| grep -c '^export V='`, `exec 3>file; echo via3 >&3; exec 3>&-; cat file`를 각각 bash --posix와 비교; `tests/startup.sh`, `tests/vars.c`. | 준수 | |
 | 2.14 패턴 일치 표기 | `case` 명령과 경로 확장의 패턴. | `case abc in a*) echo star;; esac`, `case abc in ?b?) echo question;; esac`, `case abc in [a-c]bc) echo bracket;; esac`, `case ABC in [a-c]*) echo nocase;; *) echo nomatch;; esac`, `case abc in [!z]bc) echo set;; esac`, `case /usr/bin in /u*/b*) echo slash;; esac`를 각각 bash --posix와 비교; 패턴 사례를 담은 `tests/scripting.sh`. | 준수 | |
-| 2.15 특수 내장 유틸리티 | 이 절의 유틸리티 14개. | 다음 표에 각각의 행이 있습니다. | 준수 | `eval`과 `.`의 차이는 알려진 차이에 있습니다. |
+| 2.15 특수 내장 유틸리티 | 이 절의 유틸리티 14개. | 다음 표에 각각의 행이 있습니다. | 준수 | `.`의 남은 차이는 알려진 차이에 있습니다. |
 
 ## 내장 유틸리티
 
@@ -51,7 +51,7 @@
 | 유틸리티 | POSIX의 형식 | 확인 방법 | 결과 | 비고 |
 | --- | --- | --- | --- | --- |
 | `:` (특수) | `: [ argument ... ]` | `: ; echo $?`를 bash --posix와 비교. | 준수 | |
-| `.` (특수) | `. file` | `. ./missing-source-file; echo status=$?`를 bash --posix와 비교; `tests/eval.sh`. | 차이 | 없는 파일, 디렉터리, 바이너리 파일을 읽는 백그라운드 함수와 백그라운드 서브셸은 42sh에서는 끝나고 bash --posix에서는 계속됩니다. 찾은 파일을 읽는 경우는 시험 파일이 실행했고, 유틸리티의 인자는 Issue 8의 형식에 없습니다. |
+| `.` (특수) | `. file` | `. ./missing-source-file; echo status=$?`를 bash --posix와 비교; `tests/eval.sh`. | 준수 | 디렉터리나 바이너리 파일은 대화형이 아닌 셸을 끝냅니다. 알려진 차이를 보세요. |
 | `alias` | `alias [ alias-name [ = string ] ... ]` | `alias ll='echo aliased'; alias \| grep -c 'll='`를 bash --posix와 비교; `tests/alias.sh`, `tests/alias_pty.py`. | 준수 | 이름 하나의 별칭 목록만 비교했고, 전체 목록은 비교하지 않았습니다. |
 | `bg` | `bg [ job_id ... ]` | `make test-pty`의 `tests/jobs_pty.py`, `tests/terminal_pty.py`. | 준수 | job_id 피연산자는 시험 파일이 %1로 실행했습니다. |
 | `break` (특수) | `break [ n ]` | `for i in 1 2 3; do break; done; echo status=$?`를 bash --posix와 비교. | 준수 | 반복 횟수 인자는 실행하지 않았습니다. |
@@ -59,7 +59,7 @@
 | `command` | `command [ -p ] command_name [ argument ... ]`, `command [ -p ][ -v \| -V ] command_name` | `command echo via-command`, `command -p echo via-command-p`, `command -v cd`, `command -V cd`를 bash --posix와 비교. | 준수 | 기본 형식과 -p, -v, -V를 실행했습니다. |
 | `continue` (특수) | `continue [ n ]` | `for i in 1 2 3; do continue; done; echo status=$?`를 bash --posix와 비교. | 준수 | 반복 횟수 인자는 실행하지 않았습니다. |
 | `echo` | `echo [ string ... ]` | `echo hello; echo -n none; echo`, `echo -- dashes`를 bash --posix와 비교. | 준수 | POSIX는 이 유틸리티에 옵션을 요구하지 않습니다. bash --posix의 -n 옵션을 실행했고 두 셸의 결과가 같았습니다. |
-| `eval` (특수) | `eval [ argument ... ]` | `eval 'echo via-eval'`, `eval 'if'; echo status=$?`를 bash --posix와 비교; `tests/eval.sh`. | 차이 | 문자열 하나인 형식만 실행했습니다. |
+| `eval` (특수) | `eval [ argument ... ]` | `eval 'echo via-eval'`, `eval 'if'; echo status=$?`를 bash --posix와 비교; `tests/eval.sh`. | 준수 | 문자열 하나인 형식만 실행했습니다. |
 | `exec` (특수) | `exec [ utility [ argument ... ]]` | `exec 3>&1; echo via-exec >&3; exec 3>&-`를 bash --posix와 비교; `tests/eval.sh`. | 준수 | 리다이렉션만 하는 형식은 여기서, 셸을 대체하는 형식은 시험 파일에서 실행했습니다. |
 | `exit` (특수) | `exit [ n ]` | `exit 5`를 bash --posix와 비교; `tests/eval.sh`. | 준수 | 상태 5만 실행했고, 0–255를 벗어난 값은 실행하지 않았습니다. |
 | `export` (특수) | `export name[=word] ...`, `export -p` | `export V=exported; sh -c 'echo $V'`, `export -p \| grep -c '^export V='`를 bash --posix와 비교. | 준수 | 목록은 변수 하나로 비교했고, 환경의 다른 내보낸 변수는 비교하지 않았습니다. |
@@ -90,27 +90,11 @@
 
 ## 알려진 차이
 
-아래는 PR #92의 독립 검토가 기록한 차이입니다. 두 번째 열의 명령으로 이 트리에서 재현했습니다. 검토는 17가지 변형을 셌고, 이 표의 12가지를 재현했으며, 4가지는 여기서 실행해 보니 두 셸이 같았고, 나머지 하나는 검토에 따로 이름이 없습니다.
+PR #92의 검토는 대화형 셸의 차이를 기록했습니다. `eval`의 문법 오류가 서브셸이나 파이프 그룹을 끝냈고, `.` 실패가 백그라운드 함수를 끝냈고, 디렉터리나 바이너리 파일을 `.` 하면 서브셸이 끝났고, `set -e`에서 readonly 변수 대입이 실패해도 셸이 끝나지 않았습니다. 위에 적은 트리 이후에 모두 고쳤고, 해당 명령을 가상 터미널에서 다시 실행해 bash 5.3 `--posix`와 같은 결과를 얻었습니다.
 
-| # | 차이 | 명령 | bash --posix | 42sh |
-| --- | --- | --- | --- | --- |
-| 1 | `eval`의 문법 오류가 전경 서브셸을 끝냅니다. | `( eval 'if'; echo inner ); echo status=$?` | `inner`, 상태 0 | 상태 2, `inner` 없음 |
-| 2 | 파이프라인의 왼쪽 그룹에서 같은 차이. | `{ eval 'if'; echo inner; } \| cat; echo status=$?` | `inner`, 상태 0 | 상태 0, `inner` 없음 |
-| 3 | 파이프라인의 오른쪽 그룹에서 같은 차이. | `cat </dev/null \| { eval 'if'; echo inner; }; echo status=$?` | `inner` | `inner` 없음 |
-| 4 | `pipefail`인 파이프라인의 왼쪽 그룹에서 같은 차이. | `set -o pipefail; { eval 'if'; echo inner; } \| cat; echo status=$?` | `inner`, 상태 0 | 상태 2, `inner` 없음 |
-| 5 | `pipefail`인 파이프라인의 오른쪽 그룹에서 같은 차이. | `set -o pipefail; cat </dev/null \| { eval 'if'; echo inner; }; echo status=$?` | `inner` | `inner` 없음 |
-| 6 | 파이프라인 왼쪽의 함수에서 같은 차이. | `f() { eval 'if'; echo inner; }; f \| cat; echo status=$?` | `inner`, 상태 0 | 상태 0, `inner` 없음 |
-| 7 | 파이프라인 오른쪽의 함수에서 같은 차이. | `f() { eval 'if'; echo inner; }; cat </dev/null \| f; echo status=$?` | `inner` | `inner` 없음 |
-| 8 | `set -e`에서 readonly 변수에 대입하면 대화형 세션의 셸이 끝나야 합니다. | `set -e; { readonly X=one; X=two; echo inner; }; echo status=$?` | 셸이 끝남 | 프롬프트가 돌아옴 |
-| 9 | 없는 source 파일이 백그라운드 함수를 끝냅니다. | `f() { . ./no-such-file; echo inner; }; f & wait $!; echo status=$?` | `inner`, 상태 0 | 상태 1, `inner` 없음 |
-| 10 | wait 없이 같은 경우. | `f() { . ./no-such-file; echo inner; }; f & sleep 0.2; echo status=$?` | `inner`, 상태 0 | 상태 0, `inner` 없음 |
-| 11 | 디렉터리를 source하면 백그라운드 서브셸이 끝납니다. | `( . /tmp; echo inner ) & wait $!; echo status=$?` | `inner`, 상태 0 | 상태 1, `inner` 없음 |
-| 12 | 바이너리 파일을 source하면 백그라운드 서브셸이 끝납니다. | `( . /bin/ls; echo inner ) & wait $!; echo status=$?` | `inner`, 상태 0 | 상태 1, `inner` 없음 |
+이런 종류의 차이는 하나가 남습니다. 대화형이 아닌 셸에서 디렉터리나 바이너리 파일을 `.` 하면 dash처럼 셸이 끝나고, bash --posix는 계속합니다: `. /tmp; echo inner`.
 
-1–7행은 PR #92의 검토가 열 가지로 센 차이, 8행은 두 가지로 센 것 중 하나, 9–12행은 다섯 가지로 센 것 중 넷입니다.
-
-검토의 네 변형은 여기서 두 셸이 같았습니다. `{ readonly X=one; X=two; echo inner; }; echo status=$?`와 `set -o pipefail; { readonly X=one; X=two; echo inner; }; echo status=$?`는 두 셸 모두 그룹을 끝내고 프롬프트가 돌아오며, `set -o pipefail; set -e; { readonly X=one; X=two; echo inner; } | cat; echo
-status=$?`와 `set -e; ( readonly X=one; X=two; echo inner ); echo status=$?`는 두 셸 모두 셸을 끝냅니다.
+종료 상태, 지원하지 않는 확장 같은 나머지 차이는 [위키](https://github.com/InryeolChoi/42sh/wiki/Differences)에 적었습니다.
 
 ## 확인하지 않은 것
 

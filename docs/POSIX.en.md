@@ -60,12 +60,12 @@ The results are:
 | 2.7 Redirection | The redirection operators, the order of them, and the here-document. | `echo out > file; cat file`, `echo appended >> file; cat file`, `cat <<EOF` with an expansion, `cat <<'EOF'` without one, `cat <<-EOF` with tabs, `exec 3>file; echo via3 >&3; exec 3>&-; cat file`, `{ echo grouped; } > file; cat file` and `echo both 2>&1 \| cat`, each compared with bash --posix; `tests/redirections.sh`, `tests/redir.c` and `tests/heredoc_pty.py`. | conforms | |
 | 2.8 Exit Status and Errors | The exit status of a command, and what the shell does when a command fails. | `false; echo $?`, `true; echo $?`, `(exit 3); echo $?`, `set -u; echo $UNSET_VARIABLE` and `unset x; echo ${x:?message}`, each compared with bash --posix; `tests/runtime.sh`, which compares 42sh with bash --posix. | conforms | The exit status of an error is 1 in 42sh and 127 in bash --posix; POSIX requires a non-zero status and does not fix the value. |
 | 2.9 Shell Commands | Simple commands, pipelines, lists, the compound commands and the function definition. | `echo a \| cat \| wc -c`, `{ echo b; } \| { cat; }`, `false && echo no \|\| echo yes`, `true && echo yes`, `echo a; echo b`, `f() { echo in f "$@"; }; f one two`, `f() { return 2; }; f; echo $?` and `f() { echo body; }; f \| cat`, each compared with bash --posix; `tests/groups.sh`, `tests/pipeline.sh` and `tests/scripting.sh`. | conforms | |
-| 2.10 Shell Grammar | The shell parses the grammar of chapter 2. | `tests/syntax.c`, the parser unit test, run by `make test`; `eval 'if'; echo status=$?`, which ends with the status 2 in both shells. | conforms | The difference of an `eval` with a syntax error in a child is listed in the known differences. |
+| 2.10 Shell Grammar | The shell parses the grammar of chapter 2. | `tests/syntax.c`, the parser unit test, run by `make test`; `eval 'if'; echo status=$?`, which ends with the status 2 in both shells. | conforms |  |
 | 2.11 Job Control | The shell keeps the list of the jobs of the current shell, and reports the changes. | `tests/jobs_pty.py`, `tests/idle_jobs_pty.py`, `tests/wait_pty.py` and `tests/terminal_pty.py`, run by `make test-pty`; `sleep 0.1 & echo $!` and `jobs -l` and `jobs -p` compared with bash --posix. | conforms | |
 | 2.12 Signals and Error Handling | The traps, the signals that end the shell and the signals that are ignored. | `tests/trap.sh`, `tests/ending_signal_pty.py` and `tests/hangup_pty.py`, run by `make test` and `make test-pty`; `trap 'echo trapped' USR1`, `trap -p USR1 \| grep -c trapped`, `trap '' INT`, `trap - INT`, `kill -l \| grep -c HUP` and `kill -0 $$` compared with bash --posix; the first Ctrl-C of a fast loop was measured 140 times on a pseudo terminal. | conforms | Issue #86 reports that the first Ctrl-C is often lost in a fast loop. The issue was closed as a limitation that bash --posix has as well, and the 140 trials of this inventory lost none, in 42sh or in bash --posix. |
 | 2.13 Shell Execution Environment | The environment of the shell, the exported variables and the environment of a subshell. | `export V=exported; sh -c 'echo $V'`, `V=1 env \| grep '^V='`, `export -p \| grep -c '^export V='` and `exec 3>file; echo via3 >&3; exec 3>&-; cat file`, each compared with bash --posix; `tests/startup.sh` and `tests/vars.c`. | conforms | |
 | 2.14 Pattern Matching Notation | The patterns of the `case` command and of the pathname expansion. | `case abc in a*) echo star;; esac`, `case abc in ?b?) echo question;; esac`, `case abc in [a-c]bc) echo bracket;; esac`, `case ABC in [a-c]*) echo nocase;; *) echo nomatch;; esac`, `case abc in [!z]bc) echo set;; esac` and `case /usr/bin in /u*/b*) echo slash;; esac`, each compared with bash --posix; `tests/scripting.sh`, which holds the pattern cases. | conforms | |
-| 2.15 Special Built-In Utilities | The fourteen utilities of this section. | Each of them has its own row in the next table. | conforms | The differences of `eval` and `.` are listed in the known differences. |
+| 2.15 Special Built-In Utilities | The fourteen utilities of this section. | Each of them has its own row in the next table. | conforms | The remaining difference of `.` is listed in the known differences. |
 
 ## The built-in utilities
 
@@ -77,7 +77,7 @@ shell calls it.
 | Utility | Synopsis in POSIX | How it was checked | Result | Note |
 | --- | --- | --- | --- | --- |
 | `:` (special) | `: [ argument ... ]` | `: ; echo $?` compared with bash --posix. | conforms | |
-| `.` (special) | `. file` | `. ./missing-source-file; echo status=$?` compared with bash --posix; `tests/eval.sh`. | differs | A background function and a background subshell that source a missing file, a directory or a binary file end in 42sh and go on in bash --posix. The sourcing of a file that was found was run by the test file, and the arguments of the utility are not in the synopsis of Issue 8. |
+| `.` (special) | `. file` | `. ./missing-source-file; echo status=$?` compared with bash --posix; `tests/eval.sh`. | conforms | A directory or a binary file ends a shell that is not interactive, see the known differences. |
 | `alias` | `alias [ alias-name [ = string ] ... ]` | `alias ll='echo aliased'; alias \| grep -c 'll='` compared with bash --posix; `tests/alias.sh` and `tests/alias_pty.py`. | conforms | Only the listing of the aliases of one name was compared; the listing of all the aliases was not. |
 | `bg` | `bg [ job_id ... ]` | `tests/jobs_pty.py` and `tests/terminal_pty.py`, run by `make test-pty`. | conforms | The job_id operand was run by the test file, with %1. |
 | `break` (special) | `break [ n ]` | `for i in 1 2 3; do break; done; echo status=$?` compared with bash --posix. | conforms | The count of the loops was not run. |
@@ -85,7 +85,7 @@ shell calls it.
 | `command` | `command [ -p ] command_name [ argument ... ]`, `command [ -p ][ -v \| -V ] command_name` | `command echo via-command`, `command -p echo via-command-p`, `command -v cd` and `command -V cd` compared with bash --posix. | conforms | The plain form and the options -p, -v and -V were run. |
 | `continue` (special) | `continue [ n ]` | `for i in 1 2 3; do continue; done; echo status=$?` compared with bash --posix. | conforms | The count of the loops was not run. |
 | `echo` | `echo [ string ... ]` | `echo hello; echo -n none; echo` and `echo -- dashes` compared with bash --posix. | conforms | POSIX asks for no option of this utility. The option -n of bash --posix was run and gave the same result in both shells. |
-| `eval` (special) | `eval [ argument ... ]` | `eval 'echo via-eval'` and `eval 'if'; echo status=$?` compared with bash --posix; `tests/eval.sh`. | differs | Only the form with one string was run. |
+| `eval` (special) | `eval [ argument ... ]` | `eval 'echo via-eval'` and `eval 'if'; echo status=$?` compared with bash --posix; `tests/eval.sh`. | conforms | Only the form with one string was run. |
 | `exec` (special) | `exec [ utility [ argument ... ]]` | `exec 3>&1; echo via-exec >&3; exec 3>&-` compared with bash --posix; `tests/eval.sh`. | conforms | The form that only makes the redirections was run here, and the form that replaces the shell was run by the test file. |
 | `exit` (special) | `exit [ n ]` | `exit 5` compared with bash --posix; `tests/eval.sh`. | conforms | Only the status 5 was run; a status outside 0 to 255 was not. |
 | `export` (special) | `export name[=word] ...`, `export -p` | `export V=exported; sh -c 'echo $V'` and `export -p \| grep -c '^export V='` compared with bash --posix. | conforms | The listing was compared with one variable; the other exported variables of the environment were not. |
@@ -116,39 +116,19 @@ shell calls it.
 
 ## The known differences
 
-The rows below are the differences that the independent review of pull
-request #92 recorded. They were reproduced on this tree with the commands of
-the second column. The review counted seventeen variants of them; the twelve
-in this table were reproduced, four more were run here and are the same in
-both shells, and the review does not name the others one by one.
+The review of pull request #92 recorded differences in interactive shells: a
+syntax error in an `eval` ended a subshell or a pipeline group, a failed `.`
+ended a background function, `.` of a directory or a binary file ended a
+subshell, and with `set -e` a failed assignment to a readonly variable did not
+end the shell. They were fixed after the tree named above, and their commands
+were run again on a pseudo terminal with the same results as bash 5.3 `--posix`.
 
-| # | The difference | The command | bash --posix | 42sh |
-| --- | --- | --- | --- | --- |
-| 1 | A syntax error in an `eval` ends a foreground subshell. | `( eval 'if'; echo inner ); echo status=$?` | `inner`, the status 0 | the status 2, no `inner` |
-| 2 | The same, in the left group of a pipeline. | `{ eval 'if'; echo inner; } \| cat; echo status=$?` | `inner`, the status 0 | the status 0, no `inner` |
-| 3 | The same, in the right group of a pipeline. | `cat </dev/null \| { eval 'if'; echo inner; }; echo status=$?` | `inner` | no `inner` |
-| 4 | The same, in the left group of a pipeline with `pipefail`. | `set -o pipefail; { eval 'if'; echo inner; } \| cat; echo status=$?` | `inner`, the status 0 | the status 2, no `inner` |
-| 5 | The same, in the right group of a pipeline with `pipefail`. | `set -o pipefail; cat </dev/null \| { eval 'if'; echo inner; }; echo status=$?` | `inner` | no `inner` |
-| 6 | The same, in a function in the left group of a pipeline. | `f() { eval 'if'; echo inner; }; f \| cat; echo status=$?` | `inner`, the status 0 | the status 0, no `inner` |
-| 7 | The same, in a function in the right group of a pipeline. | `f() { eval 'if'; echo inner; }; cat </dev/null \| f; echo status=$?` | `inner` | no `inner` |
-| 8 | An assignment to a readonly variable with `set -e` ends the shell of an interactive session. | `set -e; { readonly X=one; X=two; echo inner; }; echo status=$?` | the shell ends | the prompt comes back |
-| 9 | A missing source file ends a background function. | `f() { . ./no-such-file; echo inner; }; f & wait $!; echo status=$?` | `inner`, the status 0 | the status 1, no `inner` |
-| 10 | The same, without the wait. | `f() { . ./no-such-file; echo inner; }; f & sleep 0.2; echo status=$?` | `inner`, the status 0 | the status 0, no `inner` |
-| 11 | Sourcing a directory ends a background subshell. | `( . /tmp; echo inner ) & wait $!; echo status=$?` | `inner`, the status 0 | the status 1, no `inner` |
-| 12 | Sourcing a binary file ends a background subshell. | `( . /bin/ls; echo inner ) & wait $!; echo status=$?` | `inner`, the status 0 | the status 1, no `inner` |
+One difference of this kind remains. In a shell that is not interactive, `.` of
+a directory or a binary file ends the shell, as dash does, and bash --posix goes
+on: `. /tmp; echo inner`.
 
-The differences of rows 1 to 7 are the differences that the review of pull
-request #92 counted as ten, the difference of row 8 is one of the two it
-counted, and the differences of rows 9 to 12 are four of the five it
-counted.
-
-The four variants of the review that are the same in both shells here were
-run as well: `{ readonly X=one; X=two; echo inner; }; echo status=$?` and
-`set -o pipefail; { readonly X=one; X=two; echo inner; }; echo status=$?` end
-the group in both shells and the prompt comes back in both, and
-`set -o pipefail; set -e; { readonly X=one; X=two; echo inner; } | cat; echo
-status=$?` and `set -e; ( readonly X=one; X=two; echo inner ); echo status=$?`
-end the shell in both.
+The other differences, such as exit statuses and missing extensions, are listed
+in the [wiki](https://github.com/InryeolChoi/42sh/wiki/Differences-EN).
 
 ## What was not verified
 
