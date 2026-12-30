@@ -42,12 +42,6 @@ make test-pty    # 가상 터미널 대화형 시험 (python3 필요)
 
 GitHub Actions가 Ubuntu와 macOS에서 위 시험을 실행합니다.
 
-## 알려진 한계
-
-- POSIX 완전 준수는 확인하지 않았습니다.
-- Linux에서는 자동 시험만 실행했고, 직접 써 보는 확인과 메모리 누수 검사는 하지 않았습니다.
-- 그 밖의 문제는 [이슈](https://github.com/InryeolChoi/42sh/issues)에 있습니다.
-
 ## 문서
 
 [Wiki](https://github.com/InryeolChoi/42sh/wiki) · [PRD](docs/PRD.md) · [요구사항](docs/REQUIREMENTS.md) · [구조](docs/ARCHITECTURE.md) · [진행 상황](PROGRESS.md)
