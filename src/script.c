@@ -61,7 +61,7 @@ char *sh_script_read(const char *path, int *status)
 static int run_script_text(struct sh_state *state, const char *text, size_t first_line, bool echoed)
 {
     if (!sh_eval_source(state, text, first_line, echoed))
-        return state->last_status | SH_SPECIAL_ERROR;
+        return state->last_status | SH_SPECIAL_ERROR | SH_UNREAD_COMMANDS;
     return state->last_status;
 }
 
@@ -130,8 +130,11 @@ int sh_source_file(struct sh_state *state, const char *path)
     int status;
     char *text = sh_script_read(path, &status);
 
-    if (!text)
-        return 1 | SH_SPECIAL_ERROR | SH_SOURCE_MISSING;
+    if (!text) {
+        if (state->started_interactive && access(path, R_OK) == 0)
+            return 1;
+        return 1 | SH_SPECIAL_ERROR | SH_UNREAD_COMMANDS;
+    }
     state->function_depth++;
     status = run_script_text(state, text, 1, false);
     state->function_depth--;
@@ -155,7 +158,7 @@ int sh_source_builtin(struct sh_state *state, char *const argv[])
     path = find_script(state, argv[first]);
     if (!path) {
         fprintf(stderr, "42sh: .: %s: not found\n", argv[first]);
-        return 1 | SH_SPECIAL_ERROR | SH_SOURCE_MISSING;
+        return 1 | SH_SPECIAL_ERROR | SH_UNREAD_COMMANDS;
     }
     if (argv[first + 1]) {
         state->params = (struct sh_params){.items = (char **)argv + first + 1};

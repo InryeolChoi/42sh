@@ -235,6 +235,22 @@ def failed_special_builtin_ends_the_shell_that_ran_it():
     assert b"5757" not in output, output
 
 
+def unread_commands_keep_an_interactive_subshell():
+    for line in (b"( eval 'if'; echo \"61\"\"61\" )",
+                 b"{ eval 'if'; echo \"61\"\"61\"; } | cat",
+                 b"f() { . ./no_such_source_file; echo \"61\"\"61\"; }; f & wait $!",
+                 b"( . /; echo \"61\"\"61\" ) & wait $!"):
+        output = run(line)
+        assert b"\r\n6161\r\n" in output, output
+
+
+def failed_readonly_assignment_obeys_errexit():
+    run(command[0].encode())
+    run(b"set -e")
+    run(b"{ readonly locked=1; locked=2; }")
+    assert b"status=1" in run(b"echo status=$?")
+
+
 def stopped_job_in_a_loop_keeps_the_rest_of_the_line():
     os.write(tty, b"for i in 1 2 3; do sleep 30; echo turn=$i; done; echo after=$i\r")
     read_until(b"\r\n")
@@ -287,6 +303,8 @@ try:
     signals_reach_jobs_that_just_started()
     failed_source_in_a_pipeline_group_keeps_the_line()
     failed_special_builtin_ends_the_shell_that_ran_it()
+    unread_commands_keep_an_interactive_subshell()
+    failed_readonly_assignment_obeys_errexit()
     interrupted_first_stage_ends_the_loop()
     stopped_job_in_a_loop_keeps_the_rest_of_the_line()
     stopped_job_in_a_loop_condition_keeps_the_status()
