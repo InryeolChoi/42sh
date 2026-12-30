@@ -89,6 +89,7 @@ struct sh_state {
     int last_status;
     bool interactive;
     bool started_interactive;
+    bool background_job;
     bool reads_input;
     bool exit_requested;
     pid_t last_pid;

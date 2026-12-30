@@ -206,6 +206,24 @@ def failed_source_in_a_pipeline_group_keeps_the_line():
     assert b"\r\n4343\r\n" in output, output
 
 
+def failed_special_builtin_ends_the_shell_that_ran_it():
+    output = run(b'( . ./no_such_source_file; echo "53""53" ) & wait $!; echo status=$?')
+    assert b"\r\nstatus=1\r\n" in output, output
+    assert b"5353" not in output, output
+    output = run(b'( export 12bad=x; echo "54""54" ); echo status=$?')
+    assert b"\r\nstatus=1\r\n" in output, output
+    assert b"5454" not in output, output
+    output = run(b'( : < ./no_such_input; echo "55""55" ); echo status=$?')
+    assert b"\r\nstatus=1\r\n" in output, output
+    assert b"5555" not in output, output
+    output = run(b'{ export 12bad=x; echo "56""56"; } | cat; echo status=$?')
+    assert b"\r\nstatus=0\r\n" in output, output
+    assert b"5656" not in output, output
+    output = run(b'( set -o pipefail; { export 12bad=x; echo "57""57"; } | cat; echo status=$? )')
+    assert b"\r\nstatus=1\r\n" in output, output
+    assert b"5757" not in output, output
+
+
 def stopped_job_in_a_loop_keeps_the_rest_of_the_line():
     os.write(tty, b"for i in 1 2 3; do sleep 30; echo turn=$i; done; echo after=$i\r")
     read_until(b"\r\n")
@@ -235,6 +253,7 @@ try:
     reported_and_foreground_jobs_are_forgotten()
     signals_reach_jobs_that_just_started()
     failed_source_in_a_pipeline_group_keeps_the_line()
+    failed_special_builtin_ends_the_shell_that_ran_it()
     interrupted_first_stage_ends_the_loop()
     stopped_job_in_a_loop_keeps_the_rest_of_the_line()
     interrupt_trap_lets_the_line_continue()

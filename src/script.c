@@ -131,7 +131,7 @@ int sh_source_file(struct sh_state *state, const char *path)
     char *text = sh_script_read(path, &status);
 
     if (!text)
-        return 1 | SH_SPECIAL_ERROR;
+        return 1 | SH_SPECIAL_ERROR | SH_SOURCE_MISSING;
     state->function_depth++;
     status = run_script_text(state, text, 1, false);
     state->function_depth--;
@@ -155,7 +155,7 @@ int sh_source_builtin(struct sh_state *state, char *const argv[])
     path = find_script(state, argv[first]);
     if (!path) {
         fprintf(stderr, "42sh: .: %s: not found\n", argv[first]);
-        return 1 | SH_SPECIAL_ERROR;
+        return 1 | SH_SPECIAL_ERROR | SH_SOURCE_MISSING;
     }
     if (argv[first + 1]) {
         state->params = (struct sh_params){.items = (char **)argv + first + 1};
