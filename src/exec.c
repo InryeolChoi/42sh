@@ -391,7 +391,7 @@ static bool special_builtin_failure_ends_shell(const struct sh_state *state)
     return !state->started_interactive || !state->interactive;
 }
 
-static bool source_failure_ends_shell(const struct sh_state *state)
+static bool unread_commands_end_shell(const struct sh_state *state)
 {
     return !state->started_interactive || state->background_job;
 }
@@ -411,9 +411,9 @@ static int run_builtin(struct sh_state *state, struct sh_state *redir_state,
         return exec_builtin(state, argv, saved);
     status = sh_run_builtin(state, argv);
     if ((status & SH_SPECIAL_ERROR) && special) {
-        bool missing = (status & SH_SOURCE_MISSING) != 0;
+        bool unread = (status & SH_UNREAD_COMMANDS) != 0;
 
-        if (missing ? source_failure_ends_shell(state)
+        if (unread ? unread_commands_end_shell(state)
                     : special_builtin_failure_ends_shell(state))
             state->exit_requested = true;
     }
@@ -606,6 +606,15 @@ static int run_with_assignments(struct sh_state *state, const struct sh_node *no
     return run_external_command(state, state, call.argv, node->redirs, call.standard);
 }
 
+static int stop_after_assignment_error(struct sh_state *state)
+{
+    int status = sh_stop_after_error(state);
+
+    if (state->errexit_suspended == 0 && sh_option_on(state, SH_ERREXIT))
+        state->exit_requested = true;
+    return status;
+}
+
 static int run_without_command(struct sh_state *state, const struct sh_node *node,
                                size_t count, int status)
 {
@@ -615,7 +624,7 @@ static int run_without_command(struct sh_state *state, const struct sh_node *nod
     if (result != 0)
         return status_after_failed_redirection(state, result);
     if (!apply_assignments(state, NULL, node, count, false, NULL, &status))
-        status = sh_stop_after_error(state);
+        status = stop_after_assignment_error(state);
     if (sh_redir_undo(saved) != 0)
         return 1;
     return status;
