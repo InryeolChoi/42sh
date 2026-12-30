@@ -102,9 +102,22 @@ static bool is_compound(const struct sh_node *node)
     }
 }
 
+static void wait_until_all_stages_join(const int start_gate[2])
+{
+    char byte;
+
+    if (start_gate[0] < 0)
+        return;
+    close(start_gate[1]);
+    while (read(start_gate[0], &byte, 1) < 0 && errno == EINTR)
+        continue;
+    close(start_gate[0]);
+}
+
 static pid_t start_stage(struct sh_state *state, struct sh_jobs *jobs, struct sh_job *job,
                         const struct sh_node *stage, int input, const int ends[2],
-                        bool foreground, const struct sh_node *const *items)
+                        bool foreground, const int start_gate[2],
+                        const struct sh_node *const *items)
 {
     bool null_input = !foreground && !jobs->control;
     sigset_t before;
@@ -116,6 +129,7 @@ static pid_t start_stage(struct sh_state *state, struct sh_jobs *jobs, struct sh
         return pid;
     sh_trap_reset_in_child(state);
     sigprocmask(SIG_SETMASK, &before, NULL);
+    wait_until_all_stages_join(start_gate);
     sh_redir_close_saved_in_child();
     if (foreground && stage->kind == SH_COMMAND) {
         sh_jobs_inherit(&own, jobs, job);
@@ -165,7 +179,12 @@ static void start_stages(struct sh_state *state, struct sh_jobs *jobs, struct sh
                          const struct sh_node *const *items, size_t count, bool foreground)
 {
     int previous = -1;
+    int start_gate[2] = {-1, -1};
 
+    if (jobs->control && count > 1 && !open_pipe(start_gate)) {
+        perror("42sh: pipe");
+        return;
+    }
     for (size_t i = 0; i < count; i++) {
         int ends[2] = {-1, -1};
         pid_t pid;
@@ -174,7 +193,8 @@ static void start_stages(struct sh_state *state, struct sh_jobs *jobs, struct sh
             perror("42sh: pipe");
             break;
         }
-        pid = start_stage(state, jobs, job, items[i], previous, ends, foreground, items);
+        pid = start_stage(state, jobs, job, items[i], previous, ends, foreground, start_gate,
+            items);
         previous = close_if_open(previous);
         close_if_open(ends[1]);
         if (pid < 0) {
@@ -188,6 +208,8 @@ static void start_stages(struct sh_state *state, struct sh_jobs *jobs, struct sh
         previous = ends[0];
     }
     close_if_open(previous);
+    close_if_open(start_gate[0]);
+    close_if_open(start_gate[1]);
 }
 
 static int finish_pipeline(const struct sh_state *state, struct sh_jobs *jobs, struct sh_job *job,
