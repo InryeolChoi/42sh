@@ -1,16 +1,20 @@
-# Architecture
+[English](ARCHITECTURE.en.md)
 
-Input driver → lexer → parser → AST → expansion → executor → process/redirection layer. The shell state supplies variables, last status, terminal state and job registry. Build and release use ordinary make and GitHub Actions.
+# 구조
 
-| Boundary | Contract |
+입력 → 렉서 → 파서 → AST → 확장 → 실행기 → 프로세스·리다이렉션 계층. 셸 상태가 변수, 마지막 상태, 터미널 상태, 작업 목록을 제공합니다. 빌드와 배포는 일반 make와 GitHub Actions를 씁니다.
+
+| 경계 | 약속 |
 | --- | --- |
-| Input | Assemble a complete command and continue on incomplete syntax. Heredoc bodies attach to redirection nodes in source order before execution. |
-| Lexer | Return owned tokens with zero-based byte offsets and raw word text. Preserve quote and escape characters until expansion. Emit SH_END. |
-| Parser/AST | Build an owned tree with pipe tighter than AND/OR, then sequence/background. AND/OR associate left-to-right. Use ordered redirection lists. Only adjacent, decimal, unquoted tokens before redirection operators become explicit fd numbers. Empty input succeeds with a null root. |
-| Expansion | Own produced fields, preserve quoting through field splitting/glob stages and distinguish assignment and redirection contexts. Control substitutions later recurse through a forked execution context. |
-| Variables | State owns its entries. Lookup borrows storage; set/unset may invalidate entries. Exported environment arrays are independent, null-terminated and explicitly freed. Setting an existing exported variable preserves the export bit. |
-| Executor | Parent performs stateful standalone builtins with reversible descriptors. Pipeline stages and subshells run in children. Track wait status and use the last stage for default pipeline status. |
-| Jobs and signals | Job registry owns process-group membership and status. Keep signal handlers minimal, and restore terminal foreground ownership and modes after waits. |
-| Editing | Adapter isolates terminal/editing state. Noninteractive paths do not print a prompt or modify terminal modes. |
+| 입력 | 완전한 명령을 모으고, 문법이 끝나지 않았으면 더 읽습니다. here-document 본문은 실행 전에 원문 순서대로 리다이렉션 노드에 붙입니다. |
+| 렉서 | 0부터 세는 바이트 위치와 원문 단어를 가진 토큰을 소유권과 함께 돌려줍니다. 따옴표와 이스케이프 문자는 확장까지 보존합니다. SH_END를 냅니다. |
+| 파서/AST | 파이프가 AND/OR보다 강하게, 그다음이 순차·백그라운드인 트리를 만듭니다. AND/OR는 왼쪽 결합입니다. 리다이렉션은 순서 있는 목록입니다. 리다이렉션 연산자에 붙어 있고 따옴표 없는 십진수 토큰만 fd 번호가 됩니다. 빈 입력은 null 루트로 성공합니다. |
+| 확장 | 만든 필드를 소유하고, 필드 분할·글롭 단계까지 따옴표 정보를 보존하며, 대입과 리다이렉션 문맥을 구분합니다. 명령 치환은 fork한 실행 문맥에서 재귀합니다. |
+| 변수 | 상태가 항목을 소유합니다. 조회는 저장 공간을 빌려주며, 설정·해제하면 무효가 될 수 있습니다. 내보낸 환경 배열은 독립적이고 null로 끝나며 명시적으로 해제합니다. 이미 내보낸 변수를 다시 설정해도 export 표시는 유지합니다. |
+| 실행기 | 상태를 바꾸는 단독 내장 명령은 부모에서, 되돌릴 수 있는 디스크립터로 실행합니다. 파이프 단계와 서브셸은 자식에서 실행합니다. 종료 상태를 추적하며, 파이프의 상태는 기본적으로 마지막 단계입니다. |
+| 작업과 시그널 | 작업 목록이 프로세스 그룹 구성원과 상태를 소유합니다. 시그널 핸들러는 최소로 두고, 기다린 뒤에는 터미널의 전경 소유권과 모드를 되돌립니다. |
+| 편집 | 어댑터가 터미널·편집 상태를 분리합니다. 비대화형 경로는 프롬프트를 출력하거나 터미널 모드를 바꾸지 않습니다. |
 
-On failure allocating or parsing, release partial objects, set the output to empty, and return a specific result. Free helpers accept empty objects. Run integration, differential, PTY, sanitizer and FD checks at their respective boundaries.
+할당이나 파싱에 실패하면 일부만 만든 객체를 해제하고, 출력은 비우며, 구체적인 결과를 돌려줍니다. 해제 함수는 빈 객체를 받습니다. 통합·비교·PTY·sanitizer·FD 검사는 각 경계에서 실행합니다.
+
+코드의 파일·함수별 설명은 [위키](https://github.com/InryeolChoi/42sh/wiki/Architecture)에 있습니다.

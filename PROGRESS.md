@@ -1,73 +1,78 @@
-# Progress
+[English](PROGRESS.en.md)
 
-This ledger tracks coverage by requirement row, as of `main` at `7a3d22a`. A merged PR or a closed Issue does not by itself complete a subject category. The final acceptance audit in Issue #9 was rerun on the #87 heads: M08, M09, leak and crash checks at `941d80d` (same files as `7a3d22a`); M01–M07 at `9206790`. Its results are recorded below with their limits. The POSIX conformance audit in #17 is open, and B03 is not yet confirmed.
+# 진행 상황
 
-Status key:
-- **Passed (macOS)**: the checks listed in the audit passed on macOS. Linux was not checked, so this is not a complete pass.
-- **Known limit**: a limit found by the audit, recorded with the Issue that tracks it.
-- **Not confirmed**: not checked, or not checked to the requirement.
+`main`의 `d238e96` 기준으로 요구사항 항목별 확인 범위를 기록합니다. PR이 병합되거나 이슈가 닫혔다고 해서 과제 분류가 완료된 것은 아닙니다. 이슈 #9의 전체 인수 점검은 #87 시점의 커밋에서 macOS로 실행했습니다. M08, M09, 누수·비정상 종료 점검은 `941d80d`(`7a3d22a`와 같은 파일), M01–M07은 `9206790`입니다. #92 이후에는 다시 실행하지 않았습니다. #92의 커밋 `3070863`에서는 `make test`, `make test-fds`, `make test-pty`, `make sanitize`가 macOS arm64와 Linux aarch64에서 통과했고, Linux의 valgrind 누수 검사도 통과했습니다. #9는 사용자가 대화형 동작을 확인한 뒤 닫았습니다. POSIX 점검 #17은 열려 있습니다.
 
-| Part | Row | Audit result (#9, macOS) |
+상태 표기:
+- **통과(macOS)**: 점검에 적힌 검사가 macOS에서 통과했습니다. 인수 점검은 Linux에서 실행하지 않았으므로 완전한 통과는 아닙니다.
+- **알려진 한계**: 점검에서 찾은 한계이며, 추적하는 이슈와 함께 적습니다.
+- **미확인**: 확인하지 않았거나, 요구사항 수준으로는 확인하지 않았습니다.
+
+| 구분 | 항목 | 점검 결과 (#9, macOS) |
 | --- | --- | --- |
-| Mandatory | M01 (executable, Makefile, no crashes or leaks) | Passed (macOS). Leak check on macOS only; Linux and valgrind not confirmed. |
-| Mandatory | M02 (prompt, PATH, full line editing) | Passed (macOS). Known limit: after `^Z`, `stty` changes, `fg`, then a normal exit, the shell restores the settings from the stop. Bash does not do this. |
-| Mandatory | M03 (redirections) | Passed (macOS). `>&file` is not supported; POSIX does not specify it. |
-| Mandatory | M04 (pipes, lists, precedence) | Passed (macOS). |
-| Mandatory | M05 (cd, echo, exit, type) | Passed (macOS). Differences are in output format or implementation-defined behaviour. |
-| Mandatory | M06 (variables, environment) | Passed (macOS). |
-| Mandatory | M07 (`${}`, `${?}`) | Passed (macOS). |
-| Mandatory | M08 (jobs, fg, bg, `&`) | Passed (macOS). The notification output format differs from Bash. |
-| Mandatory | M09 (signals) | Passed (macOS), except the first Ctrl-C in a fast loop. Known limit: #86 (the first `^C` does not stop some fast loops; a second one does). Bash comparison for this case not confirmed. |
-| Mandatory | M09 (built-in options, POSIX) | Passed for the cases tested: options and output in 101 cases compared with `bash --posix`. Not every option combination was checked. |
-| Modular | D01–D13 | Passed (macOS) in the audit's cases. The cases were run at `41978c9`; D01–D07, D11–D13 and B01 were rechecked at `9206790`, and D08–D10 and B02 at `941d80d` (same output as `41978c9` except for process IDs). D10 covers the listed keys; some vi key combinations were checked for output only. Not Linux. |
-| Bonus | B01 (scripts) | Passed (macOS) in the audit's cases, checked at `41978c9` and `9206790`. |
-| Bonus | B02 (argument completion) | Passed (macOS) for representative cases, checked at `41978c9` and `941d80d`. `kill -TE<Tab>` does not complete. |
-| Bonus | B03 (full POSIX compliance) | Not confirmed. Needs a separate conformance check, which the audit did not run. Open: #17. |
+| 필수 | M01 (실행 파일, Makefile, 비정상 종료·누수 없음) | 통과(macOS). 인수 점검의 누수 검사는 macOS에서만 했고, Linux에서는 `3070863`에서 valgrind가 통과했습니다. |
+| 필수 | M02 (프롬프트, PATH, 줄 편집) | 통과(macOS). 알려진 한계: `^Z` 뒤에 `stty`를 바꾸고 `fg` 한 다음 정상 종료하면, 셸이 멈춘 시점의 설정을 복원합니다. Bash는 그렇지 않습니다. |
+| 필수 | M03 (리다이렉션) | 통과(macOS). `>&file`은 지원하지 않습니다. POSIX가 정하지 않은 형식입니다. |
+| 필수 | M04 (파이프, 목록, 우선순위) | 통과(macOS). |
+| 필수 | M05 (cd, echo, exit, type) | 통과(macOS). 차이는 출력 형식이나 구현이 정하는 동작입니다. |
+| 필수 | M06 (변수, 환경) | 통과(macOS). |
+| 필수 | M07 (`${}`, `${?}`) | 통과(macOS). |
+| 필수 | M08 (jobs, fg, bg, `&`) | 통과(macOS). 알림 출력 형식은 Bash와 다릅니다. |
+| 필수 | M09 (시그널) | 통과(macOS). 다만 빠른 반복문의 첫 Ctrl-C는 예외입니다(#86, Bash도 같아서 고치지 않기로 하고 닫음). |
+| 필수 | M09 (내장 명령 옵션, POSIX) | 시험한 경우는 통과: 101개 경우의 옵션과 출력을 `bash --posix`와 비교했습니다. 모든 옵션 조합을 확인하지는 않았습니다. |
+| 모듈 | D01–D13 | 점검한 경우는 통과(macOS). `41978c9`에서 실행했고, D01–D07, D11–D13, B01은 `9206790`에서, D08–D10, B02는 `941d80d`에서 다시 확인했습니다(프로세스 ID를 빼면 `41978c9`와 같은 출력). D10은 나열된 키를 다루며, 일부 vi 키 조합은 출력만 확인했습니다. 인수 점검은 Linux에서 실행하지 않았습니다. |
+| 보너스 | B01 (스크립트) | 점검한 경우는 통과(macOS). `41978c9`와 `9206790`에서 확인했습니다. |
+| 보너스 | B02 (인자 자동 완성) | 대표 경우는 통과(macOS). `41978c9`와 `941d80d`에서 확인했습니다. `kill -TE<Tab>`은 완성되지 않습니다. |
+| 보너스 | B03 (POSIX 완전 준수) | 미확인. [docs/POSIX.md](docs/POSIX.md)에 Issue 8과 대조해 실행한 경우, 알려진 차이, 확인하지 않은 것을 적었습니다. 열린 이슈: #17. |
 
-Not yet confirmed: Linux interactive behaviour, the Linux leak check, B03, and the other terminal types (the audit tested `TERM` as xterm and dumb only). No row is marked complete.
+아직 확인하지 않은 것: B03, 현재 커밋에서의 인수 점검 재실행, xterm과 dumb 이외의 터미널 종류. 어느 항목도 완료로 표시하지 않았습니다.
 
-## Issues
+## 이슈
 
-- Open: #9 (mandatory acceptance; audit rerun done, results recorded above, not closed), #17 (POSIX conformance and final quality audit), #74 (an interactive pipeline group stops after a failed `.`), #86 (the first Ctrl-C often fails to stop a fast loop; partly fixed by #87, still open), #88 (a stopped job inside a loop aborts the whole line).
-- Closed on GitHub: #76, #77, #78, #80, #82, #83, #84, #40, #41, #66, #70.
+- 열림: #17 (POSIX 준수와 최종 품질 점검).
+- 수정하고 닫음: #9, #74, #88, #91, 그 전의 #40, #41, #66, #70, #76, #77, #78, #80, #82, #83, #84.
+- 고치지 않기로 하고 닫음: #86 (첫 Ctrl-C가 빠른 반복문을 멈추지 못할 때가 많음).
 
-## Open pull requests
+## 열린 PR
 
-None.
+없음.
 
-## Recent merges
+## 최근 병합
 
-- #87: a loop stops when any pipeline stage is interrupted (partly addresses #86).
-- #85: `<`, `>`, `-nt`, `-ot` and `-ef` in `test`; WINCH accepted by `kill` and `trap`; early signals delivered to a job that has just started.
-- #81: POSIX process IDs for `jobs`, `fg`, `bg` and `wait` (#80); finished jobs kept after `jobs -p`; `$!` set when `bg` resumes a job.
-- #79: background jobs read the terminal and keep changed terminal settings (#76, #77); the terminal is restored when a signal ends the shell at the prompt (#78).
-- #75: readable-code refactor. Comments removed from the sources and headers, and long functions split with clearer names.
-- #73: EXIT trap runs at a fatal signal and descriptors are freed in children; the parts of an interactive pipeline run as subshells; `trap -p` shows signals in their default state; the shell ends when its terminal is gone while a key is awaited.
-- #71: `type` and `command` report a failed write as a write error (#70).
-- #69: `$'...'`, `case ;&`, `pipefail` and small POSIX differences.
-- #68: character classes, startup options, prompts and ENV.
-- #67: longer time limit for the job tests under a gcc sanitizer.
-- #65: `set` options, `>|` and `<>`.
-- #64: silent start when HISTFILE is a character device.
-- #63: `trap` and `kill`.
-- #62: `:`, PWD at startup, `test -n/-h/-t`, `pwd`, `true`, `false`, `umask`, `times`, `ulimit`.
-- #61: `eval`, `.`, `exec`, `command` and `readonly`.
-- #60: `test -n`, `-h` and `-t`.
-- #59: `read` and `getopts`.
-- #57: `:`, PWD initialization, and newline at the end of fg and bg output.
-- #56: skip non-regular files and escape a typed `!` in completion.
-- #49, #44, #42, #37, #35, #36, #33 and earlier: see the requirement rows above.
+- #94: README의 알려진 한계 항목을 삭제했습니다.
+- #93: POSIX 준수 점검표 docs/POSIX.md.
+- #92: 특수 내장 명령이 실패해도 알맞은 셸이 유지되고, 정지된 작업은 그 반복문만 끝내며, 파이프 단계 목록을 해제합니다(#74, #88, #91).
+- #90: 한국어·영어 README.
+- #87: 파이프 단계 하나라도 인터럽트되면 반복문을 멈춥니다(#86 일부 해결).
+- #85: `test`의 `<`, `>`, `-nt`, `-ot`, `-ef`; `kill`과 `trap`의 WINCH; 막 시작한 작업에 이른 시그널 전달.
+- #81: `jobs`, `fg`, `bg`, `wait`의 POSIX 프로세스 ID(#80); `jobs -p` 뒤에도 끝난 작업 유지; `bg`로 재개하면 `$!` 설정.
+- #79: 백그라운드 작업의 터미널 읽기와 바꾼 터미널 설정 유지(#76, #77); 프롬프트에서 시그널로 끝날 때 터미널 복원(#78).
+- #75: 읽기 쉬운 코드로 정리. 소스와 헤더의 주석을 없애고 긴 함수를 더 분명한 이름으로 나눴습니다.
+- #73: 치명적 시그널에서 EXIT 트랩 실행, 자식에서 디스크립터 해제; 대화형 파이프의 각 부분을 서브셸로 실행; `trap -p`가 기본 상태 시그널 표시; 키를 기다리는 중 터미널이 사라지면 셸 종료.
+- #71: `type`과 `command`가 쓰기 실패를 쓰기 오류로 보고합니다(#70).
+- #69: `$'...'`, `case ;&`, `pipefail`, 작은 POSIX 차이들.
+- #68: 문자 클래스, 시작 옵션, 프롬프트와 ENV.
+- #67: gcc sanitizer에서 작업 시험의 시간 제한 늘림.
+- #65: `set` 옵션, `>|`, `<>`.
+- #64: HISTFILE이 문자 장치이면 조용히 시작.
+- #63: `trap`과 `kill`.
+- #62: `:`, 시작 시 PWD, `test -n/-h/-t`, `pwd`, `true`, `false`, `umask`, `times`, `ulimit`.
+- #61: `eval`, `.`, `exec`, `command`, `readonly`.
+- #60: `test -n`, `-h`, `-t`.
+- #59: `read`와 `getopts`.
+- #57: `:`, PWD 초기화, fg·bg 출력 끝의 줄바꿈.
+- #56: 자동 완성에서 일반 파일이 아닌 것 제외, 입력한 `!` 이스케이프.
+- #49, #44, #42, #37, #35, #36, #33과 그 이전: 위 요구사항 항목 참고.
 
-## Tests
+## 시험
 
-- Standard checks are `make test`, `make sanitize`, `make test-fds` and `make test-pty`, plus `git diff --check`. The CI jobs are ubuntu, macos and sanitizers.
-- Tests that use the PTY set `HISTFILE` to a test value, never the user's history file.
-- macOS `/bin/bash` (3.2) and newer Bash differ on some statuses and on the `umask` copy operator. The tests accept either where POSIX leaves the status open.
-- With gcc-16 and the sanitizer flags on macOS, the job tests need more than the earlier 10-second limit; #67 raised it.
+- 기본 검사는 `make test`, `make sanitize`, `make test-fds`, `make test-pty`와 `git diff --check`입니다. CI 작업은 ubuntu, macos, sanitizers입니다.
+- PTY를 쓰는 시험은 `HISTFILE`을 시험용 값으로 설정하며, 사용자의 히스토리 파일은 쓰지 않습니다.
+- macOS의 `/bin/bash`(3.2)와 새 Bash는 일부 상태 값과 `umask` 복사 연산자가 다릅니다. POSIX가 상태를 정하지 않은 곳은 시험이 둘 다 허용합니다.
+- macOS에서 gcc-16과 sanitizer 플래그를 쓰면 작업 시험이 이전 제한(10초)보다 오래 걸립니다. #67에서 늘렸습니다.
 
-## Next
+## 다음 할 일
 
-1. Fix #86 (the remaining first-`^C` loss in fast loops) and #88 after independent QA and CI on the exact head SHA.
-2. Check Linux interactive behaviour and Linux leaks, which the audit did not confirm.
-3. POSIX conformance and quality audit (#17), including B03 and triage of #74.
-4. Decide, once #86 and #88 are fixed, whether #9 can be closed and rows marked complete on the integrated revision.
+1. docs/POSIX.md의 차이 중 무엇을 고칠지 정하고, 확인하지 않았다고 적은 항목을 확인합니다(#17).
+2. 항목을 완료로 표시하기 전에 통합된 커밋에서 인수 점검을 다시 실행합니다.

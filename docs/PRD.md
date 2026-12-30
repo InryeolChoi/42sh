@@ -1,9 +1,11 @@
-# PRD
+[English](PRD.en.md)
 
-Build a stable POSIX-oriented shell in C from scratch. The deliverable is an executable named `42sh` with predictable command execution, diagnostics, job control, editing and no resource leaks. The project targets all Mandatory, all 13 Modular features and all 3 Bonus categories from subject v5.0. Evaluation requires complete Mandatory behavior before scoring later stages, and at least six Modular features for validation.
+# 제품 요구사항(PRD)
 
-Use the local subject's printed pages 9–16 as the requirement source. Treat POSIX as the behavior baseline and Bash as a differential tool on the common subset. Keep Bash extensions and intentional project syntax (including ${?}) separate. Avoid copying other shell implementations. Use standard libc and permitted terminal libraries. A build without libft is intentional because this implementation does not use that library.
+안정적인 POSIX 지향 셸을 C로 처음부터 만듭니다. 결과물은 `42sh`라는 실행 파일이며, 명령 실행, 진단, 작업 제어, 편집이 예측 가능하고 자원 누수가 없어야 합니다. 과제 v5.0의 필수 항목 전부, 모듈 기능 13개 전부, 보너스 3개 분류 전부를 목표로 합니다. 평가는 필수 동작이 완전해야 뒤 단계를 채점하며, 통과하려면 모듈 기능이 6개 이상이어야 합니다.
 
-The user can run commands interactively and from a stream, recover cleanly from invalid input, operate stopped/background jobs and return to the terminal with its original state. Completion means an independently reproducible check for each matrix row. Bonus POSIX compliance remains a separate conformance project even after the named features work.
+요구사항의 출처는 로컬에 둔 과제 원문의 인쇄 쪽 9–16입니다. 동작의 기준은 POSIX이고, 공통 범위에서는 Bash를 비교 도구로 씁니다. Bash 확장과 의도한 프로젝트 문법(${?} 포함)은 따로 구분합니다. 다른 셸 구현을 베끼지 않습니다. 표준 libc와 허용된 터미널 라이브러리를 씁니다. 이 구현은 libft를 쓰지 않으므로 libft 없이 빌드하는 것은 의도한 것입니다.
 
-Delivery order is build and contracts, syntax and variables, integrated execution, process and terminal semantics, then optional features and systematic conformance. Advance independent tickets in parallel but keep main green.
+사용자는 명령을 대화형으로도 스트림으로도 실행할 수 있고, 잘못된 입력에서 깨끗하게 회복하며, 정지·백그라운드 작업을 다루고, 원래 상태의 터미널로 돌아올 수 있어야 합니다. 완료란 요구사항 표의 각 행에 독립적으로 재현할 수 있는 검사가 있다는 뜻입니다. 보너스의 POSIX 준수는 나열된 기능이 동작한 뒤에도 별도의 준수 작업입니다.
+
+진행 순서는 빌드와 약속 정하기, 문법과 변수, 통합 실행, 프로세스와 터미널 동작, 그다음 선택 기능과 체계적인 준수 점검입니다. 서로 독립인 작업은 병렬로 진행하되 main은 항상 통과 상태로 둡니다.
