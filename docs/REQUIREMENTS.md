@@ -1,46 +1,48 @@
-# Subject v5.0 traceability
+[English](REQUIREMENTS.en.md)
 
-Numbers reference printed pages. Mark a row complete only after independent end-to-end verification on the integrated revision.
+# 과제 v5.0 요구사항 추적표
 
-| ID | Page | Requirement | Evidence planned |
+번호는 과제의 인쇄 쪽입니다. 통합된 커밋에서 독립적인 전 과정 검증을 마친 뒤에만 완료로 표시합니다.
+
+| ID | 쪽 | 요구사항 | 계획한 근거 |
 | --- | --- | --- | --- |
-| M01 | 9–10 | 42sh executable, incremental Makefile, allowed dependencies, no crashes/leaks | no-op rebuild, sanitizers, terminal restoration |
-| M02 | 11 | Prompt, PATH and argv, whitespace, full line editing | Bash subset and PTY |
-| M03 | 11–12 | Ordered >, >>, <, <<, >&, <&, descriptor aggregation | file and FD differential cases |
-| M04 | 11–12 | Pipe, semicolon, && and \|\| precedence | status and observable execution |
-| M05 | 11,13 | cd, echo, exit, type and required options | option/error matrix and process state |
-| M06 | 13 | Internal assignment, export, set, unset and command-local environment | scope and child environment |
-| M07 | 13 | Parameter and previous-status expansion | braced parameter and ${?} |
-| M08 | 13 | jobs, fg, bg and & | PTY stop/continue/foreground |
-| M09 | 13 | Signals and POSIX builtin options where applicable | signal/option matrix |
-| D01 | 14 | Quote and backslash inhibitors | lexical and expansion tests |
-| D02 | 14 | Globbing incl. ranges, negation and escapes | fixture files |
-| D03 | 14 | Tilde, default/assign/error/alternate, length and prefix/suffix expansions | Bash subset differential |
-| D04 | 14 | Subshell and brace group | state visibility and grammar |
-| D05 | 14 | Command substitution | capture and trailing newline |
-| D06 | 14–15 | Arithmetic with subject-listed operators | precedence and side effects |
-| D07 | 15 | Process substitution both directions | FD ownership |
-| D08 | 15 | History expansion, persistence, fc options, Ctrl-R | history-file scenarios and PTY |
-| D09 | 15 | Contextual command/file/builtin/variable completion | PTY and context fixtures |
-| D10 | 15 | Vi and Readline modes with listed keys, set -o | PTY keystroke matrix |
-| D11 | 15 | alias and unalias | token-position behavior |
-| D12 | 15 | Command hash and hash builtin | PATH/cache invalidation |
-| D13 | 15 | test subject file/string/integer operators and lone operand | filesystem and comparison cases |
-| B01 | 16 | Shell scripts incl. loops, branches, case and functions | grammar/evaluation fixtures |
-| B02 | 16 | Argument completion for commands/builtins | PTY context fixtures |
-| B03 | 16 | Full POSIX compliance | separate conformance inventory and results |
+| M01 | 9–10 | 42sh 실행 파일, 증분 Makefile, 허용된 의존성, 비정상 종료·누수 없음 | 재빌드 시 무작업, sanitizer, 터미널 복원 |
+| M02 | 11 | 프롬프트, PATH와 argv, 공백, 줄 편집 | Bash 공통 범위와 PTY |
+| M03 | 11–12 | 순서 있는 >, >>, <, <<, >&, <&, 디스크립터 합치기 | 파일·FD 비교 |
+| M04 | 11–12 | 파이프, 세미콜론, &&와 \|\| 우선순위 | 상태와 관찰 가능한 실행 |
+| M05 | 11,13 | cd, echo, exit, type과 필요한 옵션 | 옵션·오류 표와 프로세스 상태 |
+| M06 | 13 | 내부 대입, export, set, unset, 명령 한정 환경 | 범위와 자식 환경 |
+| M07 | 13 | 매개변수와 이전 상태 확장 | 중괄호 매개변수와 ${?} |
+| M08 | 13 | jobs, fg, bg, & | PTY 정지·재개·전경 |
+| M09 | 13 | 시그널과 해당되는 POSIX 내장 옵션 | 시그널·옵션 표 |
+| D01 | 14 | 따옴표와 역슬래시 억제 | 어휘·확장 시험 |
+| D02 | 14 | 범위, 부정, 이스케이프를 포함한 글로빙 | 준비한 파일 |
+| D03 | 14 | 틸드, 기본값·대입·오류·대체, 길이, 접두·접미 확장 | Bash 공통 범위 비교 |
+| D04 | 14 | 서브셸과 중괄호 그룹 | 상태 가시성과 문법 |
+| D05 | 14 | 명령 치환 | 캡처와 끝 줄바꿈 |
+| D06 | 14–15 | 과제에 나열된 연산자의 산술 | 우선순위와 부수 효과 |
+| D07 | 15 | 양방향 프로세스 치환 | FD 소유권 |
+| D08 | 15 | 히스토리 확장, 저장, fc 옵션, Ctrl-R | 히스토리 파일 시나리오와 PTY |
+| D09 | 15 | 문맥별 명령·파일·내장·변수 완성 | PTY와 문맥 사례 |
+| D10 | 15 | 나열된 키를 갖춘 vi·readline 모드, set -o | PTY 키 입력 표 |
+| D11 | 15 | alias와 unalias | 토큰 위치에 따른 동작 |
+| D12 | 15 | 명령 해시와 hash 내장 | PATH·캐시 무효화 |
+| D13 | 15 | 과제의 test 파일·문자열·정수 연산자와 단일 피연산자 | 파일 시스템과 비교 사례 |
+| B01 | 16 | 반복, 분기, case, 함수를 포함한 셸 스크립트 | 문법·실행 사례 |
+| B02 | 16 | 명령·내장의 인자 자동 완성 | PTY 문맥 사례 |
+| B03 | 16 | POSIX 완전 준수 | 별도의 준수 목록과 결과 |
 
-## Status on `main` (7a3d22a)
+## `main`의 상태 (d238e96)
 
-No row is marked complete. The acceptance audit (#9) was rerun on the #87 heads (M08, M09, leak and crash checks at `941d80d`, the same files as `7a3d22a`; M01–M07 at `9206790`), and its results are recorded below; the POSIX conformance audit (#17) is open.
+어느 행도 완료로 표시하지 않았습니다. 인수 점검(#9)은 #87 시점의 커밋에서 macOS로 실행했고(M08, M09, 누수·비정상 종료 점검은 `7a3d22a`와 같은 파일인 `941d80d`, M01–M07은 `9206790`), #92 이후에는 다시 실행하지 않았습니다. #9는 사용자가 대화형 동작을 확인한 뒤 닫았습니다. POSIX 점검(#17)은 열려 있습니다.
 
-- Mandatory M01–M09: implemented on `main` (#4–#8, #29, #31, #32, #57, #60, #62, #63, #65). Audit #9 on the #87 heads (see above), macOS, PTY, compared with `bash` 5.3 `--posix`:
-  - M01–M08: passed in the cases checked (macOS). The leak check ran on macOS only. Known limit in M02: after `^Z`, `stty` changes, `fg`, then a normal exit, the shell restores the settings from the stop (Bash does not).
-  - M09: signals passed, except the first `^C` in some fast loops. Known limit: #86. Bash comparison for this case not confirmed.
-  - M09 built-in options: passed for 101 cases compared with `bash --posix`. Not every option combination was checked.
-  - The defects found in M01, M02 and M08 by the earlier audit were fixed by #79 (#76, #77, #78) and #81 (#80).
-- D01–D13: implemented on `main` (#10–#12, #13, #14, #24, #26, #30, #33, #35, #37, #42, #56, #59, #61, #64, #68). Passed in the audit's cases (macOS). Check SHA `41978c9` (original run); D01–D07, D11–D13 rechecked at `9206790`; D08–D10 rechecked at `941d80d` (same output as `41978c9` except process IDs). Not checked on Linux.
-- B01 (scripts): implemented on `main` (#44, #15 closed). Passed in the audit's cases (macOS). Check SHA `41978c9`, rechecked at `9206790`.
-- B02 (argument completion): implemented on `main` (#49, #16 closed). Passed for representative cases (macOS). Check SHA `41978c9`, rechecked at `941d80d`. `kill -TE<Tab>` does not complete.
-- B03 (full POSIX compliance): not confirmed; the conformance inventory in #17 has not been written. Known open items: #74, #86, #88. Not complete.
-- Not yet confirmed: Linux interactive behaviour, the Linux leak check, and terminal types other than xterm and dumb.
+- 필수 M01–M09: `main`에 구현(#4–#8, #29, #31, #32, #57, #60, #62, #63, #65). 점검 #9, macOS, PTY, `bash` 5.3 `--posix`와 비교:
+  - M01–M08: 확인한 경우는 통과. M02의 알려진 한계: `^Z` 뒤에 `stty`를 바꾸고 `fg` 한 다음 정상 종료하면 멈춘 시점의 설정을 복원합니다(Bash는 그렇지 않음).
+  - M09: 시그널은 통과. 일부 빠른 반복문의 첫 `^C`는 예외(#86, Bash도 같아서 고치지 않기로 하고 닫음).
+  - M09 내장 옵션: `bash --posix`와 비교한 101개 경우 통과. 모든 옵션 조합을 확인하지는 않았습니다.
+  - 이전 점검에서 M01, M02, M08에 발견한 결함은 #79(#76, #77, #78)와 #81(#80)에서 고쳤습니다.
+- D01–D13: `main`에 구현(#10–#12, #13, #14, #24, #26, #30, #33, #35, #37, #42, #56, #59, #61, #64, #68). 점검한 경우 통과(macOS). 확인 커밋 `41978c9`(최초); D01–D07, D11–D13은 `9206790`에서, D08–D10은 `941d80d`에서 재확인(프로세스 ID를 빼면 `41978c9`와 같은 출력).
+- B01(스크립트): `main`에 구현(#44, #15 닫음). 점검한 경우 통과(macOS). 확인 커밋 `41978c9`, `9206790`에서 재확인.
+- B02(인자 완성): `main`에 구현(#49, #16 닫음). 대표 경우 통과(macOS). 확인 커밋 `41978c9`, `941d80d`에서 재확인. `kill -TE<Tab>`은 완성되지 않습니다.
+- B03(POSIX 완전 준수): 미확인. [POSIX.md](POSIX.md)에 실행한 경우, 알려진 차이, 확인하지 않은 것을 적었습니다. 완료가 아닙니다.
+- Linux: `3070863`에서 `make test`, `make test-fds`, `make test-pty`, `make sanitize`, valgrind 누수 검사가 Linux aarch64에서 통과했습니다. xterm과 dumb 이외의 터미널 종류는 미확인입니다.

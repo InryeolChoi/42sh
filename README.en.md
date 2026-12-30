@@ -44,4 +44,4 @@ GitHub Actions runs these tests on Ubuntu and macOS.
 
 ## Documents
 
-[Wiki](https://github.com/InryeolChoi/42sh/wiki) · [PRD](docs/PRD.md) · [Requirements](docs/REQUIREMENTS.md) · [Architecture](docs/ARCHITECTURE.md) · [Progress](PROGRESS.md)
+[Wiki](https://github.com/InryeolChoi/42sh/wiki) · [PRD](docs/PRD.en.md) · [Requirements](docs/REQUIREMENTS.en.md) · [Architecture](docs/ARCHITECTURE.en.md) · [Progress](PROGRESS.en.md)
