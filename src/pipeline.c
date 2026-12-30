@@ -129,6 +129,7 @@ static pid_t start_stage(struct sh_state *state, struct sh_jobs *jobs, struct sh
     if (!connect_input(input, null_input)
         || (ends[1] >= 0 && dup2(ends[1], STDOUT_FILENO) < 0)) {
         perror("42sh: pipeline setup");
+        free((void *)items);
         _exit(1);
     }
     close_if_open(input);
