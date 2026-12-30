@@ -42,12 +42,6 @@ make test-pty    # interactive tests on a pseudo terminal (needs python3)
 
 GitHub Actions runs these tests on Ubuntu and macOS.
 
-## Known limits
-
-- Full POSIX conformance has not been verified.
-- On Linux only the automated tests have run: no manual interactive check and no memory leak check.
-- Other problems are listed in the [issues](https://github.com/InryeolChoi/42sh/issues).
-
 ## Documents
 
 [Wiki](https://github.com/InryeolChoi/42sh/wiki) · [PRD](docs/PRD.md) · [Requirements](docs/REQUIREMENTS.md) · [Architecture](docs/ARCHITECTURE.md) · [Progress](PROGRESS.md)
