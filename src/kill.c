@@ -70,12 +70,16 @@ static int kill_job(const struct sh_state *state, const char *spec, int signal)
         return print_error(spec, "no such job");
     if (sh_job_signal(job, signal) != 0)
         return print_error(spec, strerror(errno));
-    if ((signal == SIGTERM || signal == SIGHUP) && sh_job_state(job) == SH_JOB_STOPPED)
+    if ((signal == SIGTERM || signal == SIGHUP) && sh_job_state(job) == SH_JOB_STOPPED) {
         sh_job_signal(job, SIGCONT);
+        signal = SIGCONT;
+    }
+    for (size_t i = 0; i < job->count; i++)
+        sh_jobs_note_signal(state->jobs, job->processes[i].pid, signal);
     return 0;
 }
 
-static int kill_process(const char *text, int signal)
+static int kill_process(const struct sh_state *state, const char *text, int signal)
 {
     char *end;
     long pid;
@@ -86,6 +90,8 @@ static int kill_process(const char *text, int signal)
         return print_error(text, "not a process or job");
     if (kill((pid_t)pid, signal) != 0)
         return print_error(text, strerror(errno));
+    if (state->jobs)
+        sh_jobs_note_signal(state->jobs, (pid_t)pid, signal);
     return 0;
 }
 
@@ -124,7 +130,7 @@ int sh_kill_builtin(const struct sh_state *state, char *const argv[])
         if (argv[0][0] == '%')
             status |= kill_job(state, argv[0], signal);
         else
-            status |= kill_process(argv[0], signal);
+            status |= kill_process(state, argv[0], signal);
     }
     return status;
 }
