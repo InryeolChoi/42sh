@@ -243,6 +243,27 @@ def stopped_job_in_a_loop_keeps_the_rest_of_the_line():
     run(b"kill -9 %%; wait")
 
 
+def stopped_job_in_a_loop_condition_keeps_the_status():
+    stopped = 128 + signal.SIGTSTP
+    os.write(tty, b"until sh -c 'echo QA-JOB; read x; exit 7'; do echo tur\"\"n; done;"
+                b" echo loop=$?\r")
+    read_until(b"\r\nQA-JOB\r\n")
+    drain(1.0)
+    os.write(tty, b"\x1a")
+    output = read_until(PROMPT, seconds=15)
+    assert b"\r\nloop=%d\r\n" % stopped in output, output
+    assert b"turn" not in output, output
+    run(b"kill -9 %%; wait")
+    os.write(tty, b"i=0; while [ \"$i\" = 0 ] || sh -c 'echo QA-JOB; read x; exit 7';"
+                b" do i=1; false; done; echo loop=$?\r")
+    read_until(b"\r\nQA-JOB\r\n")
+    drain(1.0)
+    os.write(tty, b"\x1a")
+    output = read_until(PROMPT, seconds=15)
+    assert b"\r\nloop=1\r\n" in output, output
+    run(b"kill -9 %%; wait")
+
+
 try:
     read_until(PROMPT)
     background_readers_stop()
@@ -256,6 +277,7 @@ try:
     failed_special_builtin_ends_the_shell_that_ran_it()
     interrupted_first_stage_ends_the_loop()
     stopped_job_in_a_loop_keeps_the_rest_of_the_line()
+    stopped_job_in_a_loop_condition_keeps_the_status()
     interrupt_trap_lets_the_line_continue()
     interrupted_script_runs_its_traps()
     os.write(tty, b"exit\r")

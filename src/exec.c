@@ -755,6 +755,8 @@ static int execute_single_node(struct sh_state *state, const struct sh_node *nod
         state->errexit_suspended++;
         sh_execute(state, node->left);
         state->errexit_suspended--;
+        if (state->jump == SH_JUMP_STOPPED)
+            return state->last_status == 0;
         if (state->jump != SH_JUMP_NONE || state->exit_requested)
             return state->last_status;
         return state->last_status == 0;
