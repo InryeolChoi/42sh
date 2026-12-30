@@ -2,7 +2,7 @@
 
 # Progress
 
-This ledger tracks coverage by requirement row, as of `main` at `d238e96`. A merged PR or a closed Issue does not by itself complete a subject category. The full acceptance audit in Issue #9 was run on macOS on the #87 heads: M08, M09, leak and crash checks at `941d80d` (same files as `7a3d22a`); M01–M07 at `9206790`. It was not rerun after #92. On the #92 head `3070863`, `make test`, `make test-fds`, `make test-pty` and `make sanitize` passed on macOS arm64 and Linux aarch64, and a valgrind leak check passed on Linux. #9 was closed after the user checked the interactive behaviour. The POSIX audit in #17 is open.
+This ledger tracks coverage by requirement row, as of `main` at `a8ce660`. A merged PR or a closed Issue does not by itself complete a subject category. The full acceptance audit in Issue #9 was run on macOS on the #87 heads: M08, M09, leak and crash checks at `941d80d` (same files as `7a3d22a`); M01–M07 at `9206790`. It was not rerun after #92. On the #92 head `3070863`, `make test`, `make test-fds`, `make test-pty` and `make sanitize` passed on macOS arm64 and Linux aarch64, and a valgrind leak check passed on Linux. On the #96 commits the same four test targets passed on macOS arm64 and Linux aarch64 (valgrind was not rerun). #9 was closed after the user checked the interactive behaviour. The POSIX audit in #17 is open.
 
 Status key:
 - **Passed (macOS)**: the checks listed in the audit passed on macOS. The audit did not run on Linux, so this is not a complete pass.
@@ -40,6 +40,8 @@ None.
 
 ## Recent merges
 
+- #96: fixed two job control races (a pipeline stage taking a signal before all stages had joined the group, and `wait` returning at once after `kill` of a stopped job) and named the directory in `cd` errors. These caused the occasional failure of `tests/terminal_pty.py`.
+- #95: `PROGRESS.md` and `docs/` in Korean and English.
 - #94: the known limits section was removed from the READMEs.
 - #93: the POSIX conformance inventory, docs/POSIX.md.
 - #92: a failed special built-in keeps the right shell; a stopped job ends only its loop; the pipeline stage list is freed (#74, #88, #91).
