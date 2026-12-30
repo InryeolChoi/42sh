@@ -45,10 +45,6 @@ The results are:
 * **not verified** - the row was not checked. No claim is made about it. The
   rows that are in this state are listed in the last section.
 
-A row that is conforms says that the cases that were run behaved as POSIX
-asks, or as the reference shell does. It is not a proof that the whole of a
-section, or of a utility, conforms.
-
 ## The sections of XCU chapter 2
 
 | Section | What it requires | How it was checked | Result | Note |
@@ -105,7 +101,7 @@ shell calls it.
 | `return` (special) | `return [ n ]` | `f() { return 4; }; f; echo status=$?` compared with bash --posix. | conforms | Only a status inside 0 to 255 was run. |
 | `set` (special) | `set [ -abCefhmnuvx ] [ -o option ] [ argument ... ]`, `set -- [ argument ... ]` | `set -o` with each of the option names of POSIX (allexport, errexit, ignoreeof, monitor, noclobber, noglob, notify, nolog, nounset, verbose, vi and xtrace) and `set -- a b c; echo $#` compared with bash --posix; `tests/options.sh`. | conforms | Every option name of POSIX was run with -o. The letters -a, -b, -C, -h, -m, -v and -x were not run on their own; -e, -f, -n and -u were. |
 | `shift` (special) | `shift [ n ]` | `set -- a b c; shift 2; echo "$@"` and `set -- a b c; shift 5; echo status=$?` compared with bash --posix. | conforms | The shift without an operand was not run. |
-| `test` | `test [ expression ]` | The operators of POSIX one by one: `-a`, `-o`, `\(`, `\)`, `!`, `-z`, `-n`, `=`, `!=`, `-lt`, `-gt`, `-le`, `-ge`, `-eq`, `-ne`, `-f`, `-d`, `-r`, `-w`, `-x`, `-s`, `-c`, `-b`, `-p`, `-S`, `-h`, `-L`, `-u`, `-g` and `-t`, each compared with bash --posix; `tests/test_builtin.sh`. | conforms | POSIX Issue 8 does not ask for the operators `-a` and `-o` nor for the escaped parentheses, and 42sh rejects them. Those are the forms that bash --posix still takes, so they are an extension of the reference shell and not a gap. |
+| `test` | `test [ expression ]` | The operators one by one: `-a`, `-o`, `\(`, `\)` (removed in Issue 8), `!`, `-z`, `-n`, `=`, `!=`, `-lt`, `-gt`, `-le`, `-ge`, `-eq`, `-ne`, `-f`, `-d`, `-r`, `-w`, `-x`, `-s`, `-c`, `-b`, `-p`, `-S`, `-h`, `-L`, `-u`, `-g` and `-t`, each compared with bash --posix; `tests/test_builtin.sh`. | conforms | POSIX Issue 8 does not ask for the operators `-a` and `-o` nor for the escaped parentheses, and 42sh rejects them. Those are the forms that bash --posix still takes, so they are an extension of the reference shell and not a gap. |
 | `times` | `times` | `times; echo status=$?` compared with bash --posix. | conforms | The times themselves differ from run to run. |
 | `trap` (special) | `trap n [ condition ... ]`, `trap -p [ condition ... ]`, `trap [ action condition ... ]` | `trap 'echo trapped' USR1`, `trap -p USR1 \| grep -c trapped`, `trap '' INT` and `trap - INT` compared with bash --posix; `tests/trap.sh`. | conforms | Only the signals INT and USR1 were used, and the form that resets a trap with a number was not run. |
 | `true` | `true` | `true; echo $?` compared with bash --posix. | conforms | |
