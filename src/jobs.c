@@ -779,6 +779,21 @@ static int report_job_error(const char *reason)
     return 1;
 }
 
+void sh_jobs_note_signal(struct sh_jobs *jobs, pid_t target, int signal)
+{
+    if (signal != SIGKILL && signal != SIGCONT)
+        return;
+    for (struct sh_job *job = jobs->first; job; job = job->next) {
+        for (size_t i = 0; i < job->count; i++) {
+            struct sh_process *process = &job->processes[i];
+
+            if (process->state == SH_JOB_STOPPED
+                && (target == process->pid || (job->grouped && target == -job->pgid)))
+                set_process_state(jobs, job, process, SH_JOB_RUNNING, 0);
+        }
+    }
+}
+
 static bool can_resume(const struct sh_jobs *jobs, const struct sh_job *job)
 {
     return jobs->control && job->grouped;

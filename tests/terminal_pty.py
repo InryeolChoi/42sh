@@ -92,6 +92,17 @@ def signal_and_stop_restore_settings():
     assert b"-ixon" in resumed, resumed
 
 
+def killed_stopped_jobs_are_collected_by_wait():
+    for target in (b"%%", b"$!") * 20:
+        run(b"sleep 30 &")
+        run(b"kill -STOP $!")
+        wait_for_state(b"Stopped")
+        output = run(b"kill -9 " + target + b"; wait $!; echo status=$?")
+        assert b"status=137" in output, output
+        listing = run(b"jobs")
+        assert b"Stopped" not in listing and b"Running" not in listing, listing
+
+
 def listing_process_ids_keeps_finished_jobs():
     listing = run(b"sh -c 'exit 9' & p=$!; sleep .3; jobs -p; jobs; wait $p; echo status=$?")
     assert b"Done(9)" in listing, listing
@@ -269,6 +280,7 @@ try:
     background_readers_stop()
     normal_exit_keeps_settings()
     signal_and_stop_restore_settings()
+    killed_stopped_jobs_are_collected_by_wait()
     listing_process_ids_keeps_finished_jobs()
     resuming_in_background_updates_last_process_id()
     reported_and_foreground_jobs_are_forgotten()

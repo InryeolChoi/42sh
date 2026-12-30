@@ -105,6 +105,8 @@ int sh_job_background(struct sh_jobs *jobs, struct sh_job *job, bool resume);
 
 int sh_job_signal(const struct sh_job *job, int signal);
 
+void sh_jobs_note_signal(struct sh_jobs *jobs, pid_t target, int signal);
+
 bool sh_jobs_record_status(struct sh_jobs *jobs, pid_t pid, int status);
 
 void sh_jobs_reap(struct sh_jobs *jobs);
