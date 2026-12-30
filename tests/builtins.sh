@@ -111,6 +111,8 @@ test -s "$work/wait-error"
 out=$("$shell" -c 'X=internal; export X; /bin/sh -c '\''printf "%s" "$X"'\''; unset X; printf "[%s]" "${X}"')
 test "$out" = 'internal[]'
 test "$("$shell" -c 'cd /; /bin/pwd')" = /
+error=$("$shell" -c 'cd /no/such/dir' 2>&1) && exit 1
+case $error in "42sh: cd: /no/such/dir: "*) ;; *) exit 1;; esac
 test "$("$shell" -c 'ZZ42_TEST=present; set' | grep '^ZZ42_TEST=')" = "ZZ42_TEST='present'"
 test "$("$shell" -c 'HOME=/; HOME=/tmp cd; printf "%s:%s" "${HOME}" "${PWD}"')" = /:/private/tmp ||
     test "$("$shell" -c 'HOME=/; HOME=/tmp cd; printf "%s:%s" "${HOME}" "${PWD}"')" = /:/tmp

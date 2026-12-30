@@ -337,7 +337,8 @@ static int cd_builtin(struct sh_state *state, char *const argv[])
     old_path = logical_current_directory(state);
     new_path = change_directory(state, old_path, target, physical, &print_path);
     if (!new_path) {
-        status = print_error("cd", strerror(errno));
+        fprintf(stderr, "42sh: cd: %s: %s\n", target, strerror(errno));
+        status = 1;
     } else {
         if (old_path && !sh_var_set(state, "OLDPWD", old_path, true))
             status = 1;
