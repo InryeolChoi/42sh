@@ -9,6 +9,11 @@ The state described here is the tree at commit `3070863`, the head of the
 work that fixes issues #74, #88 and #91, with this document added. The date
 of the checks is 2026-12-30.
 
+This document is a record of the checks that were run and not a proof of full
+conformance. A row that is conforms says that the cases that were run
+behaved as POSIX asks, or as the reference shell does, and the note of the row
+names the cases of the same section or utility that were not run.
+
 ## How a row was checked
 
 Every row names either a command that was run, or a file of the test suite
@@ -40,6 +45,10 @@ The results are:
 * **not verified** - the row was not checked. No claim is made about it. The
   rows that are in this state are listed in the last section.
 
+A row that is conforms says that the cases that were run behaved as POSIX
+asks, or as the reference shell does. It is not a proof that the whole of a
+section, or of a utility, conforms.
+
 ## The sections of XCU chapter 2
 
 | Section | What it requires | How it was checked | Result | Note |
@@ -55,7 +64,7 @@ The results are:
 | 2.9 Shell Commands | Simple commands, pipelines, lists, the compound commands and the function definition. | `echo a \| cat \| wc -c`, `{ echo b; } \| { cat; }`, `false && echo no \|\| echo yes`, `true && echo yes`, `echo a; echo b`, `f() { echo in f "$@"; }; f one two`, `f() { return 2; }; f; echo $?` and `f() { echo body; }; f \| cat`, each compared with bash --posix; `tests/groups.sh`, `tests/pipeline.sh` and `tests/scripting.sh`. | conforms | |
 | 2.10 Shell Grammar | The shell parses the grammar of chapter 2. | `tests/syntax.c`, the parser unit test, run by `make test`; `eval 'if'; echo status=$?`, which ends with the status 2 in both shells. | conforms | The difference of an `eval` with a syntax error in a child is listed in the known differences. |
 | 2.11 Job Control | The shell keeps the list of the jobs of the current shell, and reports the changes. | `tests/jobs_pty.py`, `tests/idle_jobs_pty.py`, `tests/wait_pty.py` and `tests/terminal_pty.py`, run by `make test-pty`; `sleep 0.1 & echo $!` and `jobs -l` and `jobs -p` compared with bash --posix. | conforms | |
-| 2.12 Signals and Error Handling | The traps, the signals that end the shell and the signals that are ignored. | `tests/trap.sh`, `tests/ending_signal_pty.py` and `tests/hangup_pty.py`, run by `make test` and `make test-pty`; `trap 'echo trapped' USR1`, `trap -p USR1 \| grep -c trapped`, `trap '' INT`, `trap - INT`, `kill -l \| grep -c HUP` and `kill -0 $$` compared with bash --posix; the first Ctrl-C of a fast loop was measured 140 times on a pseudo terminal. | differs | Issue #86 reports that the first Ctrl-C is often lost in a fast loop. The 140 trials on this machine did not lose one, in 42sh or in bash --posix, so the difference is reported and not reproduced here. |
+| 2.12 Signals and Error Handling | The traps, the signals that end the shell and the signals that are ignored. | `tests/trap.sh`, `tests/ending_signal_pty.py` and `tests/hangup_pty.py`, run by `make test` and `make test-pty`; `trap 'echo trapped' USR1`, `trap -p USR1 \| grep -c trapped`, `trap '' INT`, `trap - INT`, `kill -l \| grep -c HUP` and `kill -0 $$` compared with bash --posix; the first Ctrl-C of a fast loop was measured 140 times on a pseudo terminal. | conforms | Issue #86 reports that the first Ctrl-C is often lost in a fast loop. The issue was closed as a limitation that bash --posix has as well, and the 140 trials of this inventory lost none, in 42sh or in bash --posix. |
 | 2.13 Shell Execution Environment | The environment of the shell, the exported variables and the environment of a subshell. | `export V=exported; sh -c 'echo $V'`, `V=1 env \| grep '^V='`, `export -p \| grep -c '^export V='` and `exec 3>file; echo via3 >&3; exec 3>&-; cat file`, each compared with bash --posix; `tests/startup.sh` and `tests/vars.c`. | conforms | |
 | 2.14 Pattern Matching Notation | The patterns of the `case` command and of the pathname expansion. | `case abc in a*) echo star;; esac`, `case abc in ?b?) echo question;; esac`, `case abc in [a-c]bc) echo bracket;; esac`, `case ABC in [a-c]*) echo nocase;; *) echo nomatch;; esac`, `case abc in [!z]bc) echo set;; esac` and `case /usr/bin in /u*/b*) echo slash;; esac`, each compared with bash --posix; `tests/scripting.sh`, which holds the pattern cases. | conforms | |
 | 2.15 Special Built-In Utilities | The fourteen utilities of this section. | Each of them has its own row in the next table. | conforms | The differences of `eval` and `.` are listed in the known differences. |
@@ -70,52 +79,51 @@ shell calls it.
 | Utility | Synopsis in POSIX | How it was checked | Result | Note |
 | --- | --- | --- | --- | --- |
 | `:` (special) | `: [ argument ... ]` | `: ; echo $?` compared with bash --posix. | conforms | |
-| `.` (special) | `. file` | `. ./missing-source-file; echo status=$?` compared with bash --posix; `tests/eval.sh`. | differs | A background function and a background subshell that source a missing file, a directory or a binary file end in 42sh and go on in bash --posix. |
-| `alias` | `alias [ alias-name [ = string ] ... ]` | `alias ll='echo aliased'; alias \| grep -c 'll='` compared with bash --posix; `tests/alias.sh` and `tests/alias_pty.py`. | conforms | |
-| `bg` | `bg [ job_id ... ]` | `tests/jobs_pty.py` and `tests/terminal_pty.py`, run by `make test-pty`. | conforms | |
-| `break` (special) | `break [ n ]` | `for i in 1 2 3; do break; done; echo status=$?` compared with bash --posix. | conforms | |
-| `cd` | `cd [ -L ] [ directory ]`, `cd -P [ -e ] [ directory ]` | `cd /tmp && pwd \| grep -c /tmp`, `cd /nonexistent-directory; echo status=$?`, `cd -L /tmp; echo status=$?` and `cd -P /tmp; echo status=$?` compared with bash --posix. | conforms | |
-| `command` | `command [ -p ] command_name [ argument ... ]`, `command [ -p ][ -v \| -V ] command_name` | `command echo via-command`, `command -p echo via-command-p`, `command -v cd` and `command -V cd` compared with bash --posix. | conforms | |
-| `continue` (special) | `continue [ n ]` | `for i in 1 2 3; do continue; done; echo status=$?` compared with bash --posix. | conforms | |
-| `echo` | `echo [ string ... ]` | `echo hello; echo -n none; echo` and `echo -- dashes` compared with bash --posix. | conforms | |
-| `eval` (special) | `eval [ argument ... ]` | `eval 'echo via-eval'` and `eval 'if'; echo status=$?` compared with bash --posix; `tests/eval.sh`. | differs | A syntax error in an `eval` ends a foreground child in 42sh and does not in bash --posix. |
-| `exec` (special) | `exec [ utility [ argument ... ]]` | `exec 3>&1; echo via-exec >&3; exec 3>&-` compared with bash --posix; `tests/eval.sh`. | conforms | |
-| `exit` (special) | `exit [ n ]` | `exit 5` compared with bash --posix; `tests/eval.sh`. | conforms | |
-| `export` (special) | `export name[=word] ...`, `export -p` | `export V=exported; sh -c 'echo $V'` and `export -p \| grep -c '^export V='` compared with bash --posix. | conforms | |
+| `.` (special) | `. file` | `. ./missing-source-file; echo status=$?` compared with bash --posix; `tests/eval.sh`. | differs | A background function and a background subshell that source a missing file, a directory or a binary file end in 42sh and go on in bash --posix. The sourcing of a file that was found was run by the test file, and the arguments of the utility are not in the synopsis of Issue 8. |
+| `alias` | `alias [ alias-name [ = string ] ... ]` | `alias ll='echo aliased'; alias \| grep -c 'll='` compared with bash --posix; `tests/alias.sh` and `tests/alias_pty.py`. | conforms | Only the listing of the aliases of one name was compared; the listing of all the aliases was not. |
+| `bg` | `bg [ job_id ... ]` | `tests/jobs_pty.py` and `tests/terminal_pty.py`, run by `make test-pty`. | conforms | The job_id operand was not run; the test file runs the utility without one. |
+| `break` (special) | `break [ n ]` | `for i in 1 2 3; do break; done; echo status=$?` compared with bash --posix. | conforms | The count of the loops was not run. |
+| `cd` | `cd [ -L ] [ directory ]`, `cd -P [ -e ] [ directory ]` | `cd /tmp && pwd \| grep -c /tmp`, `cd /nonexistent-directory; echo status=$?`, `cd -L /tmp; echo status=$?` and `cd -P /tmp; echo status=$?` compared with bash --posix. | conforms | The option -e of cd -P was not run, and no symbolic link was followed. |
+| `command` | `command [ -p ] command_name [ argument ... ]`, `command [ -p ][ -v \| -V ] command_name` | `command echo via-command`, `command -p echo via-command-p`, `command -v cd` and `command -V cd` compared with bash --posix. | conforms | The plain form and the options -p, -v and -V were run. |
+| `continue` (special) | `continue [ n ]` | `for i in 1 2 3; do continue; done; echo status=$?` compared with bash --posix. | conforms | The count of the loops was not run. |
+| `echo` | `echo [ string ... ]` | `echo hello; echo -n none; echo` and `echo -- dashes` compared with bash --posix. | conforms | POSIX asks for no option of this utility. The option -n of bash --posix was run and gave the same result in both shells. |
+| `eval` (special) | `eval [ argument ... ]` | `eval 'echo via-eval'` and `eval 'if'; echo status=$?` compared with bash --posix; `tests/eval.sh`. | differs | Only the form with one string was run. |
+| `exec` (special) | `exec [ utility [ argument ... ]]` | `exec 3>&1; echo via-exec >&3; exec 3>&-` compared with bash --posix; `tests/eval.sh`. | conforms | The form that only makes the redirections was run here, and the form that replaces the shell was run by the test file. |
+| `exit` (special) | `exit [ n ]` | `exit 5` compared with bash --posix; `tests/eval.sh`. | conforms | Only the status 5 was run; a status outside 0 to 255 was not. |
+| `export` (special) | `export name[=word] ...`, `export -p` | `export V=exported; sh -c 'echo $V'` and `export -p \| grep -c '^export V='` compared with bash --posix. | conforms | The listing was compared with one variable; the other exported variables of the environment were not. |
 | `false` | `false` | `false; echo $?` compared with bash --posix. | conforms | |
-| `fc` | `fc [ -r ] [ -e editor ] [ first [ last ]]`, `fc -l [ -nr ] [ first [ last ]]`, `fc -s [ old = new ] [ first ]` | `tests/history_pty.py`, run by `make test-pty`. | conforms | |
-| `fg` | `fg [ job_id ... ]` | `tests/jobs_pty.py` and `tests/terminal_pty.py`, run by `make test-pty`. | conforms | |
-| `getopts` | `getopts optstring name [ param ... ]` | `set -- -a -b opt; getopts ab opt; echo $opt` and `getopts ab name a b; echo $name $OPTIND` compared with bash --posix; `tests/read.sh`. | conforms | |
-| `hash` | `hash [ utility ... ]`, `hash -r` | `hash; echo status=$?` and `hash -r; echo status=$?` compared with bash --posix; `tests/hash.sh`. | conforms | POSIX does not fix the format of the list. 42sh writes a line when the table is empty and bash --posix writes nothing. |
-| `jobs` | `jobs [ -l \| -p ] [ job_id ... ]` | `jobs -l` and `jobs -p` compared with bash --posix; `tests/jobs_pty.py`. | conforms | |
-| `kill` | `kill [ -s signal_name ] pid ...`, `kill -l [ exit_status ]`, `kill [ - signal_name ] pid ...` | `kill -l \| grep -c HUP`, `kill -0 $$; echo status=$?` and `sleep 5 & kill -TERM $!; wait $!; echo status=$?` compared with bash --posix; `tests/trap.sh`. | conforms | |
-| `pwd` | `pwd [ -L \| -P ]` | `pwd \| grep -c /`, `cd /tmp; pwd -P` and `cd /tmp; pwd -L` compared with bash --posix. | conforms | |
-| `printf` | `printf format [ argument ... ]` | `printf '%s\n' printf-utility` compared with bash --posix; the utility of the system is used, 42sh has no built-in of that name. | conforms | |
-| `read` | `read [ -r ] [ -d delim ] var ...` | `read x` with a here-document, `read -r line` with a here-document and `read -d : x` with a here-document compared with bash --posix; `tests/read.sh`. | conforms | |
-| `readonly` (special) | `readonly name[=word] ...`, `readonly -p` | `readonly R=1; R=2; echo status=$?` and `readonly -p; echo status=$?` compared with bash --posix; `tests/eval.sh`. | differs | `readonly -p` writes nothing in 42sh and lists the readonly variables in bash --posix. An assignment to a readonly variable ends the shell with the status 1 in 42sh and 127 in bash --posix; POSIX does not fix the value. |
-| `return` (special) | `return [ n ]` | `f() { return 4; }; f; echo status=$?` compared with bash --posix. | conforms | |
-| `set` (special) | `set [ -abCefhmnuvx ] [ -o option ] [ argument ... ]`, `set -- [ argument ... ]` | `set -o` with each of the option names of POSIX (allexport, errexit, ignoreeof, monitor, noclobber, noglob, notify, nolog, nounset, verbose, vi and xtrace) and `set -- a b c; echo $#` compared with bash --posix; `tests/options.sh`. | conforms | |
-| `shift` (special) | `shift [ n ]` | `set -- a b c; shift 2; echo "$@"` and `set -- a b c; shift 5; echo status=$?` compared with bash --posix. | conforms | |
-| `test` | `test [ expression ]` | The operators of POSIX one by one: `-a`, `-o`, `\(`, `\)`, `!`, `-z`, `-n`, `=`, `!=`, `-lt`, `-gt`, `-le`, `-ge`, `-eq`, `-ne`, `-f`, `-d`, `-r`, `-w`, `-x`, `-s`, `-c`, `-b`, `-p`, `-S`, `-h`, `-L`, `-u`, `-g` and `-t`, each compared with bash --posix; `tests/test_builtin.sh`. | differs | The operators `-a`, `-o` and the escaped parentheses are rejected by 42sh and work in bash --posix. |
+| `fc` | `fc [ -r ] [ -e editor ] [ first [ last ]]`, `fc -l [ -nr ] [ first [ last ]]`, `fc -s [ old = new ] [ first ]` | `tests/history_pty.py`, run by `make test-pty`. | conforms | The option -e was not run; the test file covers the options -l, -n, -r and -s and the first and last operands. |
+| `fg` | `fg [ job_id ... ]` | `tests/jobs_pty.py` and `tests/terminal_pty.py`, run by `make test-pty`. | conforms | The job_id operand was not run; the test file runs the utility without one. |
+| `getopts` | `getopts optstring name [ param ... ]` | `set -- -a -b opt; getopts ab opt; echo $opt` and `getopts ab name a b; echo $name $OPTIND` compared with bash --posix; `tests/read.sh`. | conforms | The optstring with an option that takes an argument was not run. |
+| `hash` | `hash [ utility ... ]`, `hash -r` | `hash; echo status=$?` and `hash -r; echo status=$?` compared with bash --posix; `tests/hash.sh`. | conforms | The adding of a utility to the table was not run. |
+| `jobs` | `jobs [ -l \| -p ] [ job_id ... ]` | `jobs -l` and `jobs -p` compared with bash --posix; `tests/jobs_pty.py`. | conforms | The job_id operands were not run. |
+| `kill` | `kill [ -s signal_name ] pid ...`, `kill -l [ exit_status ]`, `kill [ - signal_name ] pid ...` | `kill -l \| grep -c HUP`, `kill -0 $$; echo status=$?` and `sleep 5 & kill -TERM $!; wait $!; echo status=$?` compared with bash --posix; `tests/trap.sh`. | conforms | The name of the signal was given with -s and with the - form; kill -l was run without the exit_status operand, and the option -0 of bash --posix is not in the synopsis of POSIX. |
+| `pwd` | `pwd [ -L \| -P ]` | `pwd \| grep -c /`, `cd /tmp; pwd -P` and `cd /tmp; pwd -L` compared with bash --posix. | conforms | Both options were run, in a directory without a symbolic link. |
+| `printf` | `printf format [ argument ... ]` | `printf '%s\n' printf-utility` compared with bash --posix; the utility of the system is used, 42sh has no built-in of that name. | conforms | Only the format %s was run. |
+| `read` | `read [ -r ] [ -d delim ] var ...` | `read x` with a here-document, `read -r line` with a here-document and `read -d : x` with a here-document compared with bash --posix; `tests/read.sh`. | conforms | Only one variable was read at a time; the reading of several variables and the reading of a line without a newline were not run. |
+| `readonly` (special) | `readonly name[=word] ...`, `readonly -p` | `readonly R=1; R=2; echo status=$?` and `readonly A=1; readonly -p` compared with bash --posix; `tests/eval.sh`. | conforms | The listing of the variables with the attribute was run with a variable that has it, and 42sh writes it. A shell that has no such variable writes nothing, as bash --posix does. The value is written with single quotes and bash --posix writes it with double quotes; POSIX asks for a format that can be read again and does not fix the quoting. An assignment to a readonly variable ends the shell with the status 1 in 42sh and 127 in bash --posix; POSIX does not fix the value. |
+| `return` (special) | `return [ n ]` | `f() { return 4; }; f; echo status=$?` compared with bash --posix. | conforms | Only a status inside 0 to 255 was run. |
+| `set` (special) | `set [ -abCefhmnuvx ] [ -o option ] [ argument ... ]`, `set -- [ argument ... ]` | `set -o` with each of the option names of POSIX (allexport, errexit, ignoreeof, monitor, noclobber, noglob, notify, nolog, nounset, verbose, vi and xtrace) and `set -- a b c; echo $#` compared with bash --posix; `tests/options.sh`. | conforms | Every option name of POSIX was run with -o. The letters -a, -b, -C, -h, -m, -v and -x were not run on their own; -e, -f, -n and -u were. |
+| `shift` (special) | `shift [ n ]` | `set -- a b c; shift 2; echo "$@"` and `set -- a b c; shift 5; echo status=$?` compared with bash --posix. | conforms | The shift without an operand was not run. |
+| `test` | `test [ expression ]` | The operators of POSIX one by one: `-a`, `-o`, `\(`, `\)`, `!`, `-z`, `-n`, `=`, `!=`, `-lt`, `-gt`, `-le`, `-ge`, `-eq`, `-ne`, `-f`, `-d`, `-r`, `-w`, `-x`, `-s`, `-c`, `-b`, `-p`, `-S`, `-h`, `-L`, `-u`, `-g` and `-t`, each compared with bash --posix; `tests/test_builtin.sh`. | conforms | POSIX Issue 8 does not ask for the operators `-a` and `-o` nor for the escaped parentheses, and 42sh rejects them. Those are the forms that bash --posix still takes, so they are an extension of the reference shell and not a gap. |
 | `times` | `times` | `times; echo status=$?` compared with bash --posix. | conforms | The times themselves differ from run to run. |
-| `trap` (special) | `trap n [ condition ... ]`, `trap -p [ condition ... ]`, `trap [ action condition ... ]` | `trap 'echo trapped' USR1`, `trap -p USR1 \| grep -c trapped`, `trap '' INT` and `trap - INT` compared with bash --posix; `tests/trap.sh`. | conforms | |
+| `trap` (special) | `trap n [ condition ... ]`, `trap -p [ condition ... ]`, `trap [ action condition ... ]` | `trap 'echo trapped' USR1`, `trap -p USR1 \| grep -c trapped`, `trap '' INT` and `trap - INT` compared with bash --posix; `tests/trap.sh`. | conforms | Only the signals INT and USR1 were used, and the form that resets a trap with a number was not run. |
 | `true` | `true` | `true; echo $?` compared with bash --posix. | conforms | |
 | `type` | `type name ...` | `type cd` and `type type` compared with bash --posix. | conforms | POSIX has no option for `type`; the option `-t` of bash --posix is an extension and 42sh rejects it. |
-| `ulimit` | `ulimit [ -H \| -S ] -a`, `ulimit [ -H \| -S ] [ -c \| -d \| -f \| -n \| -s \| -t \| -v ] [ newlimit ]` | `ulimit -n`, `ulimit -H -n`, `ulimit -a` and each of the limits `-c`, `-d`, `-f`, `-s`, `-t` and `-v` compared with bash --posix; `ulimit -S -n 5` and a background pipeline that then fails to be set up. | conforms | |
-| `umask` | `umask [ -S ] [ mask ]` | `umask`, `umask -S` and `umask -S 0022` compared with bash --posix. | differs | `umask -S 0022` writes nothing in 42sh and writes the symbolic mode in bash --posix. |
-| `unalias` | `unalias alias-name ...`, `unalias -a` | `unalias ll` and `unalias -a` compared with bash --posix; `tests/alias.sh`. | conforms | |
-| `unset` (special) | `unset [ -fv ] name ...` | `unset V; echo ${V-unset}`, `unset -f f` and `unset -v x` compared with bash --posix; `tests/eval.sh`. | conforms | |
-| `wait` | `wait [ pid ... ]` | `wait; echo status=$?` compared with bash --posix; `tests/wait_pty.py`. | conforms | |
+| `ulimit` | `ulimit [ -H \| -S ] -a`, `ulimit [ -H \| -S ] [ -c \| -d \| -f \| -n \| -s \| -t \| -v ] [ newlimit ]` | `ulimit -n`, `ulimit -H -n`, `ulimit -a` and each of the limits `-c`, `-d`, `-f`, `-s`, `-t` and `-v` compared with bash --posix; `ulimit -S -n 5` and a background pipeline that then fails to be set up. | conforms | Every limit of POSIX was read; only the limit of the open files was set, with -S -n 5. |
+| `umask` | `umask [ -S ] [ mask ]` | `umask`, `umask -S` and `umask -S 0022` compared with bash --posix. | conforms | POSIX fixes the format of the output only when there is no mask operand. The reading of the mask was run with and without the option, and the output of `umask -S` was the same as in bash --posix. The setting of a symbolic mask is not covered by POSIX. |
+| `unalias` | `unalias alias-name ...`, `unalias -a` | `unalias ll` and `unalias -a` compared with bash --posix; `tests/alias.sh`. | conforms | The removal of an alias that does not exist and the removal of all the aliases were run. |
+| `unset` (special) | `unset [ -fv ] name ...` | `unset V; echo ${V-unset}`, `unset -f f` and `unset -v x` compared with bash --posix; `tests/eval.sh`. | conforms | The removal of a function and of a variable were run; the removal of a variable with the readonly attribute was not. |
+| `wait` | `wait [ pid ... ]` | `wait; echo status=$?` compared with bash --posix; `tests/wait_pty.py`. | conforms | The wait without an operand and the wait for one process were run; the wait for several processes was not. |
 
 ## The known differences
 
-The first thirteen rows are differences that the independent review of pull
+The rows below are the differences that the independent review of pull
 request #92 recorded. They were reproduced on this tree with the commands of
 the second column. The review counted seventeen variants of them; the four
 variants that are not in this table were run here as well and turned out to
 be the same in both shells, so they are listed in the paragraph after the
-table. The last three rows are differences that the checks of this inventory
-found.
+table.
 
 | # | The difference | The command | bash --posix | 42sh |
 | --- | --- | --- | --- | --- |
@@ -132,18 +140,11 @@ found.
 | 11 | Sourcing a directory ends a background subshell. | `( . /tmp; echo inner ) & wait $!; echo status=$?` | `inner`, the status 0 | the status 1, no `inner` |
 | 12 | Sourcing a binary file ends a background subshell. | `( . /bin/ls; echo inner ) & wait $!; echo status=$?` | `inner`, the status 0 | the status 1, no `inner` |
 | 13 | The same, in a function in the left group of a pipeline. | `f() { eval 'if'; echo inner; }; f \| cat; echo status=$?` | `inner`, the status 0 | the status 0, no `inner` |
-| 14 | The `test` utility rejects the and operator of POSIX. | `test 1 -eq 1 -a 2 -eq 2; echo $?` | the status 0 | the status 2, `test: invalid expression` |
-| 15 | The `test` utility rejects the or operator of POSIX. | `test 1 -o 1; echo $?` | the status 0 | the status 2, `test: invalid expression` |
-| 16 | The `test` utility rejects the escaped parentheses of POSIX. | `test \( 1 -eq 1 \); echo status=$?` | the status 0 | the status 2, `test: invalid expression` |
-| 17 | The `readonly` utility writes nothing for its option. | `readonly -p; echo status=$?` | the names and the values of the readonly variables | nothing, the status 0 |
-| 18 | The `umask` utility writes nothing for a symbolic mode. | `umask -S 0022; echo status=$?` | `u=rwx,g=rx,o=rx` | nothing, the status 0 |
-| 19 | The first Ctrl-C can be lost in a fast loop (issue #86). | a pseudo terminal, `while :; do (:); done`, one Ctrl-C | not lost in 60 trials | not lost in 140 trials, the issue reports a loss that this measurement did not reproduce |
 
 The differences of rows 1 to 7 and of row 13 are the differences that the
 review of pull request #92 counted as ten, the difference of row 8 is one of
 the two it counted, and the differences of rows 9 to 12 are four of the five it
-counted. The differences of rows 14 to 18 were found by the checks of this
-inventory and are not in any issue yet.
+counted.
 
 The four variants of the review that are the same in both shells here were
 run as well: `{ readonly X=one; X=two; echo inner; }; echo status=$?` and
@@ -166,4 +167,4 @@ Nothing below was checked, and no claim is made about it.
 | The `newgrp` utility, which POSIX lists but which a shell does not have to provide as a built-in. | 42sh has no built-in of that name and the utility of the system was not run. | not verified |
 | The utilities of the XCU index that are not built-ins of 42sh, other than `printf`. | A shell only has to find the utilities of the system with the rules of section 2.9.1.4; only `printf` was called and compared with bash --posix. | not verified |
 | The parts of the standard that need the User Portability Utilities option or the XSI option. | No check was made with the options of those groups marked as required. | not verified |
-| The measure of how often the first Ctrl-C is lost, which issue #86 reports as up to 42 of 150 tries. | The 140 trials of this inventory did not lose one, so the rate was not measured. | not verified |
+| The measure of how often the first Ctrl-C is lost, which issue #86 reported as up to 42 of 150 tries. | The issue was closed as a limitation that bash --posix has as well, and the 140 trials of this inventory lost none, so the rate was not measured. | not verified |
