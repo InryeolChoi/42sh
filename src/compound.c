@@ -89,8 +89,12 @@ void sh_handle_interruption(struct sh_state *state)
     }
     if (signal == SIGINT)
         state->last_status = 128 + SIGINT;
-    if (signal == SIGINT || (signal && state->loop_depth > 0))
+    if (signal == SIGINT) {
         state->jump = SH_JUMP_INTERRUPT;
+    } else if (signal && state->loop_depth > 0) {
+        state->jump = SH_JUMP_STOPPED;
+        state->jump_count = state->loop_depth;
+    }
 }
 
 static bool loop_should_end(struct sh_state *state)
@@ -104,7 +108,7 @@ static bool loop_should_end(struct sh_state *state)
     if (state->jump == SH_JUMP_RETURN || state->jump == SH_JUMP_INTERRUPT
         || --state->jump_count > 0)
         return true;
-    ends = state->jump == SH_JUMP_BREAK;
+    ends = state->jump == SH_JUMP_BREAK || state->jump == SH_JUMP_STOPPED;
     state->jump = SH_JUMP_NONE;
     return ends;
 }
@@ -127,12 +131,16 @@ static int run_while(struct sh_state *state, const struct sh_node *node)
 
     for (;;) {
         bool jumped;
+        enum sh_jump jump;
 
         state->errexit_suspended++;
         sh_execute(state, parts->left);
         state->errexit_suspended--;
         jumped = state->jump != SH_JUMP_NONE;
+        jump = state->jump;
         if (loop_should_end(state)) {
+            if (jump == SH_JUMP_STOPPED)
+                return until ? state->last_status : status;
             if (state->jump == SH_JUMP_NONE && !state->exit_requested)
                 return 0;
             return state->last_status;
@@ -142,8 +150,12 @@ static int run_while(struct sh_state *state, const struct sh_node *node)
         if ((state->last_status == 0) == until)
             return status;
         status = sh_execute(state, parts->right);
-        if (loop_should_end(state))
+        jump = state->jump;
+        if (loop_should_end(state)) {
+            if (jump == SH_JUMP_STOPPED)
+                return state->last_status;
             return status;
+        }
         collect_finished_jobs(state);
     }
 }

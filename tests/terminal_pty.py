@@ -37,6 +37,14 @@ def default_interrupt():
     signal.signal(signal.SIGINT, signal.SIG_DFL)
 
 
+def drain(seconds):
+    global pending
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if select.select([tty], [], [], 0.1)[0]:
+            pending += os.read(tty, 4096)
+
+
 def run(line):
     os.write(tty, line + b"\r")
     return read_until(PROMPT)
@@ -191,6 +199,71 @@ def interrupted_script_runs_its_traps():
         assert result.returncode == status, (script, result)
 
 
+def failed_source_in_a_pipeline_group_keeps_the_line():
+    output = run(b'{ . ./no_such_source_file; echo "42""42"; } | cat')
+    assert b"\r\n4242\r\n" in output, output
+    output = run(b'( . ./no_such_source_file; echo "43""43" )')
+    assert b"\r\n4343\r\n" in output, output
+
+
+def failed_special_builtin_ends_the_shell_that_ran_it():
+    output = run(b'( . ./no_such_source_file; echo "53""53" ) & wait $!; echo status=$?')
+    assert b"\r\nstatus=1\r\n" in output, output
+    assert b"5353" not in output, output
+    output = run(b'( export 12bad=x; echo "54""54" ); echo status=$?')
+    assert b"\r\nstatus=1\r\n" in output, output
+    assert b"5454" not in output, output
+    output = run(b'( : < ./no_such_input; echo "55""55" ); echo status=$?')
+    assert b"\r\nstatus=1\r\n" in output, output
+    assert b"5555" not in output, output
+    output = run(b'{ export 12bad=x; echo "56""56"; } | cat; echo status=$?')
+    assert b"\r\nstatus=0\r\n" in output, output
+    assert b"5656" not in output, output
+    output = run(b'( set -o pipefail; { export 12bad=x; echo "57""57"; } | cat; echo status=$? )')
+    assert b"\r\nstatus=1\r\n" in output, output
+    assert b"5757" not in output, output
+
+
+def stopped_job_in_a_loop_keeps_the_rest_of_the_line():
+    os.write(tty, b"for i in 1 2 3; do sleep 30; echo turn=$i; done; echo after=$i\r")
+    read_until(b"\r\n")
+    drain(1.0)
+    os.write(tty, b"\x1a")
+    output = read_until(PROMPT, seconds=15)
+    assert b"\r\nafter=1\r\n" in output, output
+    assert b"turn=1" not in output, output
+    run(b"kill -9 %%; wait")
+    os.write(tty, b"while true; do sleep 30; echo turn=$i; done; echo after\r")
+    read_until(b"\r\n")
+    drain(1.0)
+    os.write(tty, b"\x1a")
+    output = read_until(PROMPT, seconds=15)
+    assert b"\r\nafter\r\n" in output, output
+    assert b"turn=" not in output.split(b"\r\n", 1)[1], output
+    run(b"kill -9 %%; wait")
+
+
+def stopped_job_in_a_loop_condition_keeps_the_status():
+    stopped = 128 + signal.SIGTSTP
+    os.write(tty, b"until sh -c 'echo QA-JOB; read x; exit 7'; do echo tur\"\"n; done;"
+                b" echo loop=$?\r")
+    read_until(b"\r\nQA-JOB\r\n")
+    drain(1.0)
+    os.write(tty, b"\x1a")
+    output = read_until(PROMPT, seconds=15)
+    assert b"\r\nloop=%d\r\n" % stopped in output, output
+    assert b"turn" not in output, output
+    run(b"kill -9 %%; wait")
+    os.write(tty, b"i=0; while [ \"$i\" = 0 ] || sh -c 'echo QA-JOB; read x; exit 7';"
+                b" do i=1; false; done; echo loop=$?\r")
+    read_until(b"\r\nQA-JOB\r\n")
+    drain(1.0)
+    os.write(tty, b"\x1a")
+    output = read_until(PROMPT, seconds=15)
+    assert b"\r\nloop=1\r\n" in output, output
+    run(b"kill -9 %%; wait")
+
+
 try:
     read_until(PROMPT)
     background_readers_stop()
@@ -200,7 +273,11 @@ try:
     resuming_in_background_updates_last_process_id()
     reported_and_foreground_jobs_are_forgotten()
     signals_reach_jobs_that_just_started()
+    failed_source_in_a_pipeline_group_keeps_the_line()
+    failed_special_builtin_ends_the_shell_that_ran_it()
     interrupted_first_stage_ends_the_loop()
+    stopped_job_in_a_loop_keeps_the_rest_of_the_line()
+    stopped_job_in_a_loop_condition_keeps_the_status()
     interrupt_trap_lets_the_line_continue()
     interrupted_script_runs_its_traps()
     os.write(tty, b"exit\r")

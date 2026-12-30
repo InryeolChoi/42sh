@@ -83,6 +83,7 @@ test: $(NAME) $(BUILD_DIR)/test-vars $(BUILD_DIR)/test-syntax $(BUILD_DIR)/test-
 test-fds: $(NAME)
 	python3 tests/fd_pressure.py ./$(NAME)
 	python3 tests/procsub_fds.py ./$(NAME)
+	python3 tests/pipeline_setup.py ./$(NAME)
 
 test-pty: $(NAME)
 	python3 tests/editor_pty.py ./$(NAME)

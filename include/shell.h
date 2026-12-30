@@ -73,7 +73,7 @@ struct sh_params {
     char **owned;
 };
 
-enum sh_jump { SH_JUMP_NONE, SH_JUMP_BREAK, SH_JUMP_CONTINUE, SH_JUMP_RETURN, SH_JUMP_INTERRUPT };
+enum sh_jump { SH_JUMP_NONE, SH_JUMP_BREAK, SH_JUMP_CONTINUE, SH_JUMP_RETURN, SH_JUMP_INTERRUPT, SH_JUMP_STOPPED };
 
 struct sh_state {
     struct sh_var *vars;
@@ -89,6 +89,7 @@ struct sh_state {
     int last_status;
     bool interactive;
     bool started_interactive;
+    bool background_job;
     bool reads_input;
     bool exit_requested;
     pid_t last_pid;

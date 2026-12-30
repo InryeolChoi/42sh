@@ -386,6 +386,16 @@ static int exec_builtin(struct sh_state *state, char **argv, struct sh_redir_sav
     return status;
 }
 
+static bool special_builtin_failure_ends_shell(const struct sh_state *state)
+{
+    return !state->started_interactive || !state->interactive;
+}
+
+static bool source_failure_ends_shell(const struct sh_state *state)
+{
+    return !state->started_interactive || state->background_job;
+}
+
 static int run_builtin(struct sh_state *state, struct sh_state *redir_state,
                        char **argv, const struct sh_redir *redirs, bool special)
 {
@@ -393,15 +403,20 @@ static int run_builtin(struct sh_state *state, struct sh_state *redir_state,
     int status = flush_and_redirect(redir_state, redirs, &saved);
 
     if (status != 0) {
-        if (!state->interactive && special)
+        if (special && special_builtin_failure_ends_shell(state))
             state->exit_requested = true;
         return status_after_failed_redirection(redir_state, status);
     }
     if (strcmp(argv[0], "exec") == 0)
         return exec_builtin(state, argv, saved);
     status = sh_run_builtin(state, argv);
-    if ((status & SH_SPECIAL_ERROR) && special && !state->interactive)
-        state->exit_requested = true;
+    if ((status & SH_SPECIAL_ERROR) && special) {
+        bool missing = (status & SH_SOURCE_MISSING) != 0;
+
+        if (missing ? source_failure_ends_shell(state)
+                    : special_builtin_failure_ends_shell(state))
+            state->exit_requested = true;
+    }
     status &= SH_SPECIAL_ERROR - 1;
     if (fflush(stdout) == EOF && status == 0)
         status = 1;
@@ -740,6 +755,8 @@ static int execute_single_node(struct sh_state *state, const struct sh_node *nod
         state->errexit_suspended++;
         sh_execute(state, node->left);
         state->errexit_suspended--;
+        if (state->jump == SH_JUMP_STOPPED)
+            return state->last_status == 0;
         if (state->jump != SH_JUMP_NONE || state->exit_requested)
             return state->last_status;
         return state->last_status == 0;
